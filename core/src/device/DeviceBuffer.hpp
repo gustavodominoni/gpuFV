@@ -1,0 +1,158 @@
+// RAII device memory buffer with global allocation accounting.
+
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <utility>
+
+#include "device/Cuda.hpp"
+
+namespace gpufv
+{
+
+//- Process-wide device allocation statistics
+struct DeviceAllocationStats
+{
+    static std::atomic<std::size_t>& bytes()
+    {
+        static std::atomic<std::size_t> b{0};
+        return b;
+    }
+
+    static std::atomic<std::size_t>& count()
+    {
+        static std::atomic<std::size_t> c{0};
+        return c;
+    }
+};
+
+
+template<class T>
+class DeviceBuffer
+{
+    T* ptr_ = nullptr;
+    std::size_t size_ = 0;
+
+public:
+
+    DeviceBuffer() = default;
+
+    explicit DeviceBuffer(const std::size_t n)
+    {
+        resize(n);
+    }
+
+    DeviceBuffer(const DeviceBuffer&) = delete;
+    DeviceBuffer& operator=(const DeviceBuffer&) = delete;
+
+    DeviceBuffer(DeviceBuffer&& other) noexcept
+    :
+        ptr_(std::exchange(other.ptr_, nullptr)),
+        size_(std::exchange(other.size_, 0))
+    {}
+
+    DeviceBuffer& operator=(DeviceBuffer&& other) noexcept
+    {
+        if (this != &other)
+        {
+            release();
+            ptr_ = std::exchange(other.ptr_, nullptr);
+            size_ = std::exchange(other.size_, 0);
+        }
+        return *this;
+    }
+
+    ~DeviceBuffer()
+    {
+        release();
+    }
+
+    //- Reallocate to n elements (contents are not preserved)
+    void resize(const std::size_t n)
+    {
+        if (n == size_)
+        {
+            return;
+        }
+        release();
+        if (n)
+        {
+            GPUFV_CUDA_CHECK(cudaMalloc(&ptr_, n*sizeof(T)));
+            size_ = n;
+            DeviceAllocationStats::bytes() += bytes();
+            DeviceAllocationStats::count()++;
+        }
+    }
+
+    void release() noexcept
+    {
+        if (ptr_)
+        {
+            cudaFree(ptr_);
+            DeviceAllocationStats::bytes() -= bytes();
+            ptr_ = nullptr;
+            size_ = 0;
+        }
+    }
+
+    //- Resize to n and copy n elements from the host
+    void upload(const T* host, const std::size_t n)
+    {
+        resize(n);
+        if (n)
+        {
+            GPUFV_CUDA_CHECK
+            (
+                cudaMemcpy(ptr_, host, n*sizeof(T), cudaMemcpyHostToDevice)
+            );
+        }
+    }
+
+    //- Copy all elements to the host
+    void download(T* host) const
+    {
+        if (size_)
+        {
+            GPUFV_CUDA_CHECK
+            (
+                cudaMemcpy(host, ptr_, bytes(), cudaMemcpyDeviceToHost)
+            );
+        }
+    }
+
+    void setZero(cudaStream_t stream = nullptr)
+    {
+        if (size_)
+        {
+            GPUFV_CUDA_CHECK(cudaMemsetAsync(ptr_, 0, bytes(), stream));
+        }
+    }
+
+    T* data() noexcept
+    {
+        return ptr_;
+    }
+
+    const T* data() const noexcept
+    {
+        return ptr_;
+    }
+
+    std::size_t size() const noexcept
+    {
+        return size_;
+    }
+
+    std::size_t bytes() const noexcept
+    {
+        return size_*sizeof(T);
+    }
+
+    bool empty() const noexcept
+    {
+        return size_ == 0;
+    }
+};
+
+} // namespace gpufv

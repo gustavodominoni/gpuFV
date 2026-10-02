@@ -4,6 +4,7 @@
 #
 # Source this only in shells used for gpuFV work. It never edits ~/.bashrc,
 # the OpenFOAM installation or any global setting; closing the shell undoes it.
+# The toolchain is created by scripts/setup_toolchain.sh.
 
 if [ -n "${BASH_SOURCE[0]:-}" ]; then
     export GPUFV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,31 +12,24 @@ else
     export GPUFV_ROOT="$HOME/gpuFV"
 fi
 
-# OpenFOAM 13 (already sourced by ~/.bashrc in interactive shells)
+# OpenFOAM 13 (already sourced by ~/.bashrc in interactive shells). Its
+# bashrc is not 'set -eu' safe, so relax those options while sourcing it.
 if [ -z "${WM_PROJECT_DIR:-}" ] && [ -f /opt/openfoam13/etc/bashrc ]; then
+    _gpufv_opts="$-"
+    set +eu
     . /opt/openfoam13/etc/bashrc
+    case "$_gpufv_opts" in *e*) set -e ;; esac
+    case "$_gpufv_opts" in *u*) set -u ;; esac
+    unset _gpufv_opts
 fi
 
-# CUDA toolkit: newest side-by-side /usr/local/cuda-12.* install, unless the
-# caller already chose one with CUDA_HOME
-if [ -z "${CUDA_HOME:-}" ]; then
-    for d in $(ls -d /usr/local/cuda-12.* 2>/dev/null | sort -V -r); do
-        if [ -x "$d/bin/nvcc" ]; then
-            export CUDA_HOME="$d"
-            break
-        fi
-    done
-fi
-
-# Host compiler for nvcc (CUDA 12.4 supports GCC <= 13; system default is 15)
-if [ -z "${CUDAHOSTCXX:-}" ]; then
-    for c in g++-13 g++-14; do
-        if command -v "$c" > /dev/null 2>&1; then
-            export CUDAHOSTCXX="$(command -v "$c")"
-            break
-        fi
-    done
-fi
+# Project-local toolchain (conda env with CUDA 12.4 + GCC 12 sysroot).
+# Its lib directory is deliberately NOT added to LD_LIBRARY_PATH: gpuFV
+# binaries find CUDA/AmgX libraries through their RUNPATH instead, so
+# OpenFOAM and system tools in this shell keep their own libraries.
+export GPUFV_TOOLCHAIN="$GPUFV_ROOT/third_party/conda"
+export CUDA_HOME="$GPUFV_TOOLCHAIN"
+export CUDAHOSTCXX="$GPUFV_TOOLCHAIN/bin/x86_64-conda-linux-gnu-g++"
 
 # Project-local install prefixes
 export GPUFV_THIRD_PARTY="$GPUFV_ROOT/third_party/install"
@@ -52,15 +46,9 @@ _gpufv_prepend()
     esac
 }
 
-[ -n "${CUDA_HOME:-}" ] && _gpufv_prepend PATH "$CUDA_HOME/bin"
-[ -n "${CUDA_HOME:-}" ] && _gpufv_prepend LD_LIBRARY_PATH "$CUDA_HOME/lib64"
+# Only the curated wrappers (nvcc, cmake, ctest, ninja, compute-sanitizer,
+# gpufv-python) and gpuFV's own binaries go on PATH
+_gpufv_prepend PATH "$GPUFV_ROOT/third_party/wrappers"
 _gpufv_prepend PATH "$GPUFV_APPBIN"
-_gpufv_prepend LD_LIBRARY_PATH "$GPUFV_THIRD_PARTY/lib"
-_gpufv_prepend LD_LIBRARY_PATH "$GPUFV_LIBBIN"
-
-# Python tooling venv (created on demand)
-if [ -f "$GPUFV_ROOT/.venv/bin/activate" ] && [ -z "${VIRTUAL_ENV:-}" ]; then
-    . "$GPUFV_ROOT/.venv/bin/activate"
-fi
 
 unset -f _gpufv_prepend
