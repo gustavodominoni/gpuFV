@@ -3,6 +3,7 @@ add_library(gpuFVcore SHARED
     src/Names.cpp
     src/bc/BoundarySet.cpp
     src/bc/BoundaryEvaluate.cu
+    src/mesh/MeshChecks.cu
     src/mesh/MeshDerived.cpp
     src/mesh/UnstructuredMesh.cpp
 )
@@ -17,7 +18,9 @@ target_include_directories(gpuFVcore
 target_link_libraries(gpuFVcore PUBLIC CUDA::cudart)
 
 target_compile_definitions(gpuFVcore
-    PRIVATE GPUFV_VERSION_STRING="${PROJECT_VERSION}"
+    PRIVATE
+        GPUFV_VERSION_STRING="${PROJECT_VERSION}"
+        $<$<BOOL:${GPUFV_ORACLE}>:GPUFV_ORACLE_BUILD>
 )
 
 target_compile_options(gpuFVcore PRIVATE

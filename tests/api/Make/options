@@ -1,0 +1,8 @@
+EXE_INC = \
+    -std=c++17 \
+    -I$(GPUFV_ROOT)/api \
+    -I$(GPUFV_THIRD_PARTY)/include
+
+EXE_LIBS = \
+    -L$(GPUFV_LIBBIN) -lgpuFVSession \
+    -Wl,-rpath,$(GPUFV_LIBBIN)

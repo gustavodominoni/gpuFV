@@ -1,0 +1,3 @@
+SOURCE += writeReference.C
+
+EXE = $(GPUFV_ROOT)/build/tests/writeReference

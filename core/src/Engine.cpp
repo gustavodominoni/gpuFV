@@ -9,6 +9,7 @@
 #include "device/Cuda.hpp"
 #include "device/DeviceBuffer.hpp"
 #include "fields/Field.hpp"
+#include "mesh/MeshChecks.hpp"
 #include "mesh/UnstructuredMesh.hpp"
 
 namespace gpufv
@@ -146,6 +147,13 @@ public:
     {
         requireMesh("meshSummary");
         return mesh_->summary();
+    }
+
+    double maxCellClosure() override
+    {
+        requireMesh("maxCellClosure");
+        GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+        return gpufv::maxCellClosure(*mesh_, stream_);
     }
 
     ColumnsSummary buildColumns(const Axis axis, const scalar tolerance) override

@@ -1,0 +1,1934 @@
+#include "gpuFVSession.H"
+
+#include "IOobjectList.H"
+#include "fixedFluxPressureFvPatchScalarField.H"
+#include "totalPressureFvPatchScalarField.H"
+#include "OSspecific.H"
+
+#include "DynamicList.H"
+#include "ListOps.H"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <sstream>
+
+#include "fieldAdapter.H"
+#include "meshAdapter.H"
+#include "gpufv/Error.hpp"
+
+#ifndef GPUFV_GIT_SHA
+#define GPUFV_GIT_SHA "unknown"
+#endif
+
+using json = nlohmann::json;
+
+namespace Foam
+{
+namespace gpuFV
+{
+
+const char* stateName(const gpufv_state s)
+{
+    switch (s)
+    {
+        case GPUFV_STATE_CREATED: return "created";
+        case GPUFV_STATE_LOADED: return "loaded";
+        case GPUFV_STATE_READY: return "ready";
+        case GPUFV_STATE_RUNNING: return "running";
+        case GPUFV_STATE_PAUSED: return "paused";
+        case GPUFV_STATE_FINISHED: return "finished";
+        case GPUFV_STATE_FAILED: return "failed";
+    }
+    return "unknown";
+}
+
+
+namespace
+{
+
+bool parseBool(const std::string& key, const std::string& value)
+{
+    if (value == "yes" || value == "true" || value == "on" || value == "1")
+    {
+        return true;
+    }
+    if (value == "no" || value == "false" || value == "off" || value == "0")
+    {
+        return false;
+    }
+    throw gpufv::Error
+    (
+        gpufv::ErrorCode::invalidArgument,
+        "option " + key + ": expected yes/no, got '" + value + "'"
+    );
+}
+
+const char* kindName(const gpufv::FieldKind k)
+{
+    switch (k)
+    {
+        case gpufv::FieldKind::volScalar: return "volScalarField";
+        case gpufv::FieldKind::volVector: return "volVectorField";
+        case gpufv::FieldKind::surfaceScalar: return "surfaceScalarField";
+    }
+    return "unknown";
+}
+
+//- Bitwise comparison of two value arrays
+json compareBitwise(const std::vector<double>& a, const std::vector<double>& b)
+{
+    json r;
+    r["values"] = a.size();
+    if (a.size() != b.size())
+    {
+        r["mismatches"] = -1;
+        r["error"] = "size mismatch";
+        return r;
+    }
+
+    std::size_t mismatches = 0;
+    double maxAbs = 0;
+    double maxRel = 0;
+    for (std::size_t i = 0; i < a.size(); i++)
+    {
+        if (std::memcmp(&a[i], &b[i], sizeof(double)) != 0)
+        {
+            mismatches++;
+            const double d = std::abs(a[i] - b[i]);
+            maxAbs = std::max(maxAbs, d);
+            maxRel = std::max(maxRel, d/std::max(std::abs(b[i]), 1e-300));
+        }
+    }
+    r["mismatches"] = mismatches;
+    r["max_abs_diff"] = maxAbs;
+    r["max_rel_diff"] = maxRel;
+    return r;
+}
+
+} // namespace
+
+
+// * * * * * * * * * * * * * * * * Constructors  * * * * * * * * * * * * * * //
+
+Session::Session()
+{
+    snapshot_.state = GPUFV_STATE_CREATED;
+    snapshot_.eta_seconds = -1;
+}
+
+
+Session::~Session()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopRequested_ = true;
+        stopWrite_ = false;
+        pauseRequested_ = false;
+    }
+    cv_.notify_all();
+    if (worker_.joinable())
+    {
+        worker_.join();
+    }
+
+    // Release GPU objects before the OpenFOAM objects they reference
+    solver_.clear();
+    engine_.reset();
+}
+
+
+// * * * * * * * * * * * * * * * State handling  * * * * * * * * * * * * * //
+
+gpufv_state Session::state() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return state_;
+}
+
+
+void Session::setState(const gpufv_state s)
+{
+    gpufv_state old;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        old = state_;
+        state_ = s;
+        snapshot_.state = s;
+    }
+    cv_.notify_all();
+
+    if (old != s)
+    {
+        events_.emit("state", {{"from", stateName(old)}, {"to", stateName(s)}});
+    }
+}
+
+
+void Session::requireState
+(
+    std::initializer_list<gpufv_state> allowed,
+    const char* what
+) const
+{
+    const gpufv_state s = state();
+    for (const gpufv_state a : allowed)
+    {
+        if (s == a)
+        {
+            return;
+        }
+    }
+    throw gpufv::Error
+    (
+        gpufv::ErrorCode::invalidState,
+        std::string(what) + ": not allowed in state '" + stateName(s) + "'"
+    );
+}
+
+
+// * * * * * * * * * * * * * * * * * Options  * * * * * * * * * * * * * * * //
+
+void Session::setOption(const std::string& key, const std::string& value)
+{
+    requireState({GPUFV_STATE_CREATED}, "set_option");
+
+    if (key == "device")
+    {
+        options_.device = std::stoi(value);
+    }
+    else if (key == "solver")
+    {
+        options_.solver = value;
+    }
+    else if (key == "max_steps")
+    {
+        options_.maxSteps = std::stoll(value);
+    }
+    else if (key == "write_at_end")
+    {
+        options_.writeAtEnd = parseBool(key, value);
+    }
+    else if (key == "events_file")
+    {
+        options_.eventsFile = parseBool(key, value);
+    }
+    else if (key == "command_file")
+    {
+        options_.commandFile = parseBool(key, value);
+    }
+    else if (key == "log")
+    {
+        options_.log = parseBool(key, value);
+    }
+    else if (key == "function_objects")
+    {
+        options_.functionObjects = parseBool(key, value);
+    }
+    else if (key == "check")
+    {
+        std::stringstream ss(value);
+        std::string item;
+        while (std::getline(ss, item, ','))
+        {
+            if (item == "roundtrip")
+            {
+                options_.checkRoundTrip = true;
+            }
+            else if (item == "boundaries")
+            {
+                options_.checkBoundaries = true;
+            }
+            else if (item == "columns")
+            {
+                options_.checkColumns = true;
+            }
+            else if (!item.empty())
+            {
+                throw gpufv::Error
+                (
+                    gpufv::ErrorCode::invalidArgument,
+                    "option check: unknown check '" + item + "'"
+                );
+            }
+        }
+    }
+    else
+    {
+        throw gpufv::Error
+        (
+            gpufv::ErrorCode::invalidArgument,
+            "unknown option '" + key + "'"
+        );
+    }
+}
+
+
+// * * * * * * * * * * * * * * * * Load case  * * * * * * * * * * * * * * * //
+
+void Session::loadCase(const std::string& caseDir)
+{
+    requireState({GPUFV_STATE_CREATED}, "load_case");
+
+    // OpenFOAM must report fatal errors as exceptions, never exit the
+    // process of a frontend
+    FatalError.throwExceptions();
+    FatalIOError.throwExceptions();
+
+    if (!options_.log)
+    {
+        messageStream::level = 0;
+    }
+
+    caseDir_ = caseDir;
+
+    argStorage_ = {"gpuFVRun", "-case", caseDir};
+    if (!options_.functionObjects)
+    {
+        argStorage_.push_back("-noFunctionObjects");
+    }
+    argPtrs_.clear();
+    for (std::string& s : argStorage_)
+    {
+        argPtrs_.push_back(&s[0]);
+    }
+    argPtrs_.push_back(nullptr);
+    argc_ = int(argStorage_.size());
+    argv_ = argPtrs_.data();
+
+    args_.reset(new argList(argc_, argv_));
+    if (!args_->checkRootCase())
+    {
+        throw gpufv::Error
+        (
+            gpufv::ErrorCode::invalidArgument,
+            "not an OpenFOAM case: " + caseDir
+        );
+    }
+
+    Info<< "Create time\n" << endl;
+    runTime_.reset(new Time(Time::controlDictName, *args_));
+
+    Info<< "Create mesh for time = " << runTime_->name() << nl << endl;
+    mesh_.reset
+    (
+        new fvMesh
+        (
+            IOobject
+            (
+                fvMesh::defaultRegion,
+                runTime_->name(),
+                *runTime_,
+                IOobject::MUST_READ
+            )
+        )
+    );
+
+    solverName_ =
+        options_.solver.empty()
+      ? runTime_->controlDict().lookupOrDefault<word>("solver", word::null)
+      : word(options_.solver);
+
+    if (solverName_.empty())
+    {
+        throw gpufv::Error
+        (
+            gpufv::ErrorCode::invalidArgument,
+            "no solver: set 'solver' in controlDict or the 'solver' option"
+        );
+    }
+
+    deltaTFactor_ =
+        runTime_->controlDict().lookupOrDefault<scalar>("deltaTFactor", 1.2);
+    nOuterCorrectors_ =
+        mesh_->solution().subOrEmptyDict("PIMPLE")
+       .lookupOrDefault<label>("nOuterCorrectors", 1);
+
+    readFields();
+
+    if (options_.checkBoundaries)
+    {
+        prepareBoundaryCheckInputs();
+    }
+
+    // Run record, event file and command file
+    manifest_.create(caseDir_);
+    if (options_.eventsFile)
+    {
+        events_.openFile(manifest_.dir() + "/events.jsonl");
+    }
+    if (options_.commandFile)
+    {
+        commandChannel_.open(caseDir_ + "/gpuFV/commands.jsonl");
+    }
+
+    json& m = manifest_.doc();
+    m["status"] = "loaded";
+    m["case"] = caseJson();
+    m["case"]["hash"] = caseHash(caseDir_, runTime_->name());
+    m["engine"] =
+    {
+        {"version", gpufv::coreVersion()},
+        {"build", gpufv::coreBuildFlavour()},
+        {"api", std::to_string(GPUFV_API_VERSION_MAJOR) + "."
+              + std::to_string(GPUFV_API_VERSION_MINOR)},
+        {"git", GPUFV_GIT_SHA}
+    };
+    m["timing"] = {{"loaded", isoTime()}};
+    manifest_.write();
+
+    setState(GPUFV_STATE_LOADED);
+
+    events_.emit
+    (
+        "case_loaded",
+        {
+            {"case", caseJson()},
+            {"run_id", manifest_.id()},
+            {"run_dir", manifest_.dir()},
+            {"command_file", commandChannel_.path()}
+        }
+    );
+}
+
+
+void Session::readFields()
+{
+    const word& timeName = runTime_->name();
+    IOobjectList objects(*mesh_, timeName);
+
+    for (const word& name : objects.sortedNames(volScalarField::typeName))
+    {
+        scalarFields_.append
+        (
+            new volScalarField
+            (
+                IOobject
+                (
+                    name, timeName, *mesh_,
+                    IOobject::MUST_READ, IOobject::AUTO_WRITE
+                ),
+                *mesh_
+            )
+        );
+    }
+
+    for (const word& name : objects.sortedNames(volVectorField::typeName))
+    {
+        vectorFields_.append
+        (
+            new volVectorField
+            (
+                IOobject
+                (
+                    name, timeName, *mesh_,
+                    IOobject::MUST_READ, IOobject::AUTO_WRITE
+                ),
+                *mesh_
+            )
+        );
+    }
+
+    if (objects.lookupClass(surfaceScalarField::typeName).found("phi"))
+    {
+        phi_.reset
+        (
+            new surfaceScalarField
+            (
+                IOobject
+                (
+                    "phi", timeName, *mesh_,
+                    IOobject::MUST_READ, IOobject::AUTO_WRITE
+                ),
+                *mesh_
+            )
+        );
+    }
+
+    Info<< "Fields: " << objects.sortedNames(volScalarField::typeName)
+        << " " << objects.sortedNames(volVectorField::typeName)
+        << (phi_ ? " phi" : "") << nl << endl;
+}
+
+
+void Session::prepareBoundaryCheckInputs()
+{
+    // The boundary self-check compares OpenFOAM's and the GPU's evaluation
+    // of every boundary condition. To exercise all branches the inputs are
+    // perturbed in memory: fluxes with mixed signs and non-zero velocities.
+    // Nothing is written afterwards (the session refuses to run).
+    perturbedForChecks_ = true;
+    const word& timeName = runTime_->name();
+
+    if (!phi_)
+    {
+        phi_.reset
+        (
+            new surfaceScalarField
+            (
+                IOobject("phi", timeName, *mesh_),
+                *mesh_,
+                dimensionedScalar(dimVolume/dimTime, 0)
+            )
+        );
+    }
+
+    surfaceScalarField& phi = *phi_;
+    forAll(phi, facei)
+    {
+        phi[facei] = std::sin(1.7*facei + 0.3);
+    }
+    forAll(phi.boundaryField(), patchi)
+    {
+        fvsPatchScalarField& pf = phi.boundaryFieldRef()[patchi];
+        const label start = mesh_->boundaryMesh()[patchi].start();
+        forAll(pf, i)
+        {
+            pf[i] = std::sin(1.7*(start + i) + 0.3);
+        }
+    }
+
+    forAll(vectorFields_, fieldi)
+    {
+        vectorField& U = vectorFields_[fieldi].primitiveFieldRef();
+        forAll(U, celli)
+        {
+            U[celli] +=
+                0.1*vector
+                (
+                    std::sin(1.0*celli), std::cos(1.3*celli), std::sin(0.7*celli)
+                );
+        }
+    }
+
+    // Density for totalPressure on pressure-dimension fields
+    bool needRho = false;
+    forAll(scalarFields_, fieldi)
+    {
+        const volScalarField& f = scalarFields_[fieldi];
+        if (dimensionsOf(f.dimensions()) == gpufv::Dimensions::pressure)
+        {
+            forAll(f.boundaryField(), patchi)
+            {
+                if (isA<totalPressureFvPatchScalarField>(f.boundaryField()[patchi]))
+                {
+                    needRho = true;
+                }
+            }
+        }
+    }
+
+    if (needRho && !mesh_->foundObject<volScalarField>("rho"))
+    {
+        volScalarField* rho = new volScalarField
+        (
+            IOobject("rho", timeName, *mesh_),
+            *mesh_,
+            dimensionedScalar(dimDensity, 1)
+        );
+        forAll(*rho, celli)
+        {
+            (*rho)[celli] = 1 + 0.5*std::sin(0.3*celli);
+        }
+        forAll(rho->boundaryField(), patchi)
+        {
+            fvPatchScalarField& pf = rho->boundaryFieldRef()[patchi];
+            forAll(pf, i)
+            {
+                pf[i] = 1 + 0.5*std::cos(0.2*i + patchi);
+            }
+        }
+        scalarFields_.append(rho);
+    }
+}
+
+
+// * * * * * * * * * * * * * * * * Initialize * * * * * * * * * * * * * * * //
+
+void Session::initialize()
+{
+    requireState({GPUFV_STATE_LOADED}, "initialize");
+
+    gpufv::EngineOptions eo;
+    eo.device = options_.device;
+    engine_ = gpufv::Engine::create(eo);
+
+    {
+        meshAdapter ma(*mesh_);
+        engine_->setMesh(ma.view());
+    }
+    meshClosure_ = engine_->maxCellClosure();
+
+    auto add = [&](FieldEntry e, const gpufv::FieldView& view)
+    {
+        e.id = engine_->addField(view);
+        fields_.push_back(e);
+    };
+
+    if (phi_)
+    {
+        FieldEntry e;
+        e.name = phi_->name();
+        e.kind = gpufv::FieldKind::surfaceScalar;
+        e.ss = phi_.get();
+        e.write = (phi_->writeOpt() == IOobject::AUTO_WRITE);
+        add(e, fieldUpload(*phi_).view());
+    }
+    forAll(scalarFields_, fieldi)
+    {
+        FieldEntry e;
+        e.name = scalarFields_[fieldi].name();
+        e.kind = gpufv::FieldKind::volScalar;
+        e.vs = &scalarFields_[fieldi];
+        e.write = (scalarFields_[fieldi].writeOpt() == IOobject::AUTO_WRITE);
+        add(e, fieldUpload(scalarFields_[fieldi]).view());
+    }
+    forAll(vectorFields_, fieldi)
+    {
+        FieldEntry e;
+        e.name = vectorFields_[fieldi].name();
+        e.kind = gpufv::FieldKind::volVector;
+        e.vv = &vectorFields_[fieldi];
+        e.write = (vectorFields_[fieldi].writeOpt() == IOobject::AUTO_WRITE);
+        add(e, fieldUpload(vectorFields_[fieldi]).view());
+    }
+
+    solver_ = newSolverModule(solverName_, *this);
+    solver_->initialize();
+    engine_->synchronize();
+
+    json& m = manifest_.doc();
+    m["status"] = "ready";
+    m["device"] = deviceJson();
+    m["mesh"] = meshJson();
+    m["fields"] = fieldsJson();
+    m["timing"]["initialized"] = isoTime();
+    manifest_.write();
+
+    updateSnapshot();
+    setState(GPUFV_STATE_READY);
+
+    events_.emit
+    (
+        "initialized",
+        {
+            {"device", deviceJson()},
+            {"mesh", meshJson()},
+            {"fields", fieldsJson()},
+            {"solver", solverName_}
+        }
+    );
+
+    Info<< "GPU: " << engine_->deviceInfo().name
+        << ", mesh " << mesh_->nCells() << " cells, "
+        << fields_.size() << " fields on the device" << nl << endl;
+
+    runChecks();
+}
+
+
+namespace
+{
+
+// Verbatim port of beamWeldFoam's findUniqueCoordinates/buildCellColumns
+// (heatSource.C, serial branch), the reference for the GPU column builder
+
+void appendUnique
+(
+    const scalarList& values,
+    const scalar tol,
+    DynamicList<scalar>& unique
+)
+{
+    forAll(values, i)
+    {
+        if (unique.empty() || values[i] - unique.last() >= tol)
+        {
+            unique.append(values[i]);
+        }
+    }
+}
+
+scalarList uniqueCoordinates
+(
+    const vectorField& C,
+    const direction cmpt,
+    const scalar tol
+)
+{
+    scalarList values(C.component(cmpt));
+    sort(values);
+    DynamicList<scalar> unique;
+    appendUnique(values, tol, unique);
+    return scalarList(unique);
+}
+
+label findSortedCoordinate
+(
+    const scalarList& sorted,
+    const scalar v,
+    const scalar tol
+)
+{
+    const scalar* iter =
+        std::lower_bound(sorted.begin(), sorted.end(), v - tol);
+    if (iter != sorted.end() && mag(*iter - v) < tol)
+    {
+        return label(iter - sorted.begin());
+    }
+    return -1;
+}
+
+labelListList beamWeldFoamCellColumns(const fvMesh& mesh)
+{
+    const scalar coordTolerance = 1e-7;
+    const vectorField& C = mesh.C().primitiveField();
+
+    const scalarList xs = uniqueCoordinates(C, vector::X, coordTolerance);
+    const scalarList ys = uniqueCoordinates(C, vector::Y, coordTolerance);
+    const scalarList zs = uniqueCoordinates(C, vector::Z, coordTolerance);
+    const label nx = xs.size();
+
+    List<DynamicList<label>> columns(nx*zs.size());
+    forAll(C, celli)
+    {
+        const vector& Ci = C[celli];
+        const label xi = findSortedCoordinate(xs, Ci.x(), coordTolerance);
+        const label zi = findSortedCoordinate(zs, Ci.z(), coordTolerance);
+        if
+        (
+            xi >= 0
+         && zi >= 0
+         && findSortedCoordinate(ys, Ci.y(), coordTolerance) >= 0
+        )
+        {
+            columns[zi*nx + xi].append(celli);
+        }
+    }
+
+    labelListList cellColumns(columns.size());
+    forAll(columns, columni)
+    {
+        const DynamicList<label>& column = columns[columni];
+        scalarList y(column.size());
+        forAll(column, i)
+        {
+            y[i] = C[column[i]].y();
+        }
+        labelList order;
+        sortedOrder(y, order);
+        labelList& cellColumn = cellColumns[columni];
+        cellColumn.setSize(column.size());
+        forAll(order, i)
+        {
+            cellColumn[i] = column[order[i]];
+        }
+    }
+    return cellColumns;
+}
+
+} // namespace
+
+
+void Session::runChecks()
+{
+    if
+    (
+        !options_.checkRoundTrip
+     && !options_.checkBoundaries
+     && !options_.checkColumns
+    )
+    {
+        return;
+    }
+
+    bool ok = true;
+
+    if (options_.checkColumns)
+    {
+        const gpufv::ColumnsSummary cs =
+            engine_->buildColumns(gpufv::Axis::y, 1e-7);
+        std::vector<gpufv::label> offsets, cells;
+        engine_->columns(offsets, cells);
+
+        const labelListList reference = beamWeldFoamCellColumns(*mesh_);
+
+        long long differing = 0;
+        bool sameCount = (label(offsets.size()) == reference.size() + 1);
+        if (sameCount)
+        {
+            forAll(reference, columni)
+            {
+                const labelList& ref = reference[columni];
+                const label n = offsets[columni + 1] - offsets[columni];
+                bool same = (n == ref.size());
+                for (label i = 0; same && i < n; i++)
+                {
+                    same = (cells[offsets[columni] + i] == ref[i]);
+                }
+                if (!same)
+                {
+                    differing++;
+                }
+            }
+        }
+
+        const bool colOk = sameCount && differing == 0;
+        ok = ok && colOk;
+
+        events_.emit
+        (
+            "check",
+            {
+                {"check", "columns"},
+                {"passed", colOk},
+                {"columns", cs.nColumns},
+                {"reference_columns", reference.size()},
+                {"differing_columns", differing},
+                {"cells_in_columns", cs.nCellsInColumns},
+                {"min_column_size", cs.minColumnSize},
+                {"max_column_size", cs.maxColumnSize},
+                {"results", json::array()}
+            }
+        );
+
+        Info<< "Column check (beam ray-trace columns along y): "
+            << cs.nColumns << " columns of " << cs.minColumnSize << ".."
+            << cs.maxColumnSize << " cells, "
+            << (colOk ? "identical to beamWeldFoam's" : "DIFFERENT") << endl;
+    }
+
+    if (options_.checkRoundTrip)
+    {
+        json results = json::array();
+        for (const FieldEntry& e : fields_)
+        {
+            const int nCmpt = gpufv::nComponents(e.kind);
+            const bool surface = (e.kind == gpufv::FieldKind::surfaceScalar);
+            const std::vector<double> gpu =
+                downloadFlat(*engine_, e.id, *mesh_, nCmpt, surface);
+            const std::vector<double> host =
+                e.vs ? flatValues(*e.vs)
+              : e.vv ? flatValues(*e.vv)
+              : flatValues(*e.ss);
+
+            json r = compareBitwise(gpu, host);
+            r["field"] = e.name;
+
+            // Also the exact path used for writing: download into a copy of
+            // the OpenFOAM field
+            std::vector<double> written;
+            if (e.vs)
+            {
+                volScalarField copy("gpuFVcheck:" + e.name, *e.vs);
+                downloadInto(*engine_, e.id, copy);
+                written = flatValues(copy);
+            }
+            else if (e.vv)
+            {
+                volVectorField copy("gpuFVcheck:" + e.name, *e.vv);
+                downloadInto(*engine_, e.id, copy);
+                written = flatValues(copy);
+            }
+            else
+            {
+                surfaceScalarField copy("gpuFVcheck:" + e.name, *e.ss);
+                downloadInto(*engine_, e.id, copy);
+                written = flatValues(copy);
+            }
+            const json w = compareBitwise(written, host);
+            r["write_path_mismatches"] = w["mismatches"];
+
+            ok = ok && r["mismatches"] == 0 && w["mismatches"] == 0;
+            results.push_back(r);
+        }
+        // The device mesh must be closed (sum of outward Sf per cell ~ 0)
+        const bool closed = meshClosure_ >= 0 && meshClosure_ < 1e-10;
+        ok = ok && closed;
+
+        events_.emit
+        (
+            "check",
+            {
+                {"check", "roundtrip"},
+                {"max_cell_closure", meshClosure_},
+                {"results", results}
+            }
+        );
+        Info<< "Mesh closure on the device: max |sum(Sf)|/sum|Sf| = "
+            << meshClosure_ << (closed ? "" : "  TOO LARGE") << nl
+            << "Round-trip check: " << (ok ? "PASSED" : "FAILED") << endl;
+    }
+
+    if (options_.checkBoundaries)
+    {
+        // Evaluate on both sides, vector fields first (totalPressure reads
+        // the velocity boundary values)
+        std::vector<const FieldEntry*> order;
+        for (const FieldEntry& e : fields_)
+        {
+            if (e.vv) order.push_back(&e);
+        }
+        for (const FieldEntry& e : fields_)
+        {
+            if (e.vs) order.push_back(&e);
+        }
+
+        for (const FieldEntry* e : order)
+        {
+            if (e->vs)
+            {
+                volScalarField& f = *e->vs;
+                forAll(f.boundaryField(), patchi)
+                {
+                    fvPatchScalarField& pf = f.boundaryFieldRef()[patchi];
+                    if (isA<fixedFluxPressureFvPatchScalarField>(pf))
+                    {
+                        fixedFluxPressureFvPatchScalarField& ffp =
+                            refCast<fixedFluxPressureFvPatchScalarField>(pf);
+                        ffp.updateCoeffs(scalarField(ffp.gradient()));
+                    }
+                }
+                f.correctBoundaryConditions();
+            }
+            else
+            {
+                e->vv->correctBoundaryConditions();
+            }
+            engine_->evaluateBoundaries(e->id);
+        }
+
+        bool bcOk = true;
+        json results = json::array();
+        for (const FieldEntry* e : order)
+        {
+            const int nCmpt = gpufv::nComponents(e->kind);
+            const std::vector<double> gpu =
+                downloadFlat(*engine_, e->id, *mesh_, nCmpt, false);
+            const std::vector<double> host =
+                e->vs ? flatValues(*e->vs) : flatValues(*e->vv);
+
+            json r = compareBitwise(gpu, host);
+            r["field"] = e->name;
+
+            // Per-patch breakdown
+            const label nInternal = nCmpt*mesh_->nCells();
+            std::size_t offset = nInternal;
+            json patches = json::array();
+            forAll(mesh_->boundary(), patchi)
+            {
+                const label n = nCmpt*mesh_->boundary()[patchi].size();
+                std::vector<double> a(gpu.begin() + offset, gpu.begin() + offset + n);
+                std::vector<double> b(host.begin() + offset, host.begin() + offset + n);
+                json pr = compareBitwise(a, b);
+                pr["patch"] = mesh_->boundary()[patchi].name();
+                pr["type"] =
+                    e->vs
+                  ? e->vs->boundaryField()[patchi].type()
+                  : e->vv->boundaryField()[patchi].type();
+                patches.push_back(pr);
+                offset += n;
+            }
+            r["patches"] = patches;
+            bcOk = bcOk && r["mismatches"] == 0;
+            results.push_back(r);
+        }
+
+        events_.emit
+        (
+            "check",
+            {
+                {"check", "boundaries"},
+                {"bitwise", bcOk},
+                {"core_build", gpufv::coreBuildFlavour()},
+                {"results", results}
+            }
+        );
+
+        Info<< "Boundary check: "
+            << (bcOk ? "PASSED (bitwise)" : "values differ") << endl;
+
+        // Only the oracle build is expected to match bitwise; the release
+        // build may differ by FMA rounding
+        if (!bcOk && std::string(gpufv::coreBuildFlavour()) == "oracle")
+        {
+            ok = false;
+        }
+        if (!bcOk)
+        {
+            for (const json& r : results)
+            {
+                if (r["mismatches"] != 0)
+                {
+                    Info<< "    " << r["field"].get<std::string>().c_str()
+                        << ": " << label(r["mismatches"].get<long long>())
+                        << " values differ, max rel diff "
+                        << r["max_rel_diff"].get<double>() << endl;
+                }
+            }
+        }
+    }
+
+    if (!ok)
+    {
+        throw gpufv::Error(gpufv::ErrorCode::internal, "self-check failed");
+    }
+}
+
+
+// * * * * * * * * * * * * * * * * Time loop  * * * * * * * * * * * * * * * //
+
+bool Session::transient() const
+{
+    return !mesh_->schemes().steady();
+}
+
+
+void Session::setInitialDeltaT()
+{
+    // foamRun's setDeltaT
+    Time& runTime = *runTime_;
+    if
+    (
+        runTime.timeIndex() == 0
+     && runTime.controlDict().lookupOrDefault<bool>("adjustTimeStep", false)
+     && transient()
+    )
+    {
+        const scalar deltaT =
+            min(solver_->maxDeltaT(), runTime.functionObjects().maxDeltaT());
+
+        if (deltaT < rootVGreat)
+        {
+            runTime.setDeltaT(min(runTime.deltaTValue(), deltaT));
+        }
+    }
+}
+
+
+void Session::adjustDeltaT()
+{
+    // foamRun's adjustDeltaT
+    Time& runTime = *runTime_;
+    if
+    (
+        runTime.controlDict().lookupOrDefault<bool>("adjustTimeStep", false)
+     && transient()
+    )
+    {
+        const scalar deltaT =
+            min(solver_->maxDeltaT(), runTime.functionObjects().maxDeltaT());
+
+        if (deltaT < rootVGreat)
+        {
+            runTime.setDeltaT(min(deltaTFactor_*runTime.deltaTValue(), deltaT));
+            Info<< "deltaT = " << runTime.deltaTValue() << endl;
+        }
+    }
+}
+
+
+void Session::step(const long long n)
+{
+    requireState({GPUFV_STATE_READY, GPUFV_STATE_PAUSED}, "step");
+    runLoop(n);
+}
+
+
+void Session::run()
+{
+    requireState({GPUFV_STATE_READY, GPUFV_STATE_PAUSED}, "run");
+    runLoop(-1);
+}
+
+
+void Session::runAsync()
+{
+    requireState({GPUFV_STATE_READY, GPUFV_STATE_PAUSED}, "run_async");
+
+    if (worker_.joinable())
+    {
+        worker_.join();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        workerActive_ = true;
+        workerError_.clear();
+        workerErrorCode_ = 0;
+    }
+
+    worker_ = std::thread
+    (
+        [this]()
+        {
+            try
+            {
+                runLoop(-1);
+            }
+            catch (const gpufv::Error& e)
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                workerErrorCode_ = int(e.code());
+                workerError_ = e.what();
+            }
+            catch (const Foam::error& e)
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                workerErrorCode_ = GPUFV_ERR_OPENFOAM;
+                workerError_ = e.message();
+            }
+            catch (const std::exception& e)
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                workerErrorCode_ = GPUFV_ERR_INTERNAL;
+                workerError_ = e.what();
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                workerActive_ = false;
+            }
+            cv_.notify_all();
+        }
+    );
+}
+
+
+bool Session::wait(const double timeoutSeconds)
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    auto done = [this]() { return !workerActive_; };
+
+    if (timeoutSeconds < 0)
+    {
+        cv_.wait(lock, done);
+    }
+    else if
+    (
+        !cv_.wait_for
+        (
+            lock,
+            std::chrono::duration<double>(timeoutSeconds),
+            done
+        )
+    )
+    {
+        return false;
+    }
+
+    lock.unlock();
+    if (worker_.joinable())
+    {
+        worker_.join();
+    }
+    return true;
+}
+
+
+std::pair<int, std::string> Session::workerResult() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return {workerErrorCode_, workerError_};
+}
+
+
+void Session::runLoop(const long long nSteps)
+{
+    if (perturbedForChecks_)
+    {
+        throw gpufv::Error
+        (
+            gpufv::ErrorCode::invalidState,
+            "this session perturbed its fields for the boundary self-check;"
+            " it cannot run (start a new session without 'check boundaries')"
+        );
+    }
+
+    try
+    {
+        if (!loopStarted_)
+        {
+            setInitialDeltaT();
+            loopStarted_ = true;
+
+            manifest_.doc()["status"] = "running";
+            manifest_.doc()["timing"]["started"] = isoTime();
+            manifest_.write();
+
+            events_.emit
+            (
+                "run_started",
+                {
+                    {"time", runTime_->value()},
+                    {"end_time", runTime_->endTime().value()},
+                    {"delta_t", runTime_->deltaTValue()},
+                    {"max_steps", options_.maxSteps}
+                }
+            );
+
+            Info<< nl << "Starting time loop\n" << endl;
+        }
+
+        setState(GPUFV_STATE_RUNNING);
+
+        long long done = 0;
+        for (;;)
+        {
+            processCommands();
+            waitWhilePaused();
+
+            bool stopNow, stopWrite;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                stopNow = stopRequested_;
+                stopWrite = stopWrite_;
+            }
+
+            if (stopNow)
+            {
+                if (stopWrite)
+                {
+                    writeNow();
+                }
+                finishRun("stopped");
+                return;
+            }
+
+            if (options_.maxSteps >= 0 && stepsDone_ >= options_.maxSteps)
+            {
+                if (options_.writeAtEnd)
+                {
+                    writeNow();
+                }
+                finishRun("max_steps");
+                return;
+            }
+
+            if (nSteps >= 0 && done >= nSteps)
+            {
+                setState(GPUFV_STATE_READY);
+                return;
+            }
+
+            if (!runTime_->run())
+            {
+                finishRun("end_time");
+                return;
+            }
+
+            timeStep();
+            done++;
+        }
+    }
+    catch (const gpufv::Error& e)
+    {
+        failRun(int(e.code()), e.what());
+        throw;
+    }
+    catch (const Foam::error& e)
+    {
+        failRun(GPUFV_ERR_OPENFOAM, e.message());
+        throw;
+    }
+    catch (const std::exception& e)
+    {
+        failRun(GPUFV_ERR_INTERNAL, e.what());
+        throw;
+    }
+}
+
+
+void Session::timeStep()
+{
+    using clock = std::chrono::steady_clock;
+    const auto t0 = clock::now();
+
+    Time& runTime = *runTime_;
+
+    solver_->preSolve();
+    adjustDeltaT();
+    runTime++;
+
+    Info<< "Time = " << runTime.userTimeName() << nl << endl;
+
+    for (label outer = 0; outer < nOuterCorrectors_; outer++)
+    {
+        solver_->prePredictor();
+        solver_->momentumPredictor();
+        solver_->thermophysicalPredictor();
+        solver_->pressureCorrector();
+    }
+
+    solver_->postSolve();
+    engine_->synchronize();
+
+    bool forceWrite;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        forceWrite = writeRequested_;
+        writeRequested_ = false;
+    }
+
+    const bool writing = runTime.writeTime() || forceWrite;
+    if (writing)
+    {
+        syncFieldsToHost();
+    }
+    if (forceWrite && !runTime.writeTime())
+    {
+        runTime.writeNow();
+    }
+    else
+    {
+        runTime.write();
+    }
+
+    const double wall =
+        std::chrono::duration<double>(clock::now() - t0).count();
+    stepsDone_++;
+    wallSeconds_ += wall;
+    secondsPerStep_ =
+        secondsPerStep_ < 0 ? wall : 0.9*secondsPerStep_ + 0.1*wall;
+
+    updateSnapshot();
+
+    json stepEvent =
+    {
+        {"time_index", runTime.timeIndex()},
+        {"time", runTime.value()},
+        {"delta_t", runTime.deltaTValue()},
+        {"steps_done", stepsDone_},
+        {"wall_step", wall},
+        {"seconds_per_step", secondsPerStep_},
+        {"eta_seconds", status().eta_seconds}
+    };
+    const json info = solver_->stepInfo();
+    if (!info.empty())
+    {
+        stepEvent["solver"] = info;
+    }
+    events_.emit("step", stepEvent);
+
+    if (writing)
+    {
+        events_.emit
+        (
+            "write",
+            {
+                {"time", runTime.value()},
+                {"time_name", runTime.name()},
+                {"time_index", runTime.timeIndex()}
+            }
+        );
+        manifest_.doc()["timing"]["last_write"] = runTime.value();
+        manifest_.doc()["timing"]["steps"] = stepsDone_;
+        manifest_.doc()["timing"]["wall_seconds"] = wallSeconds_;
+        manifest_.write();
+    }
+
+    Info<< "ExecutionTime = " << runTime.elapsedCpuTime() << " s"
+        << "  ClockTime = " << runTime.elapsedClockTime() << " s"
+        << nl << endl;
+}
+
+
+void Session::syncFieldsToHost()
+{
+    for (const FieldEntry& e : fields_)
+    {
+        if (!e.write)
+        {
+            continue;
+        }
+        if (e.vs)
+        {
+            downloadInto(*engine_, e.id, *e.vs);
+        }
+        else if (e.vv)
+        {
+            downloadInto(*engine_, e.id, *e.vv);
+        }
+        else if (e.ss)
+        {
+            downloadInto(*engine_, e.id, *e.ss);
+        }
+    }
+}
+
+
+void Session::writeNow()
+{
+    syncFieldsToHost();
+    runTime_->writeNow();
+    events_.emit
+    (
+        "write",
+        {
+            {"time", runTime_->value()},
+            {"time_name", runTime_->name()},
+            {"time_index", runTime_->timeIndex()},
+            {"forced", true}
+        }
+    );
+}
+
+
+void Session::finishRun(const std::string& reason)
+{
+    json& m = manifest_.doc();
+    m["status"] = "finished";
+    m["result"] = {{"reason", reason}};
+    m["timing"]["finished"] = isoTime();
+    m["timing"]["steps"] = stepsDone_;
+    m["timing"]["wall_seconds"] = wallSeconds_;
+    m["timing"]["seconds_per_step"] = secondsPerStep_;
+    m["timing"]["end_time_reached"] = runTime_->value();
+    manifest_.write();
+
+    updateSnapshot();
+    setState(GPUFV_STATE_FINISHED);
+
+    events_.emit
+    (
+        "run_finished",
+        {
+            {"reason", reason},
+            {"time", runTime_->value()},
+            {"steps", stepsDone_},
+            {"wall_seconds", wallSeconds_}
+        }
+    );
+
+    Info<< "End\n" << endl;
+}
+
+
+void Session::failRun(const int code, const std::string& message)
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        snapshot_.last_error = code;
+    }
+
+    if (manifest_.created())
+    {
+        json& m = manifest_.doc();
+        m["status"] = "failed";
+        m["result"] = {{"reason", "error"}, {"code", code}, {"message", message}};
+        m["timing"]["finished"] = isoTime();
+        manifest_.write();
+    }
+
+    setState(GPUFV_STATE_FAILED);
+    events_.emit("error", {{"code", code}, {"message", message}});
+}
+
+
+void Session::updateSnapshot()
+{
+    gpufv_status s;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        s = snapshot_;
+    }
+
+    if (runTime_)
+    {
+        s.time_index = runTime_->timeIndex();
+        s.time = runTime_->value();
+        s.delta_t = runTime_->deltaTValue();
+        s.end_time = runTime_->endTime().value();
+    }
+    s.steps_done = stepsDone_;
+    s.wall_seconds = wallSeconds_;
+    s.seconds_per_step = secondsPerStep_;
+    s.eta_seconds =
+        (secondsPerStep_ > 0 && s.delta_t > 0)
+      ? std::max(0.0, (s.end_time - s.time)/s.delta_t)*secondsPerStep_
+      : -1;
+
+    if (engine_ && (stepsDone_ % 10 == 0))
+    {
+        const gpufv::MemoryInfo mi = engine_->memoryInfo();
+        s.device_bytes_used = mi.allocatedBytes;
+        s.device_bytes_free = mi.deviceFree;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    s.state = state_;
+    s.last_error = snapshot_.last_error;
+    snapshot_ = s;
+}
+
+
+// * * * * * * * * * * * * * * * * Commands * * * * * * * * * * * * * * * * //
+
+void Session::pause()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pauseRequested_ = true;
+    }
+    cv_.notify_all();
+}
+
+
+void Session::resume()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pauseRequested_ = false;
+    }
+    cv_.notify_all();
+}
+
+
+void Session::stop(const bool writeFields)
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopRequested_ = true;
+        stopWrite_ = writeFields;
+    }
+    cv_.notify_all();
+}
+
+
+void Session::requestWrite()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    writeRequested_ = true;
+}
+
+
+void Session::command(const std::string& jsonText)
+{
+    json c = json::parse(jsonText, nullptr, false);
+    if (c.is_discarded() || !c.is_object())
+    {
+        throw gpufv::Error
+        (
+            gpufv::ErrorCode::invalidArgument,
+            "command is not a JSON object"
+        );
+    }
+
+    // Flow commands take effect immediately (thread-safe flags); the rest
+    // are applied by the loop at the next step boundary
+    const std::string name = c.value("command", "");
+    if (name == "pause" || name == "resume" || name == "stop")
+    {
+        handleCommand(c);
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pendingCommands_.push_back(c);
+    }
+    cv_.notify_all();
+}
+
+
+void Session::processCommands()
+{
+    std::vector<json> commands;
+    if (commandChannel_.isOpen())
+    {
+        commands = commandChannel_.poll();
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        while (!pendingCommands_.empty())
+        {
+            commands.push_back(pendingCommands_.front());
+            pendingCommands_.pop_front();
+        }
+    }
+    for (const json& c : commands)
+    {
+        handleCommand(c);
+    }
+}
+
+
+void Session::handleCommand(const json& c)
+{
+    const std::string id = c.contains("id") ? c["id"].dump() : "null";
+    const std::string name = c.value("command", "");
+    const json args = c.value("args", json::object());
+
+    auto ack = [&](const bool accepted, const std::string& message)
+    {
+        events_.emit
+        (
+            "command",
+            {
+                {"id", c.contains("id") ? c["id"] : json()},
+                {"command", name},
+                {"status", accepted ? "accepted" : "rejected"},
+                {"message", message}
+            }
+        );
+    };
+
+    if (c.contains("invalid"))
+    {
+        ack(false, "not a JSON object: " + c["invalid"].get<std::string>());
+        return;
+    }
+
+    if (name == "pause")
+    {
+        pause();
+        ack(true, "");
+    }
+    else if (name == "resume")
+    {
+        resume();
+        ack(true, "");
+    }
+    else if (name == "stop")
+    {
+        stop(args.value("write", true));
+        ack(true, "");
+    }
+    else if (name == "write")
+    {
+        requestWrite();
+        ack(true, "");
+    }
+    else if (name == "set_end_time")
+    {
+        if (!args.contains("value") || !args["value"].is_number())
+        {
+            ack(false, "set_end_time needs args.value (number)");
+            return;
+        }
+        if (!runTime_)
+        {
+            ack(false, "no case loaded");
+            return;
+        }
+        runTime_->setEndTime(args["value"].get<double>());
+        updateSnapshot();
+        ack(true, "");
+    }
+    else if (name == "status")
+    {
+        events_.emit("status", statusJson());
+        ack(true, "");
+    }
+    else
+    {
+        ack(false, "unknown command '" + name + "'");
+    }
+}
+
+
+void Session::waitWhilePaused()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!pauseRequested_ || stopRequested_)
+        {
+            return;
+        }
+    }
+
+    setState(GPUFV_STATE_PAUSED);
+    Info<< "Paused" << endl;
+
+    for (;;)
+    {
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            cv_.wait_for
+            (
+                lock,
+                std::chrono::milliseconds(250),
+                [this]()
+                {
+                    return
+                        !pauseRequested_ || stopRequested_
+                     || !pendingCommands_.empty();
+                }
+            );
+            if (!pauseRequested_ || stopRequested_)
+            {
+                break;
+            }
+        }
+
+        // Commands from the file (e.g. resume) while paused
+        processCommands();
+    }
+
+    setState(GPUFV_STATE_RUNNING);
+    Info<< "Resumed" << endl;
+}
+
+
+// * * * * * * * * * * * * * * * * * Queries  * * * * * * * * * * * * * * * //
+
+gpufv_status Session::status() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return snapshot_;
+}
+
+
+json Session::statusJson() const
+{
+    const gpufv_status s = status();
+    return
+    {
+        {"state", stateName(s.state)},
+        {"time_index", s.time_index},
+        {"steps_done", s.steps_done},
+        {"time", s.time},
+        {"delta_t", s.delta_t},
+        {"end_time", s.end_time},
+        {"wall_seconds", s.wall_seconds},
+        {"seconds_per_step", s.seconds_per_step},
+        {"eta_seconds", s.eta_seconds},
+        {"device_bytes_used", s.device_bytes_used},
+        {"device_bytes_free", s.device_bytes_free},
+        {"last_error", s.last_error}
+    };
+}
+
+
+json Session::meshJson() const
+{
+    json patches = json::array();
+    const polyBoundaryMesh& pbm = mesh_->boundaryMesh();
+    forAll(pbm, patchi)
+    {
+        patches.push_back
+        (
+            {
+                {"name", pbm[patchi].name()},
+                {"type", pbm[patchi].type()},
+                {"start", pbm[patchi].start()},
+                {"size", pbm[patchi].size()}
+            }
+        );
+    }
+
+    json j =
+    {
+        {"cells", mesh_->nCells()},
+        {"faces", mesh_->nFaces()},
+        {"internal_faces", mesh_->nInternalFaces()},
+        {"points", mesh_->nPoints()},
+        {"patches", patches}
+    };
+
+    if (engine_)
+    {
+        const gpufv::MeshSummary s = engine_->meshSummary();
+        j["max_faces_per_cell"] = s.maxFacesPerCell;
+        j["total_volume"] = s.totalVolume;
+        j["max_cell_closure"] = meshClosure_;
+    }
+    return j;
+}
+
+
+json Session::fieldsJson() const
+{
+    json list = json::array();
+
+    auto describe = [&](const std::string& name, const char* kind,
+                        const auto& boundaryField, const int id)
+    {
+        json patches = json::array();
+        forAll(boundaryField, patchi)
+        {
+            patches.push_back
+            (
+                {
+                    {"patch", mesh_->boundary()[patchi].name()},
+                    {"type", boundaryField[patchi].type()}
+                }
+            );
+        }
+        list.push_back
+        (
+            {{"name", name}, {"kind", kind}, {"id", id}, {"patches", patches}}
+        );
+    };
+
+    for (const FieldEntry& e : fields_)
+    {
+        if (e.vs)
+        {
+            describe(e.name, kindName(e.kind), e.vs->boundaryField(), e.id);
+        }
+        else if (e.vv)
+        {
+            describe(e.name, kindName(e.kind), e.vv->boundaryField(), e.id);
+        }
+        else if (e.ss)
+        {
+            list.push_back
+            (
+                {{"name", e.name}, {"kind", kindName(e.kind)}, {"id", e.id}}
+            );
+        }
+    }
+    return list;
+}
+
+
+json Session::deviceJson() const
+{
+    if (!engine_)
+    {
+        return json::object();
+    }
+    const gpufv::DeviceInfo d = engine_->deviceInfo();
+    const gpufv::MemoryInfo m = engine_->memoryInfo();
+    return
+    {
+        {"name", d.name},
+        {"compute_capability",
+            std::to_string(d.computeMajor) + "." + std::to_string(d.computeMinor)},
+        {"multiprocessors", d.multiProcessorCount},
+        {"total_memory", d.totalMemory},
+        {"free_memory", m.deviceFree},
+        {"gpufv_allocated", m.allocatedBytes},
+        {"gpufv_allocations", m.allocationCount},
+        {"cuda_driver", d.driverVersion},
+        {"cuda_runtime", d.runtimeVersion}
+    };
+}
+
+
+json Session::caseJson() const
+{
+    if (!runTime_)
+    {
+        return json::object();
+    }
+    const dictionary& cd = runTime_->controlDict();
+    return
+    {
+        {"path", caseDir_},
+        {"solver", solverName_},
+        {"start_time", runTime_->value()},
+        {"end_time", runTime_->endTime().value()},
+        {"delta_t", runTime_->deltaTValue()},
+        {"adjust_time_step", cd.lookupOrDefault<bool>("adjustTimeStep", false)},
+        {"max_co", cd.lookupOrDefault<scalar>("maxCo", vGreat)},
+        {"max_delta_t", cd.lookupOrDefault<scalar>("maxDeltaT", vGreat)},
+        {"write_control", cd.lookupOrDefault<word>("writeControl", "timeStep")},
+        {"write_interval", cd.lookupOrDefault<scalar>("writeInterval", 1)},
+        {"n_outer_correctors", nOuterCorrectors_}
+    };
+}
+
+
+std::string Session::query(const std::string& what) const
+{
+    json j;
+    if (what == "status")
+    {
+        j = statusJson();
+    }
+    else if (what == "mesh")
+    {
+        requireState
+        (
+            {GPUFV_STATE_LOADED, GPUFV_STATE_READY, GPUFV_STATE_PAUSED,
+             GPUFV_STATE_FINISHED, GPUFV_STATE_FAILED},
+            "query mesh"
+        );
+        j = meshJson();
+    }
+    else if (what == "fields")
+    {
+        j = fieldsJson();
+    }
+    else if (what == "device")
+    {
+        j = deviceJson();
+    }
+    else if (what == "case")
+    {
+        j = caseJson();
+    }
+    else if (what == "run")
+    {
+        j = manifest_.doc();
+    }
+    else
+    {
+        throw gpufv::Error
+        (
+            gpufv::ErrorCode::invalidArgument,
+            "unknown query '" + what + "'"
+        );
+    }
+    return j.dump();
+}
+
+
+void Session::getField
+(
+    const std::string& name,
+    double* values,
+    const std::size_t n
+)
+{
+    requireState
+    (
+        {GPUFV_STATE_READY, GPUFV_STATE_PAUSED, GPUFV_STATE_FINISHED},
+        "get_field"
+    );
+
+    for (const FieldEntry& e : fields_)
+    {
+        if (e.name != name)
+        {
+            continue;
+        }
+        const int nCmpt = gpufv::nComponents(e.kind);
+        const std::size_t expected =
+            std::size_t(nCmpt)
+           *(e.ss ? mesh_->nInternalFaces() : mesh_->nCells());
+        if (n != expected)
+        {
+            throw gpufv::Error
+            (
+                gpufv::ErrorCode::invalidArgument,
+                "get_field " + name + ": expected " + std::to_string(expected)
+              + " values, got " + std::to_string(n)
+            );
+        }
+        gpufv::FieldOutView out;
+        out.internal = values;
+        engine_->downloadField(e.id, out);
+        return;
+    }
+
+    throw gpufv::Error(gpufv::ErrorCode::notFound, "no field '" + name + "'");
+}
+
+
+int Session::subscribe(const EventBus::Callback callback, void* userData)
+{
+    return events_.subscribe(callback, userData);
+}
+
+
+bool Session::unsubscribe(const int id)
+{
+    return events_.unsubscribe(id);
+}
+
+} // namespace gpuFV
+} // namespace Foam

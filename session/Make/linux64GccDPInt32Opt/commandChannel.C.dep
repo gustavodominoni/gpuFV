@@ -1,0 +1,6 @@
+$(OBJECTS_DIR)/commandChannel.C.dep: \
+commandChannel.C \
+commandChannel.H \
+
+commandChannel.H :
+

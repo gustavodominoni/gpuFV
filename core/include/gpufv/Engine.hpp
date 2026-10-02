@@ -73,6 +73,10 @@ public:
 
         virtual MeshSummary meshSummary() const = 0;
 
+        //- Largest relative cell closure error |sum(+-Sf)|/sum(|Sf|),
+        //  computed on the device with the cell->face gather
+        virtual double maxCellClosure() = 0;
+
         //- Group the cells into columns along the given axis (port of
         //  beamWeldFoam's findUniqueCoordinates/buildCellColumns)
         virtual ColumnsSummary buildColumns(Axis axis, scalar tolerance) = 0;
@@ -109,5 +113,8 @@ public:
 
 //- Version string of the core library
 const char* coreVersion() noexcept;
+
+//- "release", or "oracle" for the bitwise-oracle build (no FMA contraction)
+const char* coreBuildFlavour() noexcept;
 
 } // namespace gpufv

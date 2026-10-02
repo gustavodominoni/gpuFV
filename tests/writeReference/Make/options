@@ -1,0 +1,8 @@
+EXE_INC = \
+    -Wno-overloaded-virtual \
+    -I$(LIB_SRC)/finiteVolume/lnInclude \
+    -I$(LIB_SRC)/meshTools/lnInclude
+
+EXE_LIBS = \
+    -lfiniteVolume \
+    -lmeshTools

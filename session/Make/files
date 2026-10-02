@@ -1,0 +1,10 @@
+eventBus.C
+commandChannel.C
+runManifest.C
+meshAdapter.C
+fieldAdapter.C
+solverModules.C
+gpuFVSession.C
+capi.C
+
+LIB = $(GPUFV_LIBBIN)/libgpuFVSession

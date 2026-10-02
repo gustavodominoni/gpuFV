@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gpufv.run/1",
+  "title": "gpuFV run manifest",
+  "description": "<case>/gpuFV/runs/<id>/run.json: the record of one run, rewritten atomically at load, initialize, every write and at the end. Run history, comparison and parameter sweeps only need these files.",
+  "type": "object",
+  "required": ["schema", "id", "status", "case", "engine", "timing"],
+  "properties": {
+    "schema": {"const": "gpufv.run/1"},
+    "id": {"type": "string", "description": "YYYYMMDD-HHMMSS[-n]"},
+    "status": {"enum": ["loaded", "ready", "running", "finished", "failed"]},
+    "case": {
+      "type": "object",
+      "required": ["path", "solver", "hash"],
+      "properties": {
+        "path": {"type": "string"},
+        "solver": {"type": "string"},
+        "hash": {"type": "string", "description": "fnv1a64 over system/, constant/ (polyMesh: boundary only) and the start-time directory"},
+        "start_time": {"type": "number"},
+        "end_time": {"type": "number"},
+        "delta_t": {"type": "number"},
+        "adjust_time_step": {"type": "boolean"},
+        "max_co": {"type": "number"},
+        "max_delta_t": {"type": "number"},
+        "write_control": {"type": "string"},
+        "write_interval": {"type": "number"},
+        "n_outer_correctors": {"type": "integer"}
+      }
+    },
+    "engine": {
+      "type": "object",
+      "required": ["version", "build", "api", "git"],
+      "properties": {
+        "build": {"enum": ["release", "oracle"]}
+      }
+    },
+    "device": {"type": "object"},
+    "mesh": {"type": "object"},
+    "fields": {"type": "array"},
+    "timing": {
+      "type": "object",
+      "properties": {
+        "loaded": {"type": "string", "format": "date-time"},
+        "initialized": {"type": "string", "format": "date-time"},
+        "started": {"type": "string", "format": "date-time"},
+        "finished": {"type": "string", "format": "date-time"},
+        "steps": {"type": "integer"},
+        "wall_seconds": {"type": "number"},
+        "seconds_per_step": {"type": "number"},
+        "last_write": {"type": "number"},
+        "end_time_reached": {"type": "number"}
+      }
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "reason": {"enum": ["end_time", "stopped", "max_steps", "error"]},
+        "code": {"type": "integer"},
+        "message": {"type": "string"}
+      }
+    },
+    "metrics": {"type": "object", "description": "Solver results such as melt-pool dimensions (from Phase 6)"}
+  }
+}

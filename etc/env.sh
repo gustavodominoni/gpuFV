@@ -51,4 +51,12 @@ _gpufv_prepend()
 _gpufv_prepend PATH "$GPUFV_ROOT/third_party/wrappers"
 _gpufv_prepend PATH "$GPUFV_APPBIN"
 
+# GPUFV_ORACLE=1: run against the bitwise-oracle core library (no FMA)
+if [ "${GPUFV_ORACLE:-0}" = 1 ]; then
+    export GPUFV_CORE_LIBBIN="$GPUFV_PLATFORM-oracle/lib"
+    _gpufv_prepend LD_LIBRARY_PATH "$GPUFV_CORE_LIBBIN"
+else
+    export GPUFV_CORE_LIBBIN="$GPUFV_LIBBIN"
+fi
+
 unset -f _gpufv_prepend

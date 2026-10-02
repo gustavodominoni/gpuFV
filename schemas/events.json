@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gpufv.event/1",
+  "title": "gpuFV event",
+  "description": "One event of a gpuFV session: delivered to API subscribers and appended to <case>/gpuFV/runs/<id>/events.jsonl (one JSON object per line).",
+  "type": "object",
+  "required": ["schema", "seq", "type", "wall_time"],
+  "properties": {
+    "schema": {"const": "gpufv.event/1"},
+    "seq": {"type": "integer", "minimum": 1, "description": "Contiguous sequence number within a session"},
+    "type": {
+      "enum": ["case_loaded", "initialized", "check", "state", "run_started",
+               "step", "write", "command", "status", "run_finished", "error"]
+    },
+    "wall_time": {"type": "number", "description": "Unix time in seconds"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"type": {"const": "case_loaded"}}},
+      "then": {"required": ["case", "run_id", "run_dir", "command_file"]}
+    },
+    {
+      "if": {"properties": {"type": {"const": "initialized"}}},
+      "then": {"required": ["device", "mesh", "fields", "solver"]}
+    },
+    {
+      "if": {"properties": {"type": {"const": "check"}}},
+      "then": {
+        "required": ["check", "results"],
+        "properties": {"check": {"enum": ["roundtrip", "boundaries", "columns"]}}
+      }
+    },
+    {
+      "if": {"properties": {"type": {"const": "state"}}},
+      "then": {
+        "required": ["from", "to"],
+        "properties": {
+          "from": {"$ref": "#/$defs/state"},
+          "to": {"$ref": "#/$defs/state"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"type": {"const": "run_started"}}},
+      "then": {"required": ["time", "end_time", "delta_t", "max_steps"]}
+    },
+    {
+      "if": {"properties": {"type": {"const": "step"}}},
+      "then": {
+        "required": ["time_index", "time", "delta_t", "steps_done", "wall_step",
+                     "seconds_per_step", "eta_seconds"],
+        "properties": {
+          "solver": {"type": "object", "description": "Solver-specific data: Courant numbers, residuals, ..."}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"type": {"const": "write"}}},
+      "then": {
+        "required": ["time", "time_name", "time_index"],
+        "properties": {"forced": {"type": "boolean"}}
+      }
+    },
+    {
+      "if": {"properties": {"type": {"const": "command"}}},
+      "then": {
+        "required": ["id", "command", "status", "message"],
+        "properties": {"status": {"enum": ["accepted", "rejected"]}}
+      }
+    },
+    {
+      "if": {"properties": {"type": {"const": "run_finished"}}},
+      "then": {
+        "required": ["reason", "time", "steps", "wall_seconds"],
+        "properties": {"reason": {"enum": ["end_time", "stopped", "max_steps"]}}
+      }
+    },
+    {
+      "if": {"properties": {"type": {"const": "error"}}},
+      "then": {
+        "required": ["code", "message"],
+        "properties": {"code": {"$ref": "#/$defs/errorCode"}}
+      }
+    }
+  ],
+  "$defs": {
+    "state": {"enum": ["created", "loaded", "ready", "running", "paused", "finished", "failed"]},
+    "errorCode": {
+      "description": "gpufv_code: 1 cuda, 2 invalid argument, 3 unsupported, 4 not found, 5 invalid state, 6 internal, 7 OpenFOAM, 8 timeout",
+      "type": "integer", "minimum": 1, "maximum": 8
+    }
+  }
+}

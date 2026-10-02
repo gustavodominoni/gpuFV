@@ -16,6 +16,11 @@ if(DEFINED ENV{WM_OPTIONS})
 else()
     set(_gpufv_platform "linux64GccDPInt32Opt")
 endif()
+# The oracle build gets its own directory so it never replaces the release
+# library; select it at run time with GPUFV_ORACLE=1 (see etc/env.sh)
+if(GPUFV_ORACLE)
+    set(_gpufv_platform "${_gpufv_platform}-oracle")
+endif()
 set(GPUFV_PLATFORM_DIR "${CMAKE_SOURCE_DIR}/platforms/${_gpufv_platform}"
     CACHE PATH "gpuFV platform output directory")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${GPUFV_PLATFORM_DIR}/lib")

@@ -105,6 +105,8 @@ TEST_CASE("engine uploads the mesh and reports a summary")
     REQUIRE(s.maxFacesPerCell == 6);
     REQUIRE(std::abs(s.totalVolume - 24.0) < 1e-12);
 
+    REQUIRE(engine->maxCellClosure() < 1e-14);
+
     const ColumnsSummary cs = engine->buildColumns(Axis::y, 1e-7);
     REQUIRE(cs.nColumns == m.nx*m.nz);
 

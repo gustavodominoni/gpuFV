@@ -49,6 +49,14 @@ else
     echo "Toolchain environment already present at $ENV_PREFIX"
 fi
 
+# Header-only JSON library for the session layer (MIT license)
+JSON_HPP="$TP/install/include/nlohmann/json.hpp"
+if [ ! -f "$JSON_HPP" ]; then
+    mkdir -p "$(dirname "$JSON_HPP")"
+    curl -fsSL -o "$JSON_HPP" \
+        https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp
+fi
+
 # Wrapper commands: the only toolchain entries put on PATH by etc/env.sh.
 # The conda bin directory itself is never put on PATH (it would shadow the
 # system make, python3, openssl, ... used by OpenFOAM).

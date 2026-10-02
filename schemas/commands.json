@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gpufv.command/1",
+  "title": "gpuFV command",
+  "description": "A command for a running session: passed to gpufv_session_command(), or appended as one line to <case>/gpuFV/commands.jsonl. Commands are applied at step boundaries and acknowledged with a 'command' event carrying the same id.",
+  "type": "object",
+  "required": ["command"],
+  "properties": {
+    "id": {"description": "Client-chosen identifier echoed in the acknowledgement"},
+    "command": {"enum": ["pause", "resume", "stop", "write", "set_end_time", "status"]},
+    "args": {"type": "object"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"command": {"const": "stop"}}},
+      "then": {
+        "properties": {
+          "args": {
+            "properties": {"write": {"type": "boolean", "default": true, "description": "Write the fields before stopping"}}
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties": {"command": {"const": "set_end_time"}}},
+      "then": {
+        "required": ["args"],
+        "properties": {
+          "args": {"required": ["value"], "properties": {"value": {"type": "number"}}}
+        }
+      }
+    }
+  ],
+  "examples": [
+    {"id": "1", "command": "pause"},
+    {"id": "2", "command": "resume"},
+    {"id": "3", "command": "write"},
+    {"id": "4", "command": "set_end_time", "args": {"value": 0.01}},
+    {"id": "5", "command": "stop", "args": {"write": true}}
+  ]
+}

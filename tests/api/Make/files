@@ -1,0 +1,3 @@
+gpufvApiTest.C
+
+EXE = $(GPUFV_ROOT)/build/tests/gpufvApiTest

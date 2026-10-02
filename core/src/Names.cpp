@@ -51,4 +51,14 @@ const char* coreVersion() noexcept
     return GPUFV_VERSION_STRING;
 }
 
+
+const char* coreBuildFlavour() noexcept
+{
+#ifdef GPUFV_ORACLE_BUILD
+    return "oracle";
+#else
+    return "release";
+#endif
+}
+
 } // namespace gpufv
