@@ -94,3 +94,12 @@ Done so far:
 - `gpuFVOracle` checks residual and normFactor for every non-diagonal matrix it builds (21 per run; OpenFOAM's `diagonalSolver` computes no residual). Result: bitwise identical with the oracle core on all 4 meshes and both backends. With the release core, the largest difference is 6.9e-12 relative (LasSim_1 UEqn residual, 1.35M terms), within the reordered-sum bound these checks use (2·n·eps for normFactor, twice that for the residual; 6e-10 and 1.2e-9 on LasSim_1). The per-cell terms are the same in both cores, so the difference comes only from the summation order.
 
 Next: Krylov solvers (PCG, PBiCGStab), preconditioners (DIC/DILU, symGS), the AmgX wrapper, solver performance events and OpenFOAM-format log lines.
+
+### Reference case (decision 2026-10-05)
+
+From Phase 3 on, the primary comparison case is the beamWeldFoam tutorial EB_3D_coarse (364,500 cells, same solver settings as LasSim_1), not LasSim_1, whose setup is not a trustworthy reference. This applies to:
+- the solver acceptance systems (dumped `p_rgh` and Temperature matrices);
+- the CPU speed baseline;
+- the Phase 6 validation.
+
+LasSim_1 stays in the operator oracle only as a large-mesh test. No EB_3D_coarse reference run exists yet (only its initial fields); one needs the user's go-ahead.
