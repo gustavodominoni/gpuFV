@@ -1255,6 +1255,33 @@ int EngineImpl::matrixField
 }
 
 
+MatrixResidual EngineImpl::matrixResidual(const int id, const int cmpt)
+{
+    MatrixEntry& e = matrix(id);
+    if (cmpt < 0 || cmpt >= e.M->nCmpt())
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "matrixResidual: component " + std::to_string(cmpt)
+          + " out of range"
+        );
+    }
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    const scalar* psi =
+        field(e.psi).internal.data()
+      + std::size_t(cmpt)*mesh_->summary().nCells;
+    const linsolve::Residual r = linsolve::initialResidual
+    (
+        *e.M, cmpt, psi, scratch_, reductions_, stream_
+    );
+    MatrixResidual out;
+    out.residual = r.residual;
+    out.normFactor = r.normFactor;
+    return out;
+}
+
+
 MatrixInfo EngineImpl::matrixInfo(const int id) const
 {
     const fv::FvMatrix& M = *matrix(id).M;

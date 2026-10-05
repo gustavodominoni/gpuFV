@@ -81,6 +81,12 @@ struct Diff
     //  rounding is relative to the operands, not to the difference
     double operandScale = 0;
 
+    //- Release-core tolerance of this check when larger than the default:
+    //  sums over all cells, whose GPU summation order differs from
+    //  OpenFOAM's sequential one, agree only within the bound of a
+    //  reordered sum
+    double tolerance = 0;
+
     std::string error;
 
     double rel() const
@@ -188,7 +194,11 @@ public:
     {
         const bool ok =
             d.error.empty()
-         && (bitwise_ ? d.mismatches == 0 : d.rel() <= tolerance_);
+         && (
+                bitwise_
+              ? d.mismatches == 0
+              : d.rel() <= std::max(tolerance_, d.tolerance)
+            );
         nChecks_++;
         if (!ok)
         {
@@ -470,6 +480,101 @@ public:
             gpu.insert(gpu.end(), gp.begin(), gp.end());
             record(test, "faceFluxCorr", compareValues(gpu, ref));
         }
+
+        // OpenFOAM solves diagonal matrices with diagonalSolver, which
+        // computes no residual (its Amul needs off-diagonal coefficients)
+        if (M.hasDiag() && info.hasDiag && !M.diagonal())
+        {
+            residual(test, id, M);
+        }
+    }
+
+    //- The normalised residual every OpenFOAM solver computes before it
+    //  iterates, for each solved component. The system is set up as
+    //  fvMatrix::solveSegregated does (diag + internalCoeffs, source +
+    //  boundaryCoeffs of the uncoupled patches; these meshes have no
+    //  coupled patches), then lduMatrix::Amul and sumA, and the formula of
+    //  lduMatrix::solver::normFactor.
+    template<class Type>
+    void residual(const std::string& test, const int id, fvMatrix<Type>& M)
+    {
+        const label nc = pTraits<Type>::nComponents;
+        const label nC = mesh_.nCells();
+        const typename pTraits<Type>::labelType valid =
+            mesh_.template validComponents<Type>();
+        const lduInterfaceFieldPtrsList interfaces(mesh_.boundary().size());
+
+        // addBoundarySource(source, false)
+        Field<Type> source(M.source());
+        forAll(mesh_.boundary(), patchi)
+        {
+            const labelUList& fc = mesh_.boundary()[patchi].faceCells();
+            const Field<Type>& pbc = M.boundaryCoeffs()[patchi];
+            forAll(fc, i)
+            {
+                source[fc[i]] += pbc[i];
+            }
+        }
+
+        std::vector<double> gpuRes, gpuNorm, refRes, refNorm;
+        for (direction cmpt = 0; cmpt < nc; cmpt++)
+        {
+            if (component(valid, cmpt) == -1)
+            {
+                continue;
+            }
+
+            // addBoundaryDiag(diag(), cmpt)
+            const scalarField saveDiag(M.diag());
+            scalarField& diag = M.diag();
+            forAll(mesh_.boundary(), patchi)
+            {
+                const labelUList& fc = mesh_.boundary()[patchi].faceCells();
+                const scalarField ic
+                (
+                    M.internalCoeffs()[patchi].component(cmpt)
+                );
+                forAll(fc, i)
+                {
+                    diag[fc[i]] += ic[i];
+                }
+            }
+
+            const scalarField psi(M.psi().primitiveField().component(cmpt));
+            const scalarField sourceCmpt(source.component(cmpt));
+            const FieldField<Field, scalar> bouCoeffs
+            (
+                M.boundaryCoeffs().component(cmpt)
+            );
+
+            scalarField Apsi(nC), tmpField(nC);
+            M.Amul(Apsi, psi, bouCoeffs, interfaces, cmpt);
+            M.sumA(tmpField, bouCoeffs, interfaces);
+            tmpField *= gAverage(psi);
+            const scalar normFactor =
+                gSum((mag(Apsi - tmpField) + mag(sourceCmpt - tmpField))())
+              + solverPerformance::small_;
+
+            refNorm.push_back(normFactor);
+            refRes.push_back(gSumMag((sourceCmpt - Apsi)())/normFactor);
+
+            M.diag() = saveDiag;
+
+            const gpufv::MatrixResidual r = engine_.matrixResidual(id, cmpt);
+            gpuRes.push_back(r.residual);
+            gpuNorm.push_back(r.normFactor);
+        }
+
+        // Both are sums of nC non-negative terms (the residual a quotient
+        // of two): reordering a sum of n such terms changes it by at most
+        // (n - 1)*eps relative
+        const double sumBound = 2.0*nC*std::numeric_limits<double>::epsilon();
+        Diff dr = compareValues(gpuRes, refRes);
+        dr.tolerance = 2*sumBound;
+        record(test, "residual", dr);
+        Diff dn = compareValues(gpuNorm, refNorm);
+        dn.tolerance = sumBound;
+        record(test, "normFactor", dn);
     }
 
     label nChecks() const

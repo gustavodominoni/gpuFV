@@ -100,6 +100,15 @@ struct MatrixInfo
     bool hasFaceFluxCorrection = false;
 };
 
+//- The normalised residual OpenFOAM's linear solvers compute before
+//  iterating, for the segregated solve of one component at the current
+//  values of the solved-for field
+struct MatrixResidual
+{
+    scalar residual = 0;     //!< sum|b - A psi|/normFactor
+    scalar normFactor = 0;   //!< lduMatrix::solver::normFactor
+};
+
 //- Destination for downloading a matrix in OpenFOAM's layout. Null
 //  pointers are skipped. lower is OpenFOAM's const lower(): the upper
 //  coefficients when the matrix is symmetric.

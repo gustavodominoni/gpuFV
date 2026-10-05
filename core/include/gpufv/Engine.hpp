@@ -170,6 +170,10 @@ public:
         //- A(), H(), H1() or flux() into a result field, returns its id
         virtual int matrixField(int id, MatrixField what, const char* result) = 0;
 
+        //- Normalised residual of component cmpt at the current values of
+        //  the solved-for field (synchronises the stream)
+        virtual MatrixResidual matrixResidual(int id, int cmpt) = 0;
+
         virtual MatrixInfo matrixInfo(int id) const = 0;
 
         virtual void downloadMatrix(int id, const MatrixOutView& out) = 0;

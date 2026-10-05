@@ -15,6 +15,7 @@
 #include "fv/FvMatrix.hpp"
 #include "fv/Schemes.hpp"
 #include "gpufv/Engine.hpp"
+#include "linsolve/LduOps.hpp"
 #include "mesh/UnstructuredMesh.hpp"
 
 namespace gpufv
@@ -43,6 +44,7 @@ class EngineImpl
         scalar deltaT_ = 0;
         scalar deltaT0_ = 0;
         fv::ScratchPool scratch_;
+        linsolve::Reductions reductions_;
 
         //- Per-cell inverse of surfaceSum(SfHat*Sf) for fvc::reconstruct
         DeviceBuffer<scalar> reconstructInv_;
@@ -226,6 +228,8 @@ public:
         void matrixSetReference(int id, label cell, scalar value) override;
 
         int matrixField(int id, MatrixField what, const char* result) override;
+
+        MatrixResidual matrixResidual(int id, int cmpt) override;
 
         MatrixInfo matrixInfo(int id) const override;
 

@@ -84,3 +84,13 @@ Run it with `tests/run_oracle.sh` (included in `tests/run_all.sh`).
 - The oracle build is not "no FMA"; it is "OpenFOAM's FMA forms explicitly, nothing else fused".
 - The structured backend is test-only and switched at run time (`EngineOptions::meshBackend`), not a compile-time policy yet. Its internal-face addressing is arithmetic; boundary faces come from a per-cell table. The compile-time policy and the full structured fast path remain Phase 8.
 - Tensor fields on symmetry patches keep their values; evaluating those conditions for tensor fields is refused with a clear error. Operators that produce tensors evaluate them as OpenFOAM does.
+
+## Phase 3: linear solvers (in progress)
+
+Done so far:
+- `core/src/linsolve/LduOps`: the system a segregated solve works on (`fvMatrix::solveSegregated`: diag + internalCoeffs, source + boundaryCoeffs), `lduMatrix::Amul` (fused per face, as OpenFOAM's compiled code), `sumA`, and the normalised initial residual (`lduMatrix::solver::normFactor`, `gSumMag(b - A psi)/normFactor`).
+- Sums are sequential in index order in the oracle core (OpenFOAM's serial `gSum`) and CUB tree reductions in the release core.
+- Engine API: `Engine::matrixResidual(id, cmpt)`.
+- `gpuFVOracle` checks residual and normFactor for every non-diagonal matrix it builds (21 per run; OpenFOAM's `diagonalSolver` computes no residual). Result: bitwise identical with the oracle core on all 4 meshes and both backends. With the release core, the difference is ≤ 1e-13 relative on LasSim_1, within the reordered-sum bound of 2·n·eps that these checks use.
+
+Next: Krylov solvers (PCG, PBiCGStab), preconditioners (DIC/DILU, symGS), the AmgX wrapper, solver performance events and OpenFOAM-format log lines.
