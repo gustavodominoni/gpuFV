@@ -1,0 +1,38 @@
+FoamFile
+{
+    format      ascii;
+    class       volScalarField;
+    object      p;
+}
+
+dimensions      [0 2 -2 0 0 0 0];
+
+internalField   uniform 0;
+
+boundaryField
+{
+    left
+    {
+        type            zeroGradient;
+    }
+    right
+    {
+        type            totalPressure;
+        p0              uniform 0.8;
+        value           uniform 0.8;
+    }
+    bottom
+    {
+        type            fixedFluxPressure;
+        gradient        uniform -0.2;
+        value           uniform 0;
+    }
+    top
+    {
+        type            symmetryPlane;
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}

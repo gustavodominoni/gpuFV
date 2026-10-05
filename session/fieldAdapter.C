@@ -7,6 +7,7 @@
 #include "mixedFvPatchFields.H"
 #include "directionMixedFvPatchFields.H"
 #include "pressureInletOutletVelocityFvPatchVectorField.H"
+#include "symmetryPlanePolyPatch.H"
 
 #include <type_traits>
 
@@ -35,7 +36,7 @@ gpufv::BcType bcTypeFromName
         {"mixed", BcType::mixed},
         {"empty", BcType::empty},
         {"symmetryPlane", BcType::symmetryPlane},
-        {"symmetry", BcType::symmetryPlane},
+        {"symmetry", BcType::symmetry},
         {"slip", BcType::slip},
         {"noSlip", BcType::noSlip},
         {"inletOutlet", BcType::inletOutlet},
@@ -220,6 +221,25 @@ void fieldUpload::buildPatches(const VolField<Type>& field)
                 break;
             }
 
+            case gpufv::BcType::symmetryPlane:
+            {
+                // The plane normal of the symmetryPlane polyPatch
+                const polyPatch& pp = pf.patch().patch();
+                if (isA<symmetryPlanePolyPatch>(pp))
+                {
+                    const vector& n =
+                        refCast<const symmetryPlanePolyPatch>(pp).n();
+                    gpufv::BcValueView v;
+                    v.key = keep("n");
+                    v.nComponents = 3;
+                    v.values[0] = n.x();
+                    v.values[1] = n.y();
+                    v.values[2] = n.z();
+                    values_[patchi].push_back(v);
+                }
+                break;
+            }
+
             case gpufv::BcType::totalPressure:
             {
                 if constexpr (std::is_same<Type, scalar>::value)
@@ -279,26 +299,57 @@ fieldUpload::fieldUpload(const volVectorField& field)
 }
 
 
-fieldUpload::fieldUpload(const surfaceScalarField& field)
+fieldUpload::fieldUpload(const volTensorField& field)
 :
     name_(field.name())
+{
+    buildPatches(field);
+    view_.name = name_.c_str();
+    view_.kind = gpufv::FieldKind::volTensor;
+    view_.dimensions = dimensionsOf(field.dimensions());
+    view_.internal =
+        reinterpret_cast<const double*>(field.primitiveField().cdata());
+    view_.patches = patches_.data();
+}
+
+
+template<class Type>
+void fieldUpload::buildSurface(const SurfaceField<Type>& field)
 {
     const label nPatches = field.boundaryField().size();
     patches_.assign(nPatches, gpufv::PatchFieldView());
 
     forAll(field.boundaryField(), patchi)
     {
-        const fvsPatchField<scalar>& pf = field.boundaryField()[patchi];
+        const fvsPatchField<Type>& pf = field.boundaryField()[patchi];
         patches_[patchi].type = gpufv::BcType::calculated;
         patches_[patchi].size = pf.size();
-        patches_[patchi].value = pf.cdata();
+        patches_[patchi].value = reinterpret_cast<const double*>(pf.cdata());
     }
 
     view_.name = name_.c_str();
-    view_.kind = gpufv::FieldKind::surfaceScalar;
     view_.dimensions = dimensionsOf(field.dimensions());
-    view_.internal = field.primitiveField().cdata();
+    view_.internal =
+        reinterpret_cast<const double*>(field.primitiveField().cdata());
     view_.patches = patches_.data();
+}
+
+
+fieldUpload::fieldUpload(const surfaceScalarField& field)
+:
+    name_(field.name())
+{
+    buildSurface(field);
+    view_.kind = gpufv::FieldKind::surfaceScalar;
+}
+
+
+fieldUpload::fieldUpload(const surfaceVectorField& field)
+:
+    name_(field.name())
+{
+    buildSurface(field);
+    view_.kind = gpufv::FieldKind::surfaceVector;
 }
 
 
@@ -325,26 +376,27 @@ void downloadInto(gpufv::Engine& engine, const int id, VolField<Type>& field)
 }
 
 
+template<class Type>
 void downloadInto
 (
     gpufv::Engine& engine,
     const int id,
-    surfaceScalarField& field
+    SurfaceField<Type>& field
 )
 {
-    surfaceScalarField::Boundary& bf = field.boundaryFieldRef();
+    typename SurfaceField<Type>::Boundary& bf = field.boundaryFieldRef();
 
     std::vector<double*> patchPtrs(bf.size(), nullptr);
     forAll(bf, patchi)
     {
         if (bf[patchi].size())
         {
-            patchPtrs[patchi] = bf[patchi].begin();
+            patchPtrs[patchi] = reinterpret_cast<double*>(bf[patchi].begin());
         }
     }
 
     gpufv::FieldOutView out;
-    out.internal = field.primitiveFieldRef().begin();
+    out.internal = reinterpret_cast<double*>(field.primitiveFieldRef().begin());
     out.patchValues = patchPtrs.data();
     engine.downloadField(id, out);
 }
@@ -427,9 +479,14 @@ std::vector<double> flatValues(const SurfaceField<Type>& field)
 // Explicit instantiations
 template void downloadInto(gpufv::Engine&, int, volScalarField&);
 template void downloadInto(gpufv::Engine&, int, volVectorField&);
+template void downloadInto(gpufv::Engine&, int, volTensorField&);
+template void downloadInto(gpufv::Engine&, int, surfaceScalarField&);
+template void downloadInto(gpufv::Engine&, int, surfaceVectorField&);
 template std::vector<double> flatValues(const VolField<scalar>&);
 template std::vector<double> flatValues(const VolField<vector>&);
+template std::vector<double> flatValues(const VolField<tensor>&);
 template std::vector<double> flatValues(const SurfaceField<scalar>&);
+template std::vector<double> flatValues(const SurfaceField<vector>&);
 
 } // namespace gpuFV
 } // namespace Foam

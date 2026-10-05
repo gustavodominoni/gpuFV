@@ -1,0 +1,38 @@
+FoamFile
+{
+    format      ascii;
+    class       volScalarField;
+    object      T;
+}
+
+dimensions      [0 0 0 1 0 0 0];
+
+internalField   uniform 300;
+
+boundaryField
+{
+    left
+    {
+        type            fixedValue;
+        value           uniform 310;
+    }
+    right
+    {
+        type            inletOutlet;
+        inletValue      uniform 305;
+        value           uniform 300;
+    }
+    bottom
+    {
+        type            fixedGradient;
+        gradient        uniform -7;
+    }
+    top
+    {
+        type            symmetryPlane;
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}

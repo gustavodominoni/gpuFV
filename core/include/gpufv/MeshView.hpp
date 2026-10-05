@@ -21,6 +21,10 @@ struct PatchView
     const char* type = nullptr;  //!< polyPatch type: patch, wall, empty, ...
     label start = 0;             //!< first face (global face index)
     label size = 0;              //!< number of faces in the polyPatch
+
+    //- symmetryPlane patches: the plane normal (symmetryPlanePolyPatch::n()).
+    //  Zero means unknown: the average face normal is used instead.
+    scalar planeNormal[3] = {0, 0, 0};
 };
 
 struct MeshView
@@ -51,6 +55,9 @@ struct MeshView
     const scalar* deltaCoeffs = nullptr;          //!< [nFaces]
     const scalar* nonOrthDeltaCoeffs = nullptr;   //!< [nFaces]
     const scalar* nonOrthCorrectionVectors = nullptr;  //!< [3*nFaces]
+
+    //- OpenFOAM's solutionD(): 1 for solved directions, -1 for empty ones
+    label solutionD[3] = {1, 1, 1};
 };
 
 //- Summary of the mesh held by an engine

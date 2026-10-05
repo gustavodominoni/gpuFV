@@ -1,0 +1,42 @@
+FoamFile
+{
+    format      ascii;
+    class       volScalarField;
+    object      p;
+}
+
+dimensions      [0 2 -2 0 0 0 0];
+
+internalField   uniform 0;
+
+boundaryField
+{
+    inlet
+    {
+        type            zeroGradient;
+    }
+    outlet
+    {
+        type            totalPressure;
+        p0              uniform 1.5;
+        value           uniform 1.5;
+    }
+    yMin
+    {
+        type            fixedFluxPressure;
+        gradient        uniform 0.3;
+        value           uniform 0;
+    }
+    yMax
+    {
+        type            zeroGradient;
+    }
+    zMin
+    {
+        type            symmetryPlane;
+    }
+    zMax
+    {
+        type            symmetry;
+    }
+}

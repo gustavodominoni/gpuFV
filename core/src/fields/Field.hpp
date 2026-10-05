@@ -32,9 +32,15 @@ struct Field
     //- Boundary conditions (vol fields only)
     std::unique_ptr<BoundarySet> bcs;
 
+    //- Id of the field holding the old-time values (oldTime()), or -1
+    int oldTime = -1;
+
+    //- True for fields created as operator results
+    bool computed = false;
+
     bool isVol() const
     {
-        return kind != FieldKind::surfaceScalar;
+        return !isSurface(kind);
     }
 };
 

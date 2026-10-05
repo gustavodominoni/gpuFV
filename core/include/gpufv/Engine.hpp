@@ -12,14 +12,24 @@
 
 #include "gpufv/FieldView.hpp"
 #include "gpufv/MeshView.hpp"
+#include "gpufv/Operators.hpp"
 #include "gpufv/Types.hpp"
 
 namespace gpufv
 {
 
+//- Mesh backend of the operators' cell->face connectivity
+enum class MeshBackend : std::int32_t
+{
+    unstructured = 0,  //!< OpenFOAM polyMesh addressing (any mesh)
+    structured = 1     //!< (test) arithmetic addressing of a single
+                       //  blockMesh block; setMesh fails on other meshes
+};
+
 struct EngineOptions
 {
     int device = 0;
+    MeshBackend meshBackend = MeshBackend::unstructured;
 };
 
 struct DeviceInfo
@@ -109,6 +119,62 @@ public:
         //- Update and evaluate the boundary conditions of a vol field, the
         //  equivalent of OpenFOAM's correctBoundaryConditions()
         virtual void evaluateBoundaries(int id) = 0;
+
+        //- Register oldField as the old-time value of field (oldTime())
+        virtual void setOldTime(int field, int oldField) = 0;
+
+
+    // Discretisation settings
+
+        //- Set the fvSchemes entries used to select schemes
+        virtual void setSchemes(const SchemeEntry* entries, int n) = 0;
+
+        //- Mark a field as needing face-flux corrections from its matrices
+        //  (OpenFOAM's fluxRequired)
+        virtual void setFluxRequired(const char* field) = 0;
+
+        //- Current and previous time-step sizes
+        virtual void setDeltaT(scalar deltaT, scalar deltaT0) = 0;
+
+
+    // Operators (see Operators.hpp)
+
+        //- Evaluate an explicit operator, returns the result field id
+        virtual int fvc(const FvcCall& call) = 0;
+
+        //- Assemble an implicit operator, returns a new matrix id
+        virtual int fvm(const FvmCall& call) = 0;
+
+
+    // Matrices, with OpenFOAM fvMatrix semantics
+
+        //- target += other
+        virtual void matrixAdd(int target, int other) = 0;
+
+        //- target -= other
+        virtual void matrixSubtract(int target, int other) = 0;
+
+        //- matrix = -matrix
+        virtual void matrixNegate(int id) = 0;
+
+        //- sign > 0: matrix += su (source -= V*su);
+        //  sign < 0: matrix -= su, as in matrix == su (source += V*su)
+        virtual void matrixAddSource(int id, const char* field, int sign) = 0;
+
+        //- fvMatrix::relax(alpha)
+        virtual void matrixRelax(int id, scalar alpha) = 0;
+
+        //- fvMatrix::setReference(cell, value) for a matrix that needs one
+        virtual void matrixSetReference(int id, label cell, scalar value) = 0;
+
+        //- A(), H(), H1() or flux() into a result field, returns its id
+        virtual int matrixField(int id, MatrixField what, const char* result) = 0;
+
+        virtual MatrixInfo matrixInfo(int id) const = 0;
+
+        virtual void downloadMatrix(int id, const MatrixOutView& out) = 0;
+
+        virtual void destroyMatrix(int id) = 0;
 };
 
 //- Version string of the core library

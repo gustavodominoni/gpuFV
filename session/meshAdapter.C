@@ -1,6 +1,7 @@
 #include "meshAdapter.H"
 
 #include "surfaceFields.H"
+#include "symmetryPlanePolyPatch.H"
 #include "volFields.H"
 
 #include <algorithm>
@@ -102,6 +103,15 @@ meshAdapter::meshAdapter(const fvMesh& mesh)
         pv.type = patchTypes_[patchi].c_str();
         pv.start = pbm[patchi].start();
         pv.size = pbm[patchi].size();
+        if (isA<symmetryPlanePolyPatch>(pbm[patchi]) && pbm[patchi].size())
+        {
+            const vector& n =
+                refCast<const symmetryPlanePolyPatch>(pbm[patchi]).n();
+            for (direction d = 0; d < 3; d++)
+            {
+                pv.planeNormal[d] = n[d];
+            }
+        }
         patches_.push_back(pv);
     }
 
@@ -179,6 +189,12 @@ gpufv::MeshView meshAdapter::view() const
     v.deltaCoeffs = dc_.data();
     v.nonOrthDeltaCoeffs = nodc_.data();
     v.nonOrthCorrectionVectors = corr_.data();
+
+    const Vector<label>& solD = mesh_.solutionD();
+    for (int d = 0; d < 3; d++)
+    {
+        v.solutionD[d] = solD[d];
+    }
     return v;
 }
 

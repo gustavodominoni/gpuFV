@@ -166,6 +166,36 @@ BoundarySet::BoundarySet
             fail(patchi, ErrorCode::invalidArgument, "size mismatch");
         }
 
+        if (nCmpt == 9)
+        {
+            if
+            (
+                pv.type == BcType::symmetry
+             || pv.type == BcType::symmetryPlane
+            )
+            {
+                // Constraint patches impose these types on every field.
+                // Tensor fields keep their values; evaluating the
+                // condition (transform of a tensor) is not implemented and
+                // evaluate() refuses it.
+                tensorTransformPatches_ = true;
+            }
+            else if
+            (
+                pv.type != BcType::calculated
+             && pv.type != BcType::zeroGradient
+             && pv.type != BcType::fixedValue
+            )
+            {
+                fail
+                (
+                    patchi, ErrorCode::unsupported,
+                    std::string("boundary condition ") + bcTypeName(pv.type)
+                  + " is not supported for tensor fields"
+                );
+            }
+        }
+
         const label b0 = mp.boundaryStart;
         auto setKind = [&](const BcKind k)
         {
@@ -219,10 +249,52 @@ BoundarySet::BoundarySet
                 needsPhi_ = true;
                 break;
 
-            case BcType::symmetryPlane:
             case BcType::slip:
+            case BcType::symmetry:
                 setKind(BcKind::symmetry);
                 break;
+
+            case BcType::symmetryPlane:
+            {
+                // OpenFOAM uses the patch-average normal of the
+                // symmetryPlane polyPatch, kept in refValue
+                setKind(BcKind::symmetryPlane);
+                scalar n[3] = {0, 0, 0};
+                if (const BcValueView* nv = findValue(pv, "n"))
+                {
+                    for (int d = 0; d < 3; d++)
+                    {
+                        n[d] = nv->values[d];
+                    }
+                }
+                else
+                {
+                    // gAverage(nf) of a serial patch
+                    for (label i = 0; i < mp.size; i++)
+                    {
+                        const label f = mp.start + i;
+                        for (int d = 0; d < 3; d++)
+                        {
+                            n[d] += Sf[3*f + d]/magSf[f];
+                        }
+                    }
+                    for (int d = 0; d < 3; d++)
+                    {
+                        n[d] /= scalar(mp.size);
+                    }
+                }
+                if (nCmpt == 3)
+                {
+                    for (label i = 0; i < mp.size; i++)
+                    {
+                        for (int d = 0; d < 3; d++)
+                        {
+                            refValue[d*std::size_t(nBoundary) + b0 + i] = n[d];
+                        }
+                    }
+                }
+                break;
+            }
 
             case BcType::pressureInletOutletVelocity:
             {
@@ -310,6 +382,7 @@ BoundarySet::BoundarySet
                 needsPhi_ = true;
                 needsU_ = true;
                 needsRho_ = (dimensions_ == Dimensions::pressure);
+                hasTotalPressure_ = true;
                 break;
             }
 
@@ -372,6 +445,53 @@ BoundarySet::BoundarySet
     valueFraction_.upload(valueFraction.data(), valueFraction.size());
     patchHasTv_.upload(patchHasTv.data(), patchHasTv.size());
     patchTvMagSqr_.upload(patchTvMagSqr.data(), patchTvMagSqr.size());
+}
+
+
+BoundarySet::BoundarySet(const UnstructuredMesh& mesh, const int nCmpt)
+:
+    nCmpt_(nCmpt)
+{
+    const label nBoundary = mesh.summary().nBoundaryFaces;
+    const std::vector<PatchInfo>& meshPatches = mesh.patches();
+
+    std::vector<std::int8_t> kind(nBoundary, std::int8_t(BcKind::hold));
+    for (const PatchInfo& mp : meshPatches)
+    {
+        PatchBc bc;
+        bc.type = mp.empty ? BcType::empty : BcType::calculated;
+        bc.kind = mp.empty ? BcKind::empty : BcKind::hold;
+        patches_.push_back(bc);
+        if (mp.empty)
+        {
+            for (label i = 0; i < mp.size; i++)
+            {
+                kind[mp.boundaryStart + i] = std::int8_t(BcKind::empty);
+            }
+        }
+    }
+
+    const std::vector<scalar> zeros(std::size_t(nCmpt)*nBoundary, 0);
+    kind_.upload(kind.data(), kind.size());
+    refValue_.upload(zeros.data(), zeros.size());
+    refGrad_.upload(zeros.data(), zeros.size());
+    valueFraction_.upload(zeros.data(), nBoundary);
+    const std::vector<scalar> patchZeros(meshPatches.size(), 0);
+    patchHasTv_.upload(patchZeros.data(), patchZeros.size());
+    patchTvMagSqr_.upload(patchZeros.data(), patchZeros.size());
+}
+
+
+bool BoundarySet::hasCalculatedPatches() const
+{
+    for (const PatchBc& bc : patches_)
+    {
+        if (bc.kind == BcKind::hold)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace gpufv

@@ -9,6 +9,6 @@
 /cases/
 /reference/
 
-# OpenFOAM wmake intermediates
-Make/linux64*/
-lnInclude/
+# OpenFOAM wmake intermediates (at any depth)
+**/Make/linux64*/
+**/lnInclude/

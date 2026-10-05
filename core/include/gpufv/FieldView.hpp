@@ -13,13 +13,25 @@ enum class FieldKind : std::int32_t
 {
     volScalar = 0,
     volVector = 1,
-    surfaceScalar = 2
+    surfaceScalar = 2,
+    volTensor = 3,
+    surfaceVector = 4
 };
 
 //- Number of components of a field kind
 constexpr int nComponents(const FieldKind kind)
 {
-    return kind == FieldKind::volVector ? 3 : 1;
+    return
+        kind == FieldKind::volVector || kind == FieldKind::surfaceVector ? 3
+      : kind == FieldKind::volTensor ? 9
+      : 1;
+}
+
+//- True for fields stored on faces
+constexpr bool isSurface(const FieldKind kind)
+{
+    return
+        kind == FieldKind::surfaceScalar || kind == FieldKind::surfaceVector;
 }
 
 //- Physical dimensions class, where a boundary condition depends on it
@@ -48,7 +60,8 @@ enum class BcType : std::int32_t
     inletOutlet,
     pressureInletOutletVelocity,
     fixedFluxPressure,
-    totalPressure
+    totalPressure,
+    symmetry
 };
 
 //- Name of a boundary condition type (the OpenFOAM type name)
@@ -66,7 +79,8 @@ struct BcCoeffView
 
 //- A word or uniform-value parameter of a patch field, e.g. phi -> "phi",
 //  U -> "U", rho -> "rho". Uniform vectors are passed as coefficient-free
-//  numeric parameters via BcValueView.
+//  numeric parameters via BcValueView (e.g. the normal "n" of a
+//  symmetryPlane patch).
 struct BcWordView
 {
     const char* key = nullptr;
@@ -103,7 +117,7 @@ struct FieldView
     Dimensions dimensions = Dimensions::other;
 
     //- Internal values: [nComponents*nCells] for vol fields,
-    //  [nInternalFaces] for surface fields
+    //  [nComponents*nInternalFaces] for surface fields (interleaved)
     const scalar* internal = nullptr;
 
     //- One entry per mesh patch, in mesh patch order
@@ -113,7 +127,7 @@ struct FieldView
 //- Destination for downloading a field into OpenFOAM's layout
 struct FieldOutView
 {
-    scalar* internal = nullptr;         //!< [nComponents*nCells]
+    scalar* internal = nullptr;         //!< [nComponents*nInternal]
     scalar* const* patchValues = nullptr;  //!< per patch, [ncmpt*size] or null
 };
 

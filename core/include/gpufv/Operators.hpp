@@ -1,0 +1,118 @@
+// Finite-volume operators of the engine, with OpenFOAM's fvc/fvm semantics.
+//
+// Operators act on fields held by the engine and are addressed by field
+// name. Explicit operators (fvc) write a result field (created on first
+// use, reused afterwards). Implicit operators (fvm) create a matrix, held by
+// the engine under an integer id, which can be combined, relaxed and queried
+// like OpenFOAM's fvMatrix. Schemes are selected from the fvSchemes entries
+// given to Engine::setSchemes, using OpenFOAM's lookup names
+// ("grad(T)", "div(phi,U)", "laplacian(gamma,T)", ...), unless a call
+// overrides the lookup name.
+
+#pragma once
+
+#include "gpufv/Types.hpp"
+
+namespace gpufv
+{
+
+//- One fvSchemes entry, e.g. {"divSchemes", "div(rhoPhi,U)",
+//  "Gauss linearUpwind grad(U)"}. A "default" key gives the category
+//  default; keyIsPattern marks a quoted regular-expression key.
+struct SchemeEntry
+{
+    const char* category = nullptr;
+    const char* key = nullptr;
+    const char* value = nullptr;
+    bool keyIsPattern = false;
+};
+
+
+//- Explicit operators
+enum class Fvc : std::int32_t
+{
+    interpolate,      //!< interpolate(field) [with flux]: vol -> surface
+    flux,             //!< flux(U) = Sf & interpolate(U): vol vector -> surface scalar
+    snGrad,           //!< snGrad(field): vol -> surface
+    grad,             //!< grad(field): vol scalar/vector -> vol vector/tensor
+    div,              //!< div(ssf): surface -> vol (extrapolated boundaries)
+    divVol,           //!< div(field): vol vector/tensor -> vol scalar/vector
+    divFlux,          //!< div(flux, field): vol -> vol
+    surfaceIntegrate, //!< surfaceIntegrate(ssf): surface -> vol (OpenFOAM's
+                      //   result is internal-only; boundaries extrapolated)
+    surfaceSum,       //!< surfaceSum(ssf): surface -> vol (OpenFOAM's
+                      //   result is internal-only; boundaries extrapolated)
+    reconstruct,      //!< reconstruct(ssf): surface scalar -> vol vector
+    average,          //!< average(ssf): surface -> vol
+    averageVol,       //!< average(field) = average(linearInterpolate(field))
+    ddt,              //!< ddt(field) or ddt(coeff, field)
+    ddtCorr           //!< ddtCorr(field = U, flux = phi): surface scalar
+};
+
+struct FvcCall
+{
+    Fvc op = Fvc::interpolate;
+    const char* result = nullptr;   //!< name of the result field
+    const char* field = nullptr;
+    const char* flux = nullptr;     //!< face flux (upwind schemes, divFlux, ddtCorr)
+    const char* coeff = nullptr;    //!< ddt: density
+    const char* scheme = nullptr;   //!< scheme lookup name override
+};
+
+
+//- Implicit operators
+enum class Fvm : std::int32_t
+{
+    ddt,        //!< ddt(field) or ddt(coeff, field)
+    div,        //!< div(flux, field)
+    laplacian,  //!< laplacian(coeff, field), coeff vol/surface/uniform
+    Sp,         //!< Sp(coeff, field)
+    Su,         //!< Su(coeff, field): coeff is the source field
+    SuSp        //!< SuSp(coeff, field)
+};
+
+struct FvmCall
+{
+    Fvm op = Fvm::ddt;
+    const char* field = nullptr;    //!< the solved-for field
+    const char* flux = nullptr;     //!< div: face flux
+    const char* coeff = nullptr;    //!< see Fvm; null means coeffValue
+    scalar coeffValue = 1;          //!< uniform coefficient (laplacian, Sp, ddt)
+    const char* scheme = nullptr;   //!< scheme lookup name override
+};
+
+
+//- Fields derived from a matrix
+enum class MatrixField : std::int32_t
+{
+    A,      //!< A() = D()/V: vol scalar
+    H,      //!< H(): vol field like psi
+    H1,     //!< H1(): vol scalar
+    flux    //!< flux(): surface field like psi (needs fluxRequired)
+};
+
+struct MatrixInfo
+{
+    int nComponents = 1;
+    bool hasDiag = false;
+    bool hasLower = false;
+    bool hasUpper = false;
+    bool hasFaceFluxCorrection = false;
+};
+
+//- Destination for downloading a matrix in OpenFOAM's layout. Null
+//  pointers are skipped. lower is OpenFOAM's const lower(): the upper
+//  coefficients when the matrix is symmetric.
+struct MatrixOutView
+{
+    scalar* diag = nullptr;                    //!< [nCells]
+    scalar* lower = nullptr;                   //!< [nInternalFaces]
+    scalar* upper = nullptr;                   //!< [nInternalFaces]
+    scalar* source = nullptr;                  //!< [nCmpt*nCells]
+    scalar* const* internalCoeffs = nullptr;   //!< per patch [nCmpt*size]
+    scalar* const* boundaryCoeffs = nullptr;   //!< per patch [nCmpt*size]
+    scalar* faceFluxCorrection = nullptr;      //!< [nCmpt*nInternalFaces]
+    scalar* const* faceFluxCorrectionPatches = nullptr;  //!< per patch
+};
+
+} // namespace gpufv

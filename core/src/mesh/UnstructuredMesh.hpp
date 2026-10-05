@@ -28,6 +28,40 @@ struct MeshPtrs
     const label* cellFaces = nullptr;          //!< ascending face ids
     const label* boundaryFacePatch = nullptr;  //!< [nBoundaryFaces]
 
+    //- Cell->face lists without the faces of empty patches (OpenFOAM's
+    //  finite-volume patches of empty polyPatches have no faces), ascending
+    const label* fvCellFaceOffsets = nullptr;  //!< [nCells + 1]
+    const label* fvCellFaces = nullptr;
+
+    //- 1 for boundary faces of empty patches
+    const std::int8_t* boundaryFaceEmpty = nullptr;  //!< [nBoundaryFaces]
+
+    //- Constraint type of the boundary faces' patches (PatchConstraint):
+    //  every field has the constraint's condition on these patches
+    const std::int8_t* boundaryFaceConstraint = nullptr;  //!< [nBoundaryFaces]
+
+    //- Plane normal of symmetryPlane patches, [3*patch + d]
+    const scalar* patchPlaneNormal = nullptr;
+
+    //- 1 for the last face of a patch with an odd number of faces: in
+    //  OpenFOAM's (AVX2-vectorized) per-patch field loops this element is
+    //  computed by the scalar epilogue, whose fused multiply-adds can
+    //  differ from the vectorized body's (see FvMath.cuh)
+    const std::int8_t* boundaryFaceTail = nullptr;  //!< [nBoundaryFaces]
+
+    // Structured (test) backend: cell->face connectivity computed from
+    // (i, j, k) in OpenFOAM's single-block blockMesh numbering instead of
+    // read from the cell->face lists (see mesh/CellFaces.cuh)
+
+        bool structured = false;
+        label snx = 0;
+        label sny = 0;
+        label snz = 0;
+
+        //- Boundary face of each cell side (-x, +x, -y, +y, -z, +z), or -1
+        //  (internal side or empty patch)
+        const label* sideFace = nullptr;  //!< [6*nCells]
+
     const scalar* Cx = nullptr;
     const scalar* Cy = nullptr;
     const scalar* Cz = nullptr;
@@ -50,6 +84,40 @@ struct MeshPtrs
 };
 
 
+//- First internal face owned by cell (i, j, k) of a single structured
+//  block numbered like blockMesh (i fastest; internal faces in OpenFOAM's
+//  upper-triangular order, so the cell's +x, +y, +z faces follow)
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline label structuredFaceStart
+(
+    const label nx,
+    const label ny,
+    const label nz,
+    const label i,
+    const label j,
+    const label k
+)
+{
+    const label oy = (j < ny - 1) ? 1 : 0;
+    const label oz = (k < nz - 1) ? 1 : 0;
+    return
+        k*((nx - 1)*ny + nx*(ny - 1) + nx*ny)
+      + j*(2*nx - 1 + nx*oz)
+      + i*(1 + oy + oz);
+}
+
+
+//- Constraint patch types that impose their condition on every field
+enum class PatchConstraint : std::int8_t
+{
+    none = 0,
+    symmetry = 1,       //!< polyPatch type symmetry (per-face normal)
+    symmetryPlane = 2   //!< polyPatch type symmetryPlane (plane normal)
+};
+
+
 struct PatchInfo
 {
     std::string name;
@@ -58,6 +126,8 @@ struct PatchInfo
     label size = 0;           //!< polyPatch size
     label boundaryStart = 0;  //!< start - nInternalFaces
     bool empty = false;       //!< polyPatch type "empty"
+    PatchConstraint constraint = PatchConstraint::none;
+    scalar planeNormal[3] = {0, 0, 0};  //!< symmetryPlane patches
 };
 
 
@@ -73,6 +143,8 @@ class UnstructuredMesh
     std::vector<scalar> hostMagSf_;
     CellFaces cellFaces_;
     std::unique_ptr<Columns> columns_;
+    label solutionD_[3] = {1, 1, 1};
+    bool hasEmptyPatches_ = false;
 
     // Device data
     DeviceBuffer<label> owner_;
@@ -80,6 +152,19 @@ class UnstructuredMesh
     DeviceBuffer<label> cellFaceOffsets_;
     DeviceBuffer<label> cellFaces_d_;
     DeviceBuffer<label> boundaryFacePatch_;
+    DeviceBuffer<label> fvCellFaceOffsets_;  //!< only with empty patches
+    DeviceBuffer<label> fvCellFaces_;        //!< only with empty patches
+    DeviceBuffer<std::int8_t> boundaryFaceEmpty_;
+    DeviceBuffer<std::int8_t> boundaryFaceConstraint_;
+    DeviceBuffer<std::int8_t> boundaryFaceTail_;
+
+    // Structured (test) backend
+    bool structured_ = false;
+    label snx_ = 0;
+    label sny_ = 0;
+    label snz_ = 0;
+    DeviceBuffer<label> sideFace_;    //!< [6*nCells]
+    DeviceBuffer<scalar> patchPlaneNormal_;  //!< [3*nPatches]
 
     DeviceBuffer<scalar> C_;       //!< [3*nCells] SoA
     DeviceBuffer<scalar> V_;
@@ -139,6 +224,35 @@ public:
     const CellFaces& cellFaces() const
     {
         return cellFaces_;
+    }
+
+    //- OpenFOAM's solutionD(): 1 for solved directions, -1 for empty ones
+    const label* solutionD() const
+    {
+        return solutionD_;
+    }
+
+    bool hasEmptyPatches() const
+    {
+        return hasEmptyPatches_;
+    }
+
+    //- Use the structured (test) backend's arithmetic cell->face
+    //  connectivity. Throws ErrorCode::unsupported unless the mesh is a
+    //  single structured block numbered like blockMesh.
+    void enableStructured();
+
+    bool structured() const
+    {
+        return structured_;
+    }
+
+    //- Cells per direction of the structured block (structured backend)
+    void structuredSize(label& nx, label& ny, label& nz) const
+    {
+        nx = snx_;
+        ny = sny_;
+        nz = snz_;
     }
 
     //- Build (or rebuild) the columns along an axis and upload them

@@ -65,11 +65,16 @@ class fieldUpload
     template<class Type>
     void buildPatches(const VolField<Type>& field);
 
+    template<class Type>
+    void buildSurface(const SurfaceField<Type>& field);
+
 public:
 
     explicit fieldUpload(const volScalarField& field);
     explicit fieldUpload(const volVectorField& field);
+    explicit fieldUpload(const volTensorField& field);
     explicit fieldUpload(const surfaceScalarField& field);
+    explicit fieldUpload(const surfaceVectorField& field);
 
     const gpufv::FieldView& view() const
     {
@@ -83,11 +88,12 @@ template<class Type>
 void downloadInto(gpufv::Engine& engine, int id, VolField<Type>& field);
 
 //- Copy device values into an OpenFOAM surface field
+template<class Type>
 void downloadInto
 (
     gpufv::Engine& engine,
     int id,
-    surfaceScalarField& field
+    SurfaceField<Type>& field
 );
 
 //- Device values in OpenFOAM's layout (internal, then patches

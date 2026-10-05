@@ -3,7 +3,9 @@
 #   1. core unit tests (release and bitwise-oracle builds)
 #   2. session self-checks on the real cases (release and oracle cores)
 #   3. API contract test + write round trip against OpenFOAM's own write
-#   4. isolation check (user work areas untouched, OpenFOAM unaffected)
+#   4. operator oracle: fvc/fvm against OpenFOAM on four meshes, both mesh
+#      backends (bitwise with the oracle core)
+#   5. isolation check (user work areas untouched, OpenFOAM unaffected)
 set -uo pipefail
 
 GPUFV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,6 +31,8 @@ step "Session self-checks" \
     LasSim_1 EB_3D_coarse LasSim_1_45x45x180
 step "API contract and write round trip" \
     "$GPUFV_ROOT/tests/run_api_tests.sh"
+step "Operator oracle (fvc/fvm vs OpenFOAM)" \
+    bash "$GPUFV_ROOT/tests/run_oracle.sh"
 step "Isolation" \
     "$GPUFV_ROOT/scripts/check_isolation.sh"
 

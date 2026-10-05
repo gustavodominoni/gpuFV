@@ -20,5 +20,6 @@ mkdir -p "$GPUFV_LIBBIN" "$GPUFV_APPBIN"
 # in $GPUFV_LIBBIN, which the release core build provides
 wmake -j "${GPUFV_JOBS:-4}" libso "$GPUFV_ROOT/session"
 wmake "$GPUFV_ROOT/apps/gpuFVRun"
+wmake "$GPUFV_ROOT/apps/gpuFVOracle"
 
 echo "Built: $(ls "$GPUFV_LIBBIN") $(ls "$GPUFV_APPBIN")"

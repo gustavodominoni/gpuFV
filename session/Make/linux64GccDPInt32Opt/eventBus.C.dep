@@ -1,6 +1,0 @@
-$(OBJECTS_DIR)/eventBus.C.dep: \
-eventBus.C \
-eventBus.H \
-
-eventBus.H :
-

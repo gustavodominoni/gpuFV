@@ -3,6 +3,7 @@ commandChannel.C
 runManifest.C
 meshAdapter.C
 fieldAdapter.C
+schemesAdapter.C
 solverModules.C
 gpuFVSession.C
 capi.C

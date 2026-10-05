@@ -1,0 +1,238 @@
+// Engine implementation class, shared by Engine.cpp (device, mesh, fields)
+// and EngineOperators.cpp (fvc/fvm operators and matrices).
+
+#pragma once
+
+#include <memory>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "device/Cuda.hpp"
+#include "device/DeviceBuffer.hpp"
+#include "fields/Field.hpp"
+#include "fv/FvMatrix.hpp"
+#include "fv/Schemes.hpp"
+#include "gpufv/Engine.hpp"
+#include "mesh/UnstructuredMesh.hpp"
+
+namespace gpufv
+{
+namespace detail
+{
+
+class EngineImpl
+:
+    public Engine
+{
+    int device_ = 0;
+    MeshBackend meshBackend_ = MeshBackend::unstructured;
+    cudaStream_t stream_ = nullptr;
+    DeviceInfo info_;
+
+    std::unique_ptr<UnstructuredMesh> mesh_;
+    std::vector<std::unique_ptr<Field>> fields_;
+    std::unordered_map<std::string, int> fieldIndex_;
+
+
+    // Discretisation settings and work memory
+
+        fv::Schemes schemes_;
+        std::set<std::string> fluxRequired_;
+        scalar deltaT_ = 0;
+        scalar deltaT0_ = 0;
+        fv::ScratchPool scratch_;
+
+        //- Per-cell inverse of surfaceSum(SfHat*Sf) for fvc::reconstruct
+        DeviceBuffer<scalar> reconstructInv_;
+        bool reconstructInvValid_ = false;
+
+
+    // Matrices
+
+        struct MatrixEntry
+        {
+            std::unique_ptr<fv::FvMatrix> M;
+            int psi = -1;
+        };
+
+        std::unordered_map<int, MatrixEntry> matrices_;
+
+        //- Matrices of destroyed ids, reused by later fvm calls so a
+        //  repeated sequence of operators does not allocate
+        std::vector<std::unique_ptr<fv::FvMatrix>> matrixPool_;
+
+        int nextMatrixId_ = 0;
+
+
+    // Helpers (Engine.cpp)
+
+        void requireMesh(const char* what) const;
+
+        Field& field(int id);
+
+        const Field& field(int id) const;
+
+        const Field* lookup(const std::string& name) const;
+
+        //- The named field, or an ErrorCode::notFound error mentioning what
+        Field& namedField(const char* name, const char* what);
+
+        //- Fields a boundary set's evaluation depends on
+        BcDependencies bcDependencies(const BoundarySet& bcs) const;
+
+
+    // Helpers (EngineOperators.cpp)
+
+        //- A vol field as an operator input (with its boundary conditions;
+        //  withBcFlux: the flux needed by inletOutlet-type conditions must
+        //  exist)
+        fv::VolIn volIn(const Field& f, bool withBcFlux = true) const;
+
+        fv::SurfIn surfIn(const Field& f) const;
+
+        fv::VolOut volOut(Field& f);
+
+        fv::SurfOut surfOut(Field& f);
+
+        //- Id of the result field of an operator: created (calculated
+        //  patches) on first use, reused afterwards. It must differ from
+        //  the inputs.
+        int resultField
+        (
+            const char* name,
+            FieldKind kind,
+            std::initializer_list<const Field*> inputs
+        );
+
+        //- oldTime(): the registered old-time field, or the field itself
+        const Field& oldTimeOf(const Field& f) const;
+
+        //- fvMatrix construction: psi.boundaryField().updateCoeffs()
+        void updateCoeffs(Field& psi);
+
+        //- OpenFOAM refuses matrix coefficients of calculated patches
+        void requireCoefficientBcs(const Field& psi, const char* op) const;
+
+        //- The face weights for the interpolation scheme (mesh weights for
+        //  linear; scheme weights in w otherwise)
+        const scalar* interpolationWeights
+        (
+            const fv::InterpScheme& scheme,
+            const Field& vf,
+            const Field* flux,
+            fv::ScratchPool::Handle& w,
+            fv::ScratchPool::Handle& grad
+        );
+
+        //- interpolate(vf) with the scheme (including its correction)
+        void interpolateWith
+        (
+            const fv::InterpScheme& scheme,
+            const Field& vf,
+            const Field* flux,
+            fv::SurfOut out
+        );
+
+        //- Check that the named gradient scheme is Gauss linear
+        void checkGradScheme(const std::string& name) const;
+
+        const Field* fluxFor
+        (
+            const fv::InterpScheme& scheme,
+            const char* callFlux,
+            const char* what
+        );
+
+        MatrixEntry& matrix(int id);
+
+        const MatrixEntry& matrix(int id) const;
+
+        //- A new empty matrix for the field psiId, returns its id
+        int newMatrix(int psiId);
+
+        //- OpenFOAM's needReference(): no patch fixes the value
+        bool needReference(const Field& psi) const;
+
+public:
+
+    explicit EngineImpl(const EngineOptions& options);
+
+    ~EngineImpl() override;
+
+
+    // Device, mesh and fields (Engine.cpp)
+
+        DeviceInfo deviceInfo() const override;
+
+        MemoryInfo memoryInfo() const override;
+
+        void synchronize() override;
+
+        void setMesh(const MeshView& view) override;
+
+        MeshSummary meshSummary() const override;
+
+        double maxCellClosure() override;
+
+        ColumnsSummary buildColumns(Axis axis, scalar tolerance) override;
+
+        void columns
+        (
+            std::vector<label>& offsets,
+            std::vector<label>& cells
+        ) const override;
+
+        int addField(const FieldView& view) override;
+
+        int findField(const char* name) const override;
+
+        int nFields() const override;
+
+        const char* fieldName(int id) const override;
+
+        FieldKind fieldKind(int id) const override;
+
+        void downloadField(int id, const FieldOutView& out) override;
+
+        void evaluateBoundaries(int id) override;
+
+        void setOldTime(int fieldId, int oldFieldId) override;
+
+        void setSchemes(const SchemeEntry* entries, int n) override;
+
+        void setFluxRequired(const char* name) override;
+
+        void setDeltaT(scalar deltaT, scalar deltaT0) override;
+
+
+    // Operators and matrices (EngineOperators.cpp)
+
+        int fvc(const FvcCall& call) override;
+
+        int fvm(const FvmCall& call) override;
+
+        void matrixAdd(int target, int other) override;
+
+        void matrixSubtract(int target, int other) override;
+
+        void matrixNegate(int id) override;
+
+        void matrixAddSource(int id, const char* name, int sign) override;
+
+        void matrixRelax(int id, scalar alpha) override;
+
+        void matrixSetReference(int id, label cell, scalar value) override;
+
+        int matrixField(int id, MatrixField what, const char* result) override;
+
+        MatrixInfo matrixInfo(int id) const override;
+
+        void downloadMatrix(int id, const MatrixOutView& out) override;
+
+        void destroyMatrix(int id) override;
+};
+
+} // namespace detail
+} // namespace gpufv

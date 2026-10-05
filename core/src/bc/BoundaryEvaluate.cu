@@ -1,8 +1,9 @@
 // Device evaluation of boundary conditions.
 //
 // Formulas follow OpenFOAM 13's evaluate()/updateCoeffs() operation by
-// operation (see the comments), so that with --fmad=false the results are
-// bitwise identical to OpenFOAM's.
+// operation (see the comments), including the multiply-adds the compiled
+// OpenFOAM fuses (fv/FvMath.cuh), so that with --fmad=false the results
+// are bitwise identical to OpenFOAM's.
 
 #include "bc/BoundarySet.hpp"
 #include "device/Cuda.hpp"
@@ -28,6 +29,7 @@ struct BcEvalArgs
 
     const label* owner;
     const label* boundaryFacePatch;
+    const std::int8_t* boundaryFaceTail;
     const scalar* Sfx;
     const scalar* Sfy;
     const scalar* Sfz;
@@ -44,6 +46,7 @@ struct BcEvalArgs
 
     BcDependencies deps;
     bool kinematicPressure;
+    bool updateOnly;
 };
 
 
@@ -53,6 +56,11 @@ __device__ void evaluateFace(const BcEvalArgs& a, const label b)
     const label f = a.nInternalFaces + b;
     const label c = a.owner[f];
     const BcKind kind = static_cast<BcKind>(a.kind[b]);
+
+    if (a.updateOnly && kind != BcKind::totalPressure)
+    {
+        return;
+    }
 
     switch (kind)
     {
@@ -116,19 +124,22 @@ __device__ void evaluateFace(const BcEvalArgs& a, const label b)
         }
 
         case BcKind::symmetry:
+        case BcKind::symmetryPlane:
         {
             if (a.nCmpt == 1)
             {
-                // transform of a scalar is the identity
-                const scalar iF = a.internal[c];
-                a.boundary[b] = (iF + iF)/2.0;
+                // Scalar specialisation: patchInternalField()
+                a.boundary[b] = a.internal[c];
                 return;
             }
 
-            // (iF + transform(I - 2.0*sqr(nHat), iF))/2.0
-            const scalar nx = a.Sfx[f]/a.magSf[f];
-            const scalar ny = a.Sfy[f]/a.magSf[f];
-            const scalar nz = a.Sfz[f]/a.magSf[f];
+            // (iF + transform(I - 2.0*sqr(nHat), iF))/2.0, with the face
+            // normal (basicSymmetry) or the patch normal (symmetryPlane)
+            const bool plane = (kind == BcKind::symmetryPlane);
+            const scalar nx = plane ? a.refValue[b] : a.Sfx[f]/a.magSf[f];
+            const scalar ny = plane ? a.refValue[nB + b] : a.Sfy[f]/a.magSf[f];
+            const scalar nz =
+                plane ? a.refValue[2*nB + b] : a.Sfz[f]/a.magSf[f];
 
             // SphericalTensor - SymmTensor negates the off-diagonals
             const scalar xx = 1.0 - 2.0*(nx*nx);
@@ -142,9 +153,22 @@ __device__ void evaluateFace(const BcEvalArgs& a, const label b)
             const scalar vy = a.internal[a.nCells + c];
             const scalar vz = a.internal[2*a.nCells + c];
 
-            const scalar tx = xx*vx + xy*vy + xz*vz;
-            const scalar ty = xy*vx + yy*vy + yz*vz;
-            const scalar tz = xz*vx + yz*vy + zz*vz;
+            // transform(S, v) = S & v as OpenFOAM's compiled code fuses it:
+            // per-face rotations (symmTensorField) fuse the first product,
+            // the single rotation of symmetryPlane fuses left to right
+            scalar tx, ty, tz;
+            if (plane && !a.boundaryFaceTail[b])
+            {
+                tx = ::fma(xz, vz, ::fma(xy, vy, xx*vx));
+                ty = ::fma(yz, vz, ::fma(yy, vy, xy*vx));
+                tz = ::fma(zz, vz, ::fma(yz, vy, xz*vx));
+            }
+            else
+            {
+                tx = ::fma(xz, vz, ::fma(xx, vx, xy*vy));
+                ty = ::fma(yz, vz, ::fma(xy, vx, yy*vy));
+                tz = ::fma(zz, vz, ::fma(xz, vx, yz*vy));
+            }
 
             a.boundary[b] = (vx + tx)/2.0;
             a.boundary[nB + b] = (vy + ty)/2.0;
@@ -171,9 +195,9 @@ __device__ void evaluateFace(const BcEvalArgs& a, const label b)
             const scalar rx = a.refValue[b];
             const scalar ry = a.refValue[nB + b];
             const scalar rz = a.refValue[2*nB + b];
-            const scalar nvx = vxx*rx + vxy*ry + vxz*rz;
-            const scalar nvy = vxy*rx + vyy*ry + vyz*rz;
-            const scalar nvz = vxz*rx + vyz*ry + vzz*rz;
+            const scalar nvx = ::fma(vxz, rz, ::fma(vxx, rx, vxy*ry));
+            const scalar nvy = ::fma(vyz, rz, ::fma(vxy, rx, vyy*ry));
+            const scalar nvz = ::fma(vzz, rz, ::fma(vxz, rx, vyz*ry));
 
             // gradValue = patchInternalField() + refGrad_/deltaCoeffs
             const scalar delta = a.deltaCoeffs[f];
@@ -190,9 +214,9 @@ __device__ void evaluateFace(const BcEvalArgs& a, const label b)
             const scalar iyy = 1.0 - vyy;
             const scalar iyz = -vyz;
             const scalar izz = 1.0 - vzz;
-            const scalar tgx = ixx*gx + ixy*gy + ixz*gz;
-            const scalar tgy = ixy*gx + iyy*gy + iyz*gz;
-            const scalar tgz = ixz*gx + iyz*gy + izz*gz;
+            const scalar tgx = ::fma(ixz, gz, ::fma(ixx, gx, ixy*gy));
+            const scalar tgy = ::fma(iyz, gz, ::fma(ixy, gx, iyy*gy));
+            const scalar tgz = ::fma(izz, gz, ::fma(ixz, gx, iyz*gy));
 
             a.boundary[b] = nvx + tgx;
             a.boundary[nB + b] = nvy + tgy;
@@ -206,7 +230,12 @@ __device__ void evaluateFace(const BcEvalArgs& a, const label b)
             const scalar ux = a.deps.UBoundary[b];
             const scalar uy = a.deps.UBoundary[nB + b];
             const scalar uz = a.deps.UBoundary[2*nB + b];
-            const scalar magSqrU = ux*ux + uy*uy + uz*uz;
+            // magSqr(Up), a per-patch field loop: fused left to right, the
+            // first product in the scalar epilogue
+            const scalar magSqrU =
+                a.boundaryFaceTail[b]
+              ? ::fma(uz, uz, ::fma(ux, ux, uy*uy))
+              : ::fma(uz, uz, ::fma(uy, uy, ux*ux));
 
             const label patchi = a.boundaryFacePatch[b];
             scalar K0mKp;
@@ -243,9 +272,25 @@ void BoundarySet::evaluate
     const scalar* internal,
     scalar* boundary,
     const BcDependencies& deps,
-    cudaStream_t stream
+    cudaStream_t stream,
+    const bool updateOnly
 ) const
 {
+    if (updateOnly && !hasTotalPressure_)
+    {
+        return;
+    }
+
+    if (tensorTransformPatches_)
+    {
+        throw Error
+        (
+            ErrorCode::unsupported,
+            "evaluating symmetry-type boundary conditions of tensor fields"
+            " is not implemented"
+        );
+    }
+
     if (needsPhi_ && !deps.phiBoundary)
     {
         throw Error
@@ -278,6 +323,7 @@ void BoundarySet::evaluate
     a.nCmpt = nCmpt_;
     a.owner = mesh.owner;
     a.boundaryFacePatch = mesh.boundaryFacePatch;
+    a.boundaryFaceTail = mesh.boundaryFaceTail;
     a.Sfx = mesh.Sfx;
     a.Sfy = mesh.Sfy;
     a.Sfz = mesh.Sfz;
@@ -291,6 +337,7 @@ void BoundarySet::evaluate
     a.valueFraction = valueFraction_.data();
     a.deps = deps;
     a.kinematicPressure = (dimensions_ == Dimensions::kinematicPressure);
+    a.updateOnly = updateOnly;
 
     parallelFor
     (

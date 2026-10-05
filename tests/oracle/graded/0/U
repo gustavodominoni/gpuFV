@@ -1,0 +1,40 @@
+FoamFile
+{
+    format      ascii;
+    class       volVectorField;
+    object      U;
+}
+
+dimensions      [0 1 -1 0 0 0 0];
+
+internalField   uniform (1 0 0);
+
+boundaryField
+{
+    inlet
+    {
+        type            fixedValue;
+        value           uniform (1 0.1 0);
+    }
+    outlet
+    {
+        type            pressureInletOutletVelocity;
+        value           uniform (0 0 0);
+    }
+    yMin
+    {
+        type            noSlip;
+    }
+    yMax
+    {
+        type            slip;
+    }
+    zMin
+    {
+        type            symmetryPlane;
+    }
+    zMax
+    {
+        type            symmetry;
+    }
+}

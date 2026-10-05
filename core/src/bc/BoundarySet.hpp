@@ -28,10 +28,24 @@ enum class BcKind : std::int8_t
     fixedGradient,                //!< value = internal + refGrad/deltaCoeffs
     mixed,                        //!< OpenFOAM mixed formula
     inletOutlet,                  //!< mixed with valueFraction = neg(phi)
-    symmetry,                     //!< basicSymmetry (slip, symmetryPlane)
+    symmetry,                     //!< basicSymmetry (slip, symmetry)
     pressureInletOutletVelocity,  //!< directionMixed, vf = neg(phi)(I - nn)
     totalPressure,                //!< p0 + rho*K or p0 + K
-    empty                         //!< faces of empty patches: unused
+    empty,                        //!< faces of empty patches: unused
+    symmetryPlane                 //!< symmetry about the patch-average normal
+                                  //   (stored in refValue)
+};
+
+
+//- Device pointers of a boundary set, passed by value to kernels
+struct BcPtrs
+{
+    const std::int8_t* kind = nullptr;     //!< [nB] BcKind
+    const scalar* refValue = nullptr;      //!< [nCmpt*nB]
+    const scalar* refGrad = nullptr;       //!< [nCmpt*nB]
+    const scalar* valueFraction = nullptr; //!< [nB]
+    const scalar* phiB = nullptr;          //!< flux on the boundary, or null
+    label nB = 0;
 };
 
 
@@ -94,6 +108,32 @@ public:
         int nCmpt
     );
 
+    //- Boundary set of a computed field: calculated on every patch
+    BoundarySet(const UnstructuredMesh& mesh, int nCmpt);
+
+    int nCmpt() const
+    {
+        return nCmpt_;
+    }
+
+    //- Device pointers (phiBoundary: the flux needed by inletOutlet-type
+    //  conditions, or null)
+    BcPtrs ptrs(const scalar* phiBoundary) const
+    {
+        BcPtrs p;
+        p.kind = kind_.data();
+        p.refValue = refValue_.data();
+        p.refGrad = refGrad_.data();
+        p.valueFraction = valueFraction_.data();
+        p.phiB = phiBoundary;
+        p.nB = label(kind_.size());
+        return p;
+    }
+
+    //- True if any non-empty patch is calculated, whose matrix
+    //  coefficients OpenFOAM refuses to evaluate
+    bool hasCalculatedPatches() const;
+
     const std::vector<PatchBc>& patches() const
     {
         return patches_;
@@ -139,15 +179,32 @@ public:
         return patchTvMagSqr_.data();
     }
 
-    //- Evaluate all boundary values from the internal values
+    //- Evaluate all boundary values from the internal values. With
+    //  updateOnly, only the conditions whose updateCoeffs() assigns the
+    //  value (totalPressure) are evaluated: what OpenFOAM does to the
+    //  solved-for field when an fvMatrix is constructed.
     void evaluate
     (
         const MeshPtrs& mesh,
         const scalar* internal,
         scalar* boundary,
         const BcDependencies& deps,
-        cudaStream_t stream
+        cudaStream_t stream,
+        bool updateOnly = false
     ) const;
+
+    bool needsUpdateCoeffs() const
+    {
+        return hasTotalPressure_;
+    }
+
+private:
+
+    bool hasTotalPressure_ = false;
+
+    //- Tensor field with symmetry-type patches (values held, evaluation
+    //  not implemented)
+    bool tensorTransformPatches_ = false;
 };
 
 } // namespace gpufv

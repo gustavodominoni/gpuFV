@@ -1,0 +1,106 @@
+#include "schemesAdapter.H"
+
+#include "OStringStream.H"
+
+#include <list>
+#include <string>
+#include <vector>
+
+namespace Foam
+{
+namespace gpuFV
+{
+
+void uploadSchemes(gpufv::Engine& engine, const fvMesh& mesh)
+{
+    const dictionary& dict = mesh.schemes().dict();
+
+    static const char* categories[] =
+    {
+        "ddtSchemes",
+        "interpolationSchemes",
+        "divSchemes",
+        "gradSchemes",
+        "snGradSchemes",
+        "laplacianSchemes"
+    };
+
+    std::list<std::string> strings;
+    auto keep = [&strings](const std::string& s)
+    {
+        strings.push_back(s);
+        return strings.back().c_str();
+    };
+
+    std::vector<gpufv::SchemeEntry> entries;
+
+    for (const char* category : categories)
+    {
+        if (!dict.found(category))
+        {
+            // fvSchemes::read defaults
+            const char* def =
+                word(category) == "interpolationSchemes" ? "linear"
+              : word(category) == "snGradSchemes" ? "corrected"
+              : word(category) == "ddtSchemes" ? "none"
+              : nullptr;
+            if (def)
+            {
+                entries.push_back
+                (
+                    gpufv::SchemeEntry{category, "default", def, false}
+                );
+            }
+            continue;
+        }
+
+        const dictionary& sub = dict.subDict(category);
+        forAllConstIter(dictionary, sub, iter)
+        {
+            if (!iter().isStream())
+            {
+                continue;
+            }
+
+            ITstream& is = iter().stream();
+            OStringStream os;
+            forAll(is, i)
+            {
+                if (i)
+                {
+                    os << ' ';
+                }
+                os << is[i];
+            }
+
+            gpufv::SchemeEntry e;
+            e.category = category;
+            e.key = keep(iter().keyword());
+            e.value = keep(os.str());
+            e.keyIsPattern = iter().keyword().isPattern();
+            entries.push_back(e);
+        }
+    }
+
+    engine.setSchemes(entries.data(), int(entries.size()));
+}
+
+
+void uploadFluxRequired
+(
+    gpufv::Engine& engine,
+    const fvMesh& mesh,
+    const wordList& fieldNames
+)
+{
+    forAll(fieldNames, i)
+    {
+        if (mesh.schemes().fluxRequired(fieldNames[i]))
+        {
+            engine.setFluxRequired(fieldNames[i].c_str());
+        }
+    }
+}
+
+} // namespace gpuFV
+} // namespace Foam

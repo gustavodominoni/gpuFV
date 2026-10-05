@@ -1,0 +1,3 @@
+gpuFVOracle.C
+
+EXE = $(GPUFV_APPBIN)/gpuFVOracle

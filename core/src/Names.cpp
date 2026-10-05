@@ -41,6 +41,7 @@ const char* bcTypeName(const BcType type) noexcept
             return "pressureInletOutletVelocity";
         case BcType::fixedFluxPressure: return "fixedFluxPressure";
         case BcType::totalPressure: return "totalPressure";
+        case BcType::symmetry: return "symmetry";
     }
     return "unknown";
 }

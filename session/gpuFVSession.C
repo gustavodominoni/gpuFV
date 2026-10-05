@@ -72,6 +72,8 @@ const char* kindName(const gpufv::FieldKind k)
         case gpufv::FieldKind::volScalar: return "volScalarField";
         case gpufv::FieldKind::volVector: return "volVectorField";
         case gpufv::FieldKind::surfaceScalar: return "surfaceScalarField";
+        case gpufv::FieldKind::volTensor: return "volTensorField";
+        case gpufv::FieldKind::surfaceVector: return "surfaceVectorField";
     }
     return "unknown";
 }
