@@ -162,6 +162,7 @@ EngineImpl::~EngineImpl()
     matrices_.clear();
     matrixPool_.clear();
     amgx_ = linsolve::AmgxCache();
+    structuredMg_ = linsolve::StructuredMgCache();
     scratch_ = fv::ScratchPool();
     reconstructInv_.release();
     fields_.clear();

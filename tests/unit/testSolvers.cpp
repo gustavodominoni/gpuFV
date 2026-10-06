@@ -204,11 +204,14 @@ TEST_CASE("solvers converge on a Dirichlet-Neumann laplacian")
             " tolerance 1e-12; relTol 0; maxIter 5000;", false},
         {"BiCGStab.DILU", "solver PBiCGStab; preconditioner DILU;", false},
         {"GAMG", "solver GAMG; smoother DICGaussSeidel; tolerance 1e-12;"
+            " relTol 0; gpuMultigrid AmgX;", false},
+        {"GMG", "solver GAMG; smoother DICGaussSeidel; tolerance 1e-12;"
             " relTol 0;", false},
         {"noPreconditioner", "solver PCG; tolerance 1e-12;", false},
-        {"skip", "solver PCG; preconditioner DIC; maxIter 0;", false}
+        {"skip", "solver PCG; preconditioner DIC; maxIter 0;", false},
+        {"badMultigrid", "solver GAMG; gpuMultigrid nope;", false}
     };
-    e->setSolvers(solvers, 8);
+    e->setSolvers(solvers, 10);
 
     FvmCall lap;
     lap.op = Fvm::laplacian;
@@ -217,7 +220,7 @@ TEST_CASE("solvers converge on a Dirichlet-Neumann laplacian")
     for
     (
         const char* name
-      : {"PCG.DIC", "PCG.diagonal", "BiCGStab.diagonal", "symGS", "GAMG"}
+      : {"PCG.DIC", "PCG.diagonal", "BiCGStab.diagonal", "symGS", "GAMG", "GMG"}
     )
     {
         e->assignField(id, startId);
@@ -231,6 +234,16 @@ TEST_CASE("solvers converge on a Dirichlet-Neumann laplacian")
             << " iterations, residual " << p.initialResidual << " -> "
             << p.finalResidual);
         REQUIRE(std::string(p.fieldName) == "T");
+        if (std::string(name) == "GMG")
+        {
+            // The box is one structured block: by default the geometric
+            // multigrid
+            REQUIRE(std::string(p.solverName) == "GMG");
+        }
+        if (std::string(name) == "GAMG")
+        {
+            REQUIRE(std::string(p.solverName) == "AmgX");
+        }
         REQUIRE(p.converged);
         REQUIRE(!p.singular);
         REQUIRE(p.finalResidual < 1e-12);
@@ -286,5 +299,6 @@ TEST_CASE("solvers converge on a Dirichlet-Neumann laplacian")
     REQUIRE(errorCode([&] { e->solve(M, "BiCGStab.DILU"); }) == ErrorCode::invalidArgument);
     REQUIRE(errorCode([&] { e->solve(M, "noPreconditioner"); }) == ErrorCode::notFound);
     REQUIRE(errorCode([&] { e->solve(M, "nope"); }) == ErrorCode::notFound);
+    REQUIRE(errorCode([&] { e->solve(M, "badMultigrid"); }) == ErrorCode::invalidArgument);
     e->destroyMatrix(M);
 }

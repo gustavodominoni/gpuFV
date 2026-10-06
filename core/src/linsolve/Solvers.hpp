@@ -15,7 +15,10 @@
 // iterations differ; the converged solutions agree within the tolerance.
 //
 // GAMG entries are solved by a flexible conjugate gradient preconditioned
-// with one AmgX AMG V-cycle (Amgx.hpp), named "AmgX" in the solver log.
+// with one multigrid V-cycle: AmgX's AMG (Amgx.hpp), named "AmgX" in the
+// solver log, or on single structured blocks the geometric multigrid
+// (StructuredMg.hpp), "GMG"; the GPU-only control gpuMultigrid chooses:
+// auto (default: GMG where it applies), structured or AmgX.
 
 #pragma once
 
@@ -24,6 +27,7 @@
 #include "linsolve/Amgx.hpp"
 #include "linsolve/LduOps.hpp"
 #include "linsolve/SolverControls.hpp"
+#include "linsolve/StructuredMg.hpp"
 
 namespace gpufv
 {
@@ -43,13 +47,14 @@ struct Performance
 };
 
 //- What the solvers use besides the matrix: the mesh (colouring, CSR),
-//  work memory, and the AmgX hierarchies of the engine
+//  work memory, and the multigrids of the engine
 struct SolverContext
 {
     UnstructuredMesh& mesh;
     fv::ScratchPool& pool;
     Reductions& reductions;
     AmgxCache& amgx;
+    StructuredMgCache& structuredMg;
     int device = 0;
     cudaStream_t stream = nullptr;
 };

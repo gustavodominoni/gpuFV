@@ -16,6 +16,7 @@ add_library(gpuFVcore SHARED
     src/linsolve/LduOps.cu
     src/linsolve/SolverControls.cpp
     src/linsolve/Solvers.cu
+    src/linsolve/StructuredMg.cu
     src/mesh/MeshChecks.cu
     src/mesh/MeshDerived.cpp
     src/mesh/UnstructuredMesh.cpp

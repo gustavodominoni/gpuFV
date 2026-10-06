@@ -778,10 +778,24 @@ public:
             refInit.push_back(component(ref.initialResidual(), cmpt));
             gpuFinal.push_back(g.finalResidual);
             refFinal.push_back(component(ref.finalResidual(), cmpt));
-            // GAMG is solved by AmgX-preconditioned FCG on the GPU
-            const std::string expected =
-                ref.solverName() == "GAMG" ? "AmgX" : ref.solverName();
-            nameOk = nameOk && std::string(g.solverName) == expected;
+            // GAMG is solved by FCG preconditioned by a multigrid cycle on
+            // the GPU: AmgX's, or the structured one (GMG) on single
+            // structured blocks unless gpuMultigrid says AmgX
+            const std::string gName(g.solverName);
+            if (ref.solverName() == "GAMG")
+            {
+                const word mg =
+                    controls.lookupOrDefault<word>("gpuMultigrid", "auto");
+                nameOk = nameOk
+                 && (
+                        gName == "AmgX"
+                     || (gName == "GMG" && mg != "AmgX")
+                    );
+            }
+            else
+            {
+                nameOk = nameOk && gName == ref.solverName();
+            }
             note += fmt
             (
                 "%s%s: iterations %d/%d, final %.3e/%.3e",
@@ -2041,6 +2055,9 @@ int main(int argc, char* argv[])
             "skip { solver PCG; preconditioner DIC; maxIter 0; }"
             "GAMG { solver GAMG; smoother DICGaussSeidel;"
             "    tolerance 1e-10; relTol 0; maxIter 1000; }"
+            "GAMG.AmgX { solver GAMG; smoother DICGaussSeidel;"
+            "    tolerance 1e-10; relTol 0; maxIter 1000;"
+            "    gpuMultigrid AmgX; }"
         )()
     );
     gpuFV::uploadSolvers(*engine, solvers);
@@ -2108,7 +2125,7 @@ int main(int argc, char* argv[])
             {
                 {"PCG.none", true}, {"PCG.diagonal", true},
                 {"BiCGStab.diagonal", true}, {"PCG.DIC", false},
-                {"symGS", false}, {"GAMG", false}
+                {"symGS", false}, {"GAMG", false}, {"GAMG.AmgX", false}
             }
         );
         engine->destroyMatrix(id);
@@ -2201,7 +2218,10 @@ int main(int argc, char* argv[])
         solveWith
         (
             "pres", id, M, q(), qStart, qGpuId, qStartId,
-            {{"PCG.diagonal", true}, {"PCG.DIC", false}, {"GAMG", false}}
+            {
+                {"PCG.diagonal", true}, {"PCG.DIC", false}, {"GAMG", false},
+                {"GAMG.AmgX", false}
+            }
         );
         engine->destroyMatrix(id);
     });

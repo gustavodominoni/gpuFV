@@ -1419,7 +1419,7 @@ SolveResult EngineImpl::solve(const int id, const char* name)
     GPUFV_CUDA_CHECK(cudaSetDevice(device_));
     linsolve::SolverContext ctx
     {
-        *mesh_, scratch_, reductions_, amgx_, device_, stream_
+        *mesh_, scratch_, reductions_, amgx_, structuredMg_, device_, stream_
     };
     for (int cmpt = 0; cmpt < nc; cmpt++)
     {

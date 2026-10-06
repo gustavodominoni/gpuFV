@@ -390,11 +390,28 @@ UnstructuredMesh::DeviceLduCsr UnstructuredMesh::lduCsr()
 }
 
 
-void UnstructuredMesh::enableStructured()
+bool UnstructuredMesh::structuredBlock(label n[3])
+{
+    if (blockState_ < 0)
+    {
+        blockState_ = findStructuredBlock(block_[0], block_[1], block_[2]);
+    }
+    n[0] = block_[0];
+    n[1] = block_[1];
+    n[2] = block_[2];
+    return blockState_ == 1;
+}
+
+
+bool UnstructuredMesh::findStructuredBlock
+(
+    label& nxOut,
+    label& nyOut,
+    label& nzOut
+) const
 {
     const label nC = summary_.nCells;
     const label nI = summary_.nInternalFaces;
-    const label nF = summary_.nFaces;
 
     // Host addressing: owner from the host copy, neighbours from the
     // cell->face lists
@@ -466,52 +483,69 @@ void UnstructuredMesh::enableStructured()
     {
         if (matches(cand[0], cand[1], cand[2]))
         {
-            snx_ = cand[0];
-            sny_ = cand[1];
-            snz_ = cand[2];
-
-            // Boundary faces of each cell (empty-patch faces excluded)
-            std::vector<label> side(6*std::size_t(nC), -1);
-            std::vector<int> count(nC, 0);
-            for (label f = nI; f < nF; f++)
-            {
-                const label c = hostOwner_[f];
-                const label b = f - nI;
-                bool empty = false;
-                for (const PatchInfo& pi : patches_)
-                {
-                    if (pi.empty && b >= pi.boundaryStart && b < pi.boundaryStart + pi.size)
-                    {
-                        empty = true;
-                    }
-                }
-                if (empty)
-                {
-                    continue;
-                }
-                if (count[c] == 6)
-                {
-                    throw Error
-                    (
-                        ErrorCode::unsupported,
-                        "structured backend: cell " + std::to_string(c)
-                      + " has more than 6 boundary faces"
-                    );
-                }
-                side[6*std::size_t(c) + count[c]++] = f;
-            }
-            sideFace_.upload(side.data(), side.size());
-            structured_ = true;
-            return;
+            nxOut = cand[0];
+            nyOut = cand[1];
+            nzOut = cand[2];
+            return true;
         }
     }
+    nxOut = nyOut = nzOut = 0;
+    return false;
+}
 
-    throw Error
-    (
-        ErrorCode::unsupported,
-        "structured backend: the mesh is not a single structured block"
-        " numbered like blockMesh"
-    );
+
+void UnstructuredMesh::enableStructured()
+{
+    const label nC = summary_.nCells;
+    const label nI = summary_.nInternalFaces;
+    const label nF = summary_.nFaces;
+
+    label n[3];
+    if (!structuredBlock(n))
+    {
+        throw Error
+        (
+            ErrorCode::unsupported,
+            "structured backend: the mesh is not a single structured block"
+            " numbered like blockMesh"
+        );
+    }
+    snx_ = n[0];
+    sny_ = n[1];
+    snz_ = n[2];
+
+    // Boundary faces of each cell (empty-patch faces excluded)
+    std::vector<label> side(6*std::size_t(nC), -1);
+    std::vector<int> count(nC, 0);
+    for (label f = nI; f < nF; f++)
+    {
+        const label c = hostOwner_[f];
+        const label b = f - nI;
+        bool empty = false;
+        for (const PatchInfo& pi : patches_)
+        {
+            if (pi.empty && b >= pi.boundaryStart && b < pi.boundaryStart + pi.size)
+            {
+                empty = true;
+            }
+        }
+        if (empty)
+        {
+            continue;
+        }
+        if (count[c] == 6)
+        {
+            throw Error
+            (
+                ErrorCode::unsupported,
+                "structured backend: cell " + std::to_string(c)
+              + " has more than 6 boundary faces"
+            );
+        }
+        side[6*std::size_t(c) + count[c]++] = f;
+    }
+    sideFace_.upload(side.data(), side.size());
+    structured_ = true;
 }
 
 

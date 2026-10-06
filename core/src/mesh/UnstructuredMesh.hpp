@@ -199,8 +199,17 @@ class UnstructuredMesh
     DeviceBuffer<int> csrUpperSlot_;
     DeviceBuffer<int> csrLowerSlot_;
 
+    // Single structured block (structuredBlock()): -1 not checked yet,
+    // 0 no, 1 yes, with its cells per direction
+    int blockState_ = -1;
+    label block_[3] = {0, 0, 0};
+
     //- Neighbour of each internal face, from the host cell->face lists
     std::vector<label> hostNeighbour() const;
+
+    //- Whether the mesh is a single structured block numbered like
+    //  blockMesh, and its cells per direction
+    bool findStructuredBlock(label& nx, label& ny, label& nz) const;
 
     //- Check the view for consistency, throws ErrorCode::invalidArgument
     static void validate(const MeshView& view);
@@ -286,6 +295,12 @@ public:
     {
         return structured_;
     }
+
+    //- Whether the mesh is a single structured block numbered like
+    //  blockMesh (i fastest, internal faces in upper-triangular order), and
+    //  its cells per direction; checked on first use. Independent of
+    //  enableStructured().
+    bool structuredBlock(label n[3]);
 
     //- Cells per direction of the structured block (structured backend)
     void structuredSize(label& nx, label& ny, label& nz) const

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 
 #include "device/Cuda.hpp"
 #include "fv/FvMath.cuh"
@@ -834,21 +835,26 @@ Performance pbicgstab
 }
 
 
-//- Flexible conjugate gradient (Notay 2000) preconditioned by one AmgX AMG
-//  cycle, with PCG's convergence and singularity logic:
+//- Flexible conjugate gradient (Notay 2000) with a variable preconditioner
+//  (one multigrid cycle), with PCG's convergence and singularity logic:
 //  beta = w.(r - rOld)/(wOld.rOld), which is PCG's beta for a fixed
-//  symmetric preconditioner
-Performance amgxFcg
+//  symmetric preconditioner. setup prepares the preconditioner for A (only
+//  if the solve iterates); apply(r, w) is w = M^-1 r; amul(x, v), if
+//  given, is v = A x in the iterations (after setup), e.g. with the
+//  preconditioner's own copy of the matrix.
+Performance flexibleCg
 (
     Performance p,
     const LduSystem& A,
     scalar* psi,
     const scalar* b,
     const SolverControls& c,
-    AmgxPreconditioner& amg,
+    const std::function<void()>& setup,
+    const std::function<void(const scalar*, scalar*)>& apply,
     fv::ScratchPool& pool,
     Reductions& red,
-    cudaStream_t stream
+    cudaStream_t stream,
+    const std::function<void(const scalar*, scalar*)>& amul = {}
 )
 {
     const label n = A.mesh.nCells;
@@ -862,56 +868,18 @@ Performance amgxFcg
     enum { sRes = 2, sW, sWOld, sWrOld, sWApA, nS };
     scalar* s = red.slots(nS, stream);
 
-    // GPUFV_AMGX_TIMING: report where the time of the solve goes
-    const bool timing = std::getenv("GPUFV_AMGX_TIMING") != nullptr;
-    const auto t0 = std::chrono::steady_clock::now();
-    amg.resetTimes();
-
     const scalar normFactor =
         startResidual(p, A, psi, b, wA, rA, pA, s, nS, red, stream);
-
-    struct Report
-    {
-        bool on;
-        std::chrono::steady_clock::time_point t0;
-        const AmgxPreconditioner& amg;
-        const Performance& p;
-
-        ~Report()
-        {
-            if (!on)
-            {
-                return;
-            }
-            const double total = std::chrono::duration<double, std::milli>
-            (
-                std::chrono::steady_clock::now() - t0
-            ).count();
-            std::fprintf
-            (
-                stderr,
-                "AmgX timing %s: total %.2f ms, update %.2f ms, %d cycles"
-                " %.2f ms (%.3f ms/cycle), FCG rest %.2f ms (%.3f ms/it)\n",
-                p.fieldName.c_str(), total, amg.updateMs(), amg.nApplies(),
-                amg.applyMs(),
-                amg.nApplies() ? amg.applyMs()/amg.nApplies() : 0.0,
-                total - amg.updateMs() - amg.applyMs(),
-                p.nIterations
-              ? (total - amg.updateMs() - amg.applyMs())/p.nIterations
-              : 0.0
-            );
-        }
-    } report{timing, t0, amg, p};
 
     if (c.minIter > 0 || !checkConvergence(p, c))
     {
         fv::ScratchPool::Handle ho = pool.acquire(n);
         scalar* rOld = ho.data();
-        amg.update(A, stream);
+        setup();
 
         do
         {
-            amg.apply(rA, wA, stream);
+            apply(rA, wA);
 
             const bool first = p.nIterations == 0;
             parallelFor
@@ -955,7 +923,14 @@ Performance amgxFcg
                 )
             );
 
-            Amul(A, pA, wA, stream);
+            if (amul)
+            {
+                amul(pA, wA);
+            }
+            else
+            {
+                Amul(A, pA, wA, stream);
+            }
             red.sumProdTo(wA, pA, n, s + sWApA, stream);
 
             parallelFor
@@ -990,6 +965,105 @@ Performance amgxFcg
         );
     }
 
+    return p;
+}
+
+
+//- The flexible conjugate gradient preconditioned by one AmgX AMG cycle.
+//  GPUFV_AMGX_TIMING: report where the time of the solve goes.
+Performance amgxFcg
+(
+    Performance p,
+    const LduSystem& A,
+    scalar* psi,
+    const scalar* b,
+    const SolverControls& c,
+    AmgxPreconditioner& amg,
+    fv::ScratchPool& pool,
+    Reductions& red,
+    cudaStream_t stream
+)
+{
+    const bool timing = std::getenv("GPUFV_AMGX_TIMING") != nullptr;
+    const auto t0 = std::chrono::steady_clock::now();
+    amg.resetTimes();
+
+    p = flexibleCg
+    (
+        p, A, psi, b, c,
+        [&]() { amg.update(A, stream); },
+        [&](const scalar* r, scalar* w) { amg.apply(r, w, stream); },
+        pool, red, stream
+    );
+
+    if (timing)
+    {
+        const double total = std::chrono::duration<double, std::milli>
+        (
+            std::chrono::steady_clock::now() - t0
+        ).count();
+        std::fprintf
+        (
+            stderr,
+            "AmgX timing %s: total %.2f ms, update %.2f ms, %d cycles"
+            " %.2f ms (%.3f ms/cycle), FCG rest %.2f ms (%.3f ms/it)\n",
+            p.fieldName.c_str(), total, amg.updateMs(), amg.nApplies(),
+            amg.applyMs(),
+            amg.nApplies() ? amg.applyMs()/amg.nApplies() : 0.0,
+            total - amg.updateMs() - amg.applyMs(),
+            p.nIterations
+          ? (total - amg.updateMs() - amg.applyMs())/p.nIterations
+          : 0.0
+        );
+    }
+    return p;
+}
+
+
+//- The flexible conjugate gradient preconditioned by one V-cycle of the
+//  structured multigrid
+Performance structuredMgFcg
+(
+    Performance p,
+    const LduSystem& A,
+    scalar* psi,
+    const scalar* b,
+    const SolverControls& c,
+    StructuredMg& mg,
+    fv::ScratchPool& pool,
+    Reductions& red,
+    cudaStream_t stream
+)
+{
+    // GPUFV_GMG_TIMING: report the time of the solve
+    const bool timing = std::getenv("GPUFV_GMG_TIMING") != nullptr;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    p = flexibleCg
+    (
+        p, A, psi, b, c,
+        [&]() { mg.update(A, stream); },
+        [&](const scalar* r, scalar* w) { mg.apply(r, w, stream); },
+        pool, red, stream,
+        [&](const scalar* x, scalar* v) { mg.Amul(x, v, stream); }
+    );
+
+    if (timing)
+    {
+        GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream));
+        const double total = std::chrono::duration<double, std::milli>
+        (
+            std::chrono::steady_clock::now() - t0
+        ).count();
+        std::fprintf
+        (
+            stderr,
+            "GMG timing %s: total %.2f ms, %d iterations (%.3f ms/it),"
+            " %zu levels\n",
+            p.fieldName.c_str(), total, int(p.nIterations),
+            p.nIterations ? total/p.nIterations : 0.0, mg.nLevels()
+        );
+    }
     return p;
 }
 
@@ -1139,6 +1213,40 @@ Performance solveComponent
     }
     if (solver == "GAMG")
     {
+        // gpuMultigrid: auto (default: structured when the mesh is a single
+        // structured block and the matrix symmetric, AmgX otherwise),
+        // structured (required) or AmgX
+        const std::string mgName = c.dict.wordOrDefault("gpuMultigrid", "auto");
+        if (mgName != "AmgX" && mgName != "structured" && mgName != "auto")
+        {
+            throw Error
+            (
+                ErrorCode::invalidArgument,
+                "Unknown gpuMultigrid " + mgName
+              + " (valid: AmgX auto structured)"
+            );
+        }
+        label block[3];
+        const bool structured =
+            mgName != "AmgX" && symmetric && ctx.mesh.structuredBlock(block);
+        if (mgName == "structured" && !structured)
+        {
+            throw Error
+            (
+                ErrorCode::unsupported,
+                "gpuMultigrid structured: needs a symmetric matrix on a mesh"
+                " that is a single structured block"
+            );
+        }
+        if (structured)
+        {
+            StructuredMg& mg = ctx.structuredMg.get(amgxKey, block);
+            p.solverName = "GMG";
+            return structuredMgFcg
+            (
+                p, A, psi, b, c, mg, pool, reductions, stream
+            );
+        }
         AmgxPreconditioner& amg = ctx.amgx.get(amgxKey, ctx.mesh, ctx.device);
         p.solverName = "AmgX";
         return amgxFcg(p, A, psi, b, c, amg, pool, reductions, stream);

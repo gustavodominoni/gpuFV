@@ -124,7 +124,7 @@ Run it with `tests/run_oracle.sh` (included in `tests/run_all.sh`).
 | preconditioner `none`, `diagonal` | OpenFOAM's |
 | `DIC`, `FDIC`, `DILU` | Multicolour incomplete factorisation: OpenFOAM's DIC/DILU applied in colour order |
 | smoothSolver `GaussSeidel`, `symGaussSeidel`, `nonBlockingGaussSeidel` | Multicolour Gauss-Seidel |
-| `GAMG` | Flexible CG (gpuFV's loop, OpenFOAM's convergence rules) preconditioned by one AmgX V-cycle (classical AMG, Jacobi smoothing). Logged as `AmgX` |
+| `GAMG` | Flexible CG (gpuFV's loop, OpenFOAM's convergence rules) preconditioned by one multigrid V-cycle. On a single structured block with a symmetric matrix: gpuFV's geometric multigrid, logged as `GMG` (see "Structured geometric multigrid" below). Otherwise one AmgX V-cycle (classical AMG, Jacobi smoothing), logged as `AmgX`. The GPU-only control `gpuMultigrid auto \| structured \| AmgX` (default `auto`) chooses |
 
 - The scalars of the iteration stay on the device. The host synchronises only where OpenFOAM tests convergence: twice per PBiCGStab iteration, once per PCG/FCG iteration, once per smoothSolver iteration.
 - Solvers and preconditioners that OpenFOAM does not accept for the matrix type raise OpenFOAM's errors, e.g. DILU on a symmetric matrix.
@@ -185,7 +185,7 @@ The synthetic coefficients (diffusivity ~1 m²/s) make these systems laplacian-d
 - dictionary parsing and lookup;
 - the solver-controls rules;
 - the colouring;
-- end-to-end solves of a Dirichlet-Neumann laplacian with every solver, including AmgX on two fields;
+- end-to-end solves of a Dirichlet-Neumann laplacian with every solver, including AmgX on two fields and the structured multigrid (the default for GAMG on the box);
 - OpenFOAM's error cases.
 
 ### First timings (release core, oracle systems, against serial OpenFOAM)
@@ -294,6 +294,37 @@ In the regime that matters, the GPU is only about **2× faster than the 6-rank C
 
 The rest of the CPU step (MULES, assembly, properties, heat source) is about 0.48 s of the 0.92 s. Moving it to the GPU leaves the pressure solve as the bottleneck of the whole-step speedup.
 
+### Structured geometric multigrid (2026-10-06)
+
+EB_3D_coarse and LasSim_1 are single blockMesh blocks, so the pressure multigrid can be geometric (the Phase 8 idea, brought forward for the solver only). `linsolve/StructuredMg`:
+- **Levels.** 2×2×2 aggregation of the block; a direction with one cell is not coarsened. The coarse operators are Galerkin products with piecewise-constant prolongation, which keeps them 7-point. Each level stores its matrix by direction: the coefficients to the +x, +y, +z neighbours, and for asymmetric matrices those of the neighbours' rows back. EB_3D_coarse has 6 levels, 45×45×180 down to 2×2×6.
+- **Setup every solve.** The fine level is read from the face coefficients (blockMesh numbering), and each coarse level is built from the finer one by one gather kernel. The coarsest level (at most 64 cells) is inverted densely in one block. That is a few kernels, against AmgX's resetup of about 50 ms per step.
+- **Cycle.** V-cycle with red-black Gauss-Seidel: 3 sweeps red→black before the coarse correction, 3 black→red after it, so the cycle is symmetric. The coarse correction is scaled by 1.5: piecewise-constant prolongation under-corrects. A K-cycle (two flexible-CG steps on the coarse levels) is available but off: it saved only about 7% of the iterations.
+- **Outer loop.** The same flexible CG as for AmgX, with OpenFOAM's convergence test, entirely on the device. Its matrix-vector product uses the multigrid's fine-level coefficients.
+- **Selection.** GAMG entries use it when the mesh is a single structured block (`UnstructuredMesh::structuredBlock`, independent of the structured operator backend) and the matrix is symmetric; otherwise AmgX. `gpuMultigrid auto` (default), `structured` or `AmgX` in the fvSolution entry overrides; OpenFOAM ignores the keyword.
+- **Tuning knobs** (environment): `GPUFV_GMG_PRE`, `GPUFV_GMG_POST`, `GPUFV_GMG_SCALE`, `GPUFV_GMG_KCYCLE`; `GPUFV_GMG_TIMING=1` prints each solve's time.
+
+**Dumped EB_3D_coarse p_rgh systems**, idle GPU. "Min" is the fastest of 5 repeats: for AmgX it excludes the hierarchy setup, because the repeats reuse it, so a run adds about 50 ms per step.
+
+| Systems | OpenFOAM serial GAMG | AmgX (min) | GMG (min) | GMG with 2+2 sweeps |
+|---|---|---|---|---|
+| t = 0.059, 2 steps × 3 correctors | 66 it, 2524 ms | 138 it, 335 ms | **90 it, 141 ms** | 120 it, 145 ms |
+| steps 56–60 from t = 0, 5 steps × 3 | 174 it, 7177 ms | 220 it, 577 ms | **134 it, 299 ms** | |
+| steps 5 and 60, 2 steps × 3 | 54 it, 2334 ms | 71 it | 45 it | |
+
+All systems pass: GPU converged, true residual ≤ 1e-12 like OpenFOAM's, solutions within 2e-7 (the Darcy-damped cells, as before). GMG needs fewer iterations than OpenFOAM's GAMG at early steps, and about 1.4× as many in the melting regime.
+
+**Per time step, p_rgh (3 correctors):**
+
+| | 6-rank OpenFOAM | AmgX (with setup) | GMG |
+|---|---|---|---|
+| Melting regime (t = 0.059) | 385–427 ms | about 210 ms | **about 71 ms: 5.4–6.0×** |
+| Steps 56–60 | 545 ms (8 ranks, step 60) | about 165 ms | **about 60 ms** |
+
+**Oracle.** The "GAMG" solves now take the default (GMG on the single-block meshes graded, twoD and EB_3D_coarse; AmgX on snappy), and a "GAMG.AmgX" entry keeps AmgX checked everywhere. All pass on the 4 meshes × backends × cores (385 checks release, 393 bitwise). On EB_3D_coarse, iterations GMG / AmgX / OpenFOAM GAMG: 23 / 30 / 146 (ddt − laplacian) and 22 / 31 / 52 (laplacian + reference). The AmgX counts in the iteration table above predate the AmgX scaling and tuning.
+
+With GMG the p_rgh gate (≥ 5×) is met on EB_3D_coarse. A GMG iteration costs about 1.5 ms on 364k cells. Most of it is the finest level's 12 half-sweeps: memory-bound, each reads every array at stride 2.
+
 ### Findings
 
 - **Multicolour symGS.** With two colours, the backward pass repeats only one colour. Red-black symGS therefore behaves like forward Gauss-Seidel, and on laplacian-dominated systems it converges far more slowly than OpenFOAM's cell-order sweep. The LasSim_1 synthetic T system had a residual of 5.7e-6 vs 4.7e-10 after 5000 sweeps. beamWeldFoam uses symGS only for the alpha equation. That equation is ddt-dominated (alpha Courant ≤ 0.1), so a few sweeps converge either way. To revisit in Phase 7.
@@ -301,12 +332,11 @@ The rest of the CPU step (MULES, assembly, properties, heat source) is about 0.4
 
 ### Next
 
-1. **The ≥5× gate for p_rgh.** Against measured 8-rank GAMG on EB_3D_coarse it is 3.8× at early steps; in the melting regime it is about 2× against the user's 6-rank configuration. Remaining levers:
-   - **AmgX's own Krylov loop.** It would drop the per-cycle upload, download and synchronisation of gpuFV's FCG. OpenFOAM's test can be kept: an L1 norm with an absolute threshold, the system scaled by 1/(tolerance·normFactor).
-   - **Multigrid on the structured grid** (the Phase 8 backend brought forward). EB_3D_coarse is a single block, so a Galerkin multigrid on (i, j, k) avoids AmgX's per-level overhead.
-   - **The FCG loop** (about 20% of the step): a compact per-cell matrix layout, and fused reductions.
-   - **AmgX's per-cycle overhead.** At 364k cells it is launch-bound: about 1.4 ms per V-cycle, with little gain from single precision.
-   - **The gate's definition.** It was set for LasSim_1's p_rgh (1.35M cells), where the GPU's fixed costs weigh less. It still needs to be measured on dumped LasSim_1-size systems, or on EB_3D_coarse in the melting regime, where Δt is constant and hierarchy reuse may pay.
+1. **The ≥5× gate for p_rgh.** With the structured geometric multigrid (below) the GPU reaches it on EB_3D_coarse in the melting regime against the user's 6-rank configuration. Remaining levers, for meshes and margins:
+   - **The smoother's memory traffic** dominates a GMG iteration: red-black sweeps read every array at stride 2. Colour-split coefficient storage, single-precision smoother coefficients (the outer FCG stays double), or fewer sweeps on the finest level.
+   - **AmgX's own Krylov loop**, for meshes that are not a single block. It would drop the per-cycle upload, download and synchronisation of gpuFV's FCG. OpenFOAM's test can be kept: an L1 norm with an absolute threshold, the system scaled by 1/(tolerance·normFactor).
+   - **The FCG loop**: fused reductions, fewer launches.
+   - **The gate's definition.** It was set for LasSim_1's p_rgh (1.35M cells) against 8 ranks. It still needs to be measured on dumped LasSim_1-size systems.
 2. **Melting-regime systems.** Systems from the melting regime: the Temperature equation with latent heat, the full time step. This needs a longer EB_3D_coarse run (go-ahead).
 3. **Events.** Solver performance in the event stream, once the session runs solvers (Phase 4).
 

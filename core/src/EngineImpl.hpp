@@ -18,6 +18,7 @@
 #include "linsolve/Amgx.hpp"
 #include "linsolve/LduOps.hpp"
 #include "linsolve/SolverControls.hpp"
+#include "linsolve/StructuredMg.hpp"
 #include "mesh/UnstructuredMesh.hpp"
 
 namespace gpufv
@@ -51,6 +52,9 @@ class EngineImpl
 
         //- AmgX hierarchies of the GAMG solves, by field
         linsolve::AmgxCache amgx_;
+
+        //- Structured multigrids of the GAMG solves, by field
+        linsolve::StructuredMgCache structuredMg_;
 
         //- Per-cell inverse of surfaceSum(SfHat*Sf) for fvc::reconstruct
         DeviceBuffer<scalar> reconstructInv_;
