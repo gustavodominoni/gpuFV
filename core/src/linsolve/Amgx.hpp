@@ -44,17 +44,29 @@ class AmgxPreconditioner
     label n_ = 0;
 
     DeviceBuffer<scalar> values_;      //!< CSR values, scaled
-    DeviceBuffer<scalar> prevValues_;  //!< of the current hierarchy
+    DeviceBuffer<scalar> prevValues_;  //!< of the last matrix seen
+
+    //- Matrix changes to tolerate before setting the hierarchy up again
+    //  (GPUFV_AMGX_REUSE, default 0: every change), and those seen since
+    //  the last setup
+    int maxReuse_ = 0;
+    int changesSinceSetup_ = 0;
     DeviceBuffer<scalar> rhs_;         //!< scaled residual
     DeviceBuffer<int> changed_;
     std::vector<scalar> hostDiag_;
 
     bool setup_ = false;
 
-    //- The scale of the matrix given to AmgX (sign/mean|diag|)
+    //- The scale of the matrix the hierarchy was set up from
+    //  (sign/mean|diag|), applied to the residuals given to the cycle
     scalar scale_ = 1;
     int nSetups_ = 0;
     int nReuses_ = 0;
+
+    //- Wall time in update and apply since the last resetTimes()
+    double updateMs_ = 0;
+    double applyMs_ = 0;
+    int nApplies_ = 0;
 
 public:
 
@@ -86,6 +98,29 @@ public:
     int nReuses() const
     {
         return nReuses_;
+    }
+
+    //- Wall times (synchronised) of update and of the cycles, and the
+    //  number of cycles, since the last resetTimes()
+    double updateMs() const
+    {
+        return updateMs_;
+    }
+
+    double applyMs() const
+    {
+        return applyMs_;
+    }
+
+    int nApplies() const
+    {
+        return nApplies_;
+    }
+
+    void resetTimes()
+    {
+        updateMs_ = applyMs_ = 0;
+        nApplies_ = 0;
     }
 };
 

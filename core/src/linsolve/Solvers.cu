@@ -13,7 +13,10 @@
 
 #include "linsolve/Solvers.hpp"
 
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 #include "device/Cuda.hpp"
 #include "fv/FvMath.cuh"
@@ -859,8 +862,46 @@ Performance amgxFcg
     enum { sRes = 2, sW, sWOld, sWrOld, sWApA, nS };
     scalar* s = red.slots(nS, stream);
 
+    // GPUFV_AMGX_TIMING: report where the time of the solve goes
+    const bool timing = std::getenv("GPUFV_AMGX_TIMING") != nullptr;
+    const auto t0 = std::chrono::steady_clock::now();
+    amg.resetTimes();
+
     const scalar normFactor =
         startResidual(p, A, psi, b, wA, rA, pA, s, nS, red, stream);
+
+    struct Report
+    {
+        bool on;
+        std::chrono::steady_clock::time_point t0;
+        const AmgxPreconditioner& amg;
+        const Performance& p;
+
+        ~Report()
+        {
+            if (!on)
+            {
+                return;
+            }
+            const double total = std::chrono::duration<double, std::milli>
+            (
+                std::chrono::steady_clock::now() - t0
+            ).count();
+            std::fprintf
+            (
+                stderr,
+                "AmgX timing %s: total %.2f ms, update %.2f ms, %d cycles"
+                " %.2f ms (%.3f ms/cycle), FCG rest %.2f ms (%.3f ms/it)\n",
+                p.fieldName.c_str(), total, amg.updateMs(), amg.nApplies(),
+                amg.applyMs(),
+                amg.nApplies() ? amg.applyMs()/amg.nApplies() : 0.0,
+                total - amg.updateMs() - amg.applyMs(),
+                p.nIterations
+              ? (total - amg.updateMs() - amg.applyMs())/p.nIterations
+              : 0.0
+            );
+        }
+    } report{timing, t0, amg, p};
 
     if (c.minIter > 0 || !checkConvergence(p, c))
     {

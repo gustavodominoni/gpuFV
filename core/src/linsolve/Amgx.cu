@@ -2,6 +2,8 @@
 
 #include "linsolve/Amgx.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -38,6 +40,22 @@ void amgxCheck(const AMGX_RC rc, const char* what)
 //- AmgX's messages (version banner, statistics) are not printed
 void silentPrint(const char*, int)
 {}
+
+
+//- Adds the wall time of its scope to acc (milliseconds)
+struct ScopeTimer
+{
+    double& acc;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+
+    ~ScopeTimer()
+    {
+        acc += std::chrono::duration<double, std::milli>
+        (
+            std::chrono::steady_clock::now() - t0
+        ).count();
+    }
+};
 
 
 //- The library state shared by all preconditioners of the process:
@@ -156,7 +174,15 @@ AmgxPreconditioner::AmgxPreconditioner
     n_ = mesh.summary().nCells;
     values_.resize(csr_.nnz);
     prevValues_.resize(csr_.nnz);
+    if (const char* reuse = std::getenv("GPUFV_AMGX_REUSE"))
+    {
+        maxReuse_ = std::max(0, std::atoi(reuse));
+    }
 
+    // Double precision throughout. AmgX 2.5 does not support its mixed
+    // modes (dDFI) with CUDA >= 10.1, and a single-precision cycle (dFFI)
+    // was only ~10% faster per cycle but stalled the 1e-12 solves of
+    // EB_3D_coarse's p_rgh (docs/status.md).
     AMGX_resources_handle rsrc = acquireLibrary(device);
     try
     {
@@ -190,6 +216,9 @@ AmgxPreconditioner::~AmgxPreconditioner()
 
 void AmgxPreconditioner::update(const LduSystem& A, cudaStream_t stream)
 {
+    GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream));
+    const ScopeTimer timer{updateMs_};
+
     const MeshPtrs m = A.mesh;
     const label nI = m.nInternalFaces;
     const label n = n_;
@@ -212,10 +241,9 @@ void AmgxPreconditioner::update(const LduSystem& A, cudaStream_t stream)
         sumMag += std::abs(d);
     }
     const double meanMag = n > 0 ? sumMag/n : 0;
-    scale_ =
+    const scalar sign =
         (n > 0 && hostDiag_[0] < 0 ? -1.0 : 1.0)
        /(meanMag > 0 ? meanMag : 1.0);
-    const scalar sign = scale_;
 
     scalar* values = values_.data();
     const scalar* D = A.diag;
@@ -287,6 +315,20 @@ void AmgxPreconditioner::update(const LduSystem& A, cudaStream_t stream)
             cudaMemcpyDeviceToDevice, stream
         )
     );
+
+    // A new matrix: keep the hierarchy of an earlier one while allowed
+    // (the Krylov loop uses the new matrix; the cycle is that of the
+    // earlier one)
+    if (setup_ && changesSinceSetup_ < maxReuse_)
+    {
+        changesSinceSetup_++;
+        nReuses_++;
+        GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream));
+        return;
+    }
+    changesSinceSetup_ = 0;
+
+    const void* data = values;
     GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream));
 
     if (!setup_)
@@ -295,8 +337,7 @@ void AmgxPreconditioner::update(const LduSystem& A, cudaStream_t stream)
         (
             AMGX_matrix_upload_all
             (
-                h_->A, n, nnz, 1, 1, csr_.rowPtr, csr_.colIdx, values,
-                nullptr
+                h_->A, n, nnz, 1, 1, csr_.rowPtr, csr_.colIdx, data, nullptr
             ),
             "matrix upload"
         );
@@ -307,12 +348,13 @@ void AmgxPreconditioner::update(const LduSystem& A, cudaStream_t stream)
     {
         amgxCheck
         (
-            AMGX_matrix_replace_coefficients(h_->A, n, nnz, values, nullptr),
+            AMGX_matrix_replace_coefficients(h_->A, n, nnz, data, nullptr),
             "replace coefficients"
         );
         amgxCheck(AMGX_solver_resetup(h_->solver, h_->A), "resetup");
     }
     GPUFV_CUDA_CHECK(cudaDeviceSynchronize());
+    scale_ = sign;
     nSetups_++;
 }
 
@@ -324,6 +366,10 @@ void AmgxPreconditioner::apply
     cudaStream_t stream
 )
 {
+    GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream));
+    const ScopeTimer timer{applyMs_};
+    nApplies_++;
+
     const label n = n_;
     const scalar s = scale_;
     rhs_.resize(n);
@@ -391,11 +437,11 @@ std::string amgxConfig()
 
 const char* defaultAmgxConfig()
 {
-    // Classical AMG (PMIS, D2 interpolation, two aggressive levels) with
-    // Jacobi smoothing: on EB_3D_coarse's p_rgh systems it needs 1.5x
-    // GAMG's iterations at about half the time per time step of
-    // aggregation AMG (setup included); AmgX's multicolour GS/DILU
-    // smoothers were slower (docs/status.md)
+    // Classical AMG (D2 interpolation, one aggressive coarsening level)
+    // with Jacobi smoothing: the fastest per time step (setup included) of
+    // the configurations compared on EB_3D_coarse's p_rgh systems, with
+    // about 1.1x GAMG's iterations; aggregation AMG and AmgX's multicolour
+    // GS/DILU smoothers were slower (docs/status.md)
     return R"({
     "config_version": 2,
     "determinism_flag": 1,
@@ -404,7 +450,7 @@ const char* defaultAmgxConfig()
         "solver": "AMG",
         "algorithm": "CLASSICAL",
         "interpolator": "D2",
-        "aggressive_levels": 2,
+        "aggressive_levels": 1,
         "smoother": {
             "scope": "jacobi",
             "solver": "BLOCK_JACOBI",

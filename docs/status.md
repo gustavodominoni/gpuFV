@@ -227,7 +227,7 @@ The CPU baseline is the same 60 steps run on 8 ranks (`dump_systems.sh ... 8`). 
 | p_rgh, 3 correctors | 545 ms | 160 ms | **3.4×** |
 | Temperature | 18.4 ms | 4.6 ms | 4.0× |
 
-The ≥5× gate for p_rgh is **not met yet** (3.4×). At these early steps the Temperature equation needs 1–2 iterations because the time step is tiny.
+The ≥5× gate for p_rgh is **not met yet**: 3.4× here, and 3.8× after the AmgX tuning below. At these early steps the Temperature equation needs 1–2 iterations because the time step is tiny.
 
 AmgX configurations compared on these systems (step 60, corrector 1; solve / with setup):
 
@@ -242,6 +242,31 @@ AmgX configurations compared on these systems (step 60, corrector 1; solve / wit
 
 AmgX's multicolour smoothers cost much more per iteration than Jacobi.
 
+**Where a pressure step's time goes.** Measured with `GPUFV_AMGX_TIMING=1`, step 60, about 170 ms in total:
+
+| Part | Time | Share |
+|---|---|---|
+| Hierarchy resetup (corrector 1) | 50 ms | 29% |
+| AMG V-cycles | 83 ms (1.3–1.5 ms per cycle, 364k unknowns) | 48% |
+| gpuFV's FCG loop (matrix-vector product, reductions, synchronisation) | 36 ms (about 0.6 ms per iteration) | 21% |
+
+**Classical AMG variants.** These were run on a second dump with consecutive steps 56–60, scored by p_rgh time per step (three correctors, first solves as in a run), mean over steps 57–60:
+
+| Variant | Per step | Corrector-1 iterations (GAMG: 24) |
+|---|---|---|
+| aggressive_levels 2 (previous default) | 160 ms | 37.8 |
+| aggressive_levels 2, 2+2 sweeps | 190 ms | 31.8 |
+| **aggressive_levels 1** (now the default) | **145 ms** | 27.0 |
+| no aggressive coarsening | 245 ms | 18.0 |
+| strength threshold 0.5 | 194 ms | 44.0 |
+| dense LU coarse solve (2000 rows) | 169 ms | 37.8 |
+
+At 145 ms per step against measured 8-rank GAMG (545 ms), p_rgh is **3.8×** faster.
+
+**Hierarchy reuse across steps does not pay at these steps.** `GPUFV_AMGX_REUSE=N` keeps a hierarchy for N matrix changes. Skipping the resetup saves about 45 ms per step, but corrector 1 then needs 52–68 iterations instead of about 38, which costs as much. The time step still grows by up to 20% per step here, so reuse may help at constant Δt (the melting regime). Off by default.
+
+**Single precision does not help.** AmgX 2.5 refuses its mixed modes (`dDFI`) with CUDA ≥ 10.1. A fully single-precision cycle (`dFFI`) was only about 10% faster per cycle, because per-level overhead dominates at this size, not bandwidth. It also stalled the 1e-12 solves: no convergence in 1000 iterations on corrector 1. The hierarchy stays in double precision.
+
 ### Findings
 
 - **Multicolour symGS.** With two colours, the backward pass repeats only one colour. Red-black symGS therefore behaves like forward Gauss-Seidel, and on laplacian-dominated systems it converges far more slowly than OpenFOAM's cell-order sweep. The LasSim_1 synthetic T system had a residual of 5.7e-6 vs 4.7e-10 after 5000 sweeps. beamWeldFoam uses symGS only for the alpha equation. That equation is ddt-dominated (alpha Courant ≤ 0.1), so a few sweeps converge either way. To revisit in Phase 7.
@@ -249,11 +274,10 @@ AmgX's multicolour smoothers cost much more per iteration than Jacobi.
 
 ### Next
 
-1. **The ≥5× gate for p_rgh** (now 3.4× against measured 8-rank GAMG). Levers:
-   - reuse the hierarchy across time steps (the resetup is about a third of a step's pressure time);
-   - cut the per-iteration overhead of the AmgX-preconditioned FCG: AmgX vector upload/download and device synchronisation per cycle;
-   - a compact per-cell matrix layout and fused reductions for the Krylov loops;
-   - AmgX in FP32 (`dDFI`).
+1. **The ≥5× gate for p_rgh** (now 3.8× against measured 8-rank GAMG on EB_3D_coarse). Remaining levers:
+   - **The FCG loop** (about 20% of the step): a compact per-cell matrix layout, and fused reductions.
+   - **AmgX's per-cycle overhead.** At 364k cells it is launch-bound: about 1.4 ms per V-cycle, with little gain from single precision.
+   - **The gate's definition.** It was set for LasSim_1's p_rgh (1.35M cells), where the GPU's fixed costs weigh less. It still needs to be measured on dumped LasSim_1-size systems, or on EB_3D_coarse in the melting regime, where Δt is constant and hierarchy reuse may pay.
 2. **Melting-regime systems.** Systems from the melting regime: the Temperature equation with latent heat, the full time step. This needs a longer EB_3D_coarse run (go-ahead).
 3. **Events.** Solver performance in the event stream, once the session runs solvers (Phase 4).
 
