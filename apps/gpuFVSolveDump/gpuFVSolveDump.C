@@ -278,12 +278,24 @@ int main(int argc, char* argv[])
         const double nf0 = residual(s, s.psi0).first;
         const double resOF = residual(s, s.psi).second/nf0;
         const double resGPU = residual(s, x).second/nf0;
-        double dmax = 0, ref = 0;
+        // The largest solution difference, and how heavy its cell's
+        // diagonal is (the residual weights cells by their coefficients)
+        double dmax = 0, ref = 0, meanDiag = 0;
+        label cmax = 0;
         for (label c = 0; c < s.n; c++)
         {
-            dmax = std::max(dmax, std::abs(x[c] - s.psi[c]));
+            const double d = std::abs(x[c] - s.psi[c]);
+            if (d > dmax)
+            {
+                dmax = d;
+                cmax = c;
+            }
             ref = std::max(ref, std::abs(s.psi[c]));
+            meanDiag += std::abs(s.diag[c]);
         }
+        meanDiag /= std::max(label(1), s.n);
+        const double diagRatio =
+            meanDiag > 0 ? std::abs(s.diag[cmax])/meanDiag : 0;
 
         const scalar tol = controls.lookupOrDefault<scalar>("tolerance", 1e-6);
         const bool ok =
@@ -303,6 +315,7 @@ int main(int argc, char* argv[])
             << " ms (first " << times[0] << " ms); true residual GPU "
             << resGPU << " OpenFOAM " << resOF
             << "; max|dpsi|/max|psi| " << (ref > 0 ? dmax/ref : dmax)
+            << " (cell " << cmax << ", diag/mean|diag| " << diagRatio << ")"
             << (ok ? "  ok" : "  FAIL") << endl;
 
         report.push_back
@@ -320,6 +333,8 @@ int main(int argc, char* argv[])
                 {"true_residual_gpu", resGPU},
                 {"true_residual_of", resOF},
                 {"max_rel_dpsi", ref > 0 ? dmax/ref : dmax},
+                {"max_dpsi_cell", cmax},
+                {"max_dpsi_diag_ratio", diagRatio},
                 {"ok", ok}
             }
         );

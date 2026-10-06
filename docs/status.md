@@ -267,6 +267,33 @@ At 145 ms per step against measured 8-rank GAMG (545 ms), p_rgh is **3.8×** fas
 
 **Single precision does not help.** AmgX 2.5 refuses its mixed modes (`dDFI`) with CUDA ≥ 10.1. A fully single-precision cycle (`dFFI`) was only about 10% faster per cycle, because per-level overhead dominates at this size, not bandwidth. It also stalled the 1e-12 solves: no convergence in 1000 iterations on corrector 1. The hierarchy stays in double precision.
 
+### Melting regime, from the user's own EB_3D_coarse run
+
+The user ran the tutorial on 6 ranks to t = 0.06, half the plate, in about 67 h. The run is in `~/OpenFOAM/gustavodominoni-13/beamWeldFoam/tutorials/EB_3D_coarse` and is only read: its fields are reconstructed every 1 ms to 0.059, and its settings are identical to `cases/EB_3D_coarse`.
+
+**CPU baseline.** The time-step index and Δt in each write's `uniform/time`, plus the write timestamps, give a steady **0.92 s per time step on 6 ranks**: about 4,400 steps per ms, Δt ≈ 2e-7 s, limited by Courant numbers. `build/userrun_timing.sh` extracts this. The solver log was not kept.
+
+**Systems.** `START_TIME=0.059 scripts/dump_systems.sh ...` restarts the unmodified beamWeldFoam from the t = 0.059 state copied into `reference/`:
+- per step: 6 ε-corrector iterations, so 6 Temperature solves, and 3 p_rgh solves;
+- 14 systems from 2 steps, all pass in `gpuFVSolveDump`.
+
+**Solution differences.** These reach 2e-6 relative for Temperature and 2e-7 for p_rgh, in cells that the normalised residual barely weights:
+- Temperature: gas cells, diagonal about 5e-5 of the mean;
+- p_rgh: solid cells under Darcy damping, diagonal about 1e-12 of the mean.
+
+Both solutions meet OpenFOAM's convergence test. Any other OpenFOAM preconditioner would differ the same way.
+
+**Speed in this regime, per time step:**
+
+| | 6-rank OpenFOAM (same restart) | Serial OpenFOAM | GPU |
+|---|---|---|---|
+| p_rgh, 3 correctors | 385–427 ms | 1217 ms | 208 ms (116 + 49 + 43; GAMG 13/11/8 it, AmgX 27/22/19 it) |
+| Temperature, 6 solves | 35–45 ms | 71 ms | about 17 ms |
+
+In the regime that matters, the GPU is only about **2× faster than the 6-rank CPU** for both solves. Here GAMG needs fewer iterations than at t ≈ 0, while AmgX still needs about twice as many, at about 2 ms each on 364k cells.
+
+The rest of the CPU step (MULES, assembly, properties, heat source) is about 0.48 s of the 0.92 s. Moving it to the GPU leaves the pressure solve as the bottleneck of the whole-step speedup.
+
 ### Findings
 
 - **Multicolour symGS.** With two colours, the backward pass repeats only one colour. Red-black symGS therefore behaves like forward Gauss-Seidel, and on laplacian-dominated systems it converges far more slowly than OpenFOAM's cell-order sweep. The LasSim_1 synthetic T system had a residual of 5.7e-6 vs 4.7e-10 after 5000 sweeps. beamWeldFoam uses symGS only for the alpha equation. That equation is ddt-dominated (alpha Courant ≤ 0.1), so a few sweeps converge either way. To revisit in Phase 7.
@@ -274,7 +301,9 @@ At 145 ms per step against measured 8-rank GAMG (545 ms), p_rgh is **3.8×** fas
 
 ### Next
 
-1. **The ≥5× gate for p_rgh** (now 3.8× against measured 8-rank GAMG on EB_3D_coarse). Remaining levers:
+1. **The ≥5× gate for p_rgh.** Against measured 8-rank GAMG on EB_3D_coarse it is 3.8× at early steps; in the melting regime it is about 2× against the user's 6-rank configuration. Remaining levers:
+   - **AmgX's own Krylov loop.** It would drop the per-cycle upload, download and synchronisation of gpuFV's FCG. OpenFOAM's test can be kept: an L1 norm with an absolute threshold, the system scaled by 1/(tolerance·normFactor).
+   - **Multigrid on the structured grid** (the Phase 8 backend brought forward). EB_3D_coarse is a single block, so a Galerkin multigrid on (i, j, k) avoids AmgX's per-level overhead.
    - **The FCG loop** (about 20% of the step): a compact per-cell matrix layout, and fused reductions.
    - **AmgX's per-cycle overhead.** At 364k cells it is launch-bound: about 1.4 ms per V-cycle, with little gain from single precision.
    - **The gate's definition.** It was set for LasSim_1's p_rgh (1.35M cells), where the GPU's fixed costs weigh less. It still needs to be measured on dumped LasSim_1-size systems, or on EB_3D_coarse in the melting regime, where Δt is constant and hierarchy reuse may pay.

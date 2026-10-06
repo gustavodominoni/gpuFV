@@ -6,7 +6,12 @@
 # for a number of time steps. The systems of the chosen time steps are
 # written to <copy>/gpuFV/dump; the log reports the time of every solve.
 #
-#   scripts/dump_systems.sh <case> <copy> <steps> "<time indices>" [ranks]
+#   [START_TIME=<t>] scripts/dump_systems.sh <case> <copy> <steps> \
+#       "<time indices>" [ranks]
+#
+# START_TIME: start from that (reconstructed) time directory of the case
+# instead of 0; time indices written "+k" then count from its time index.
+# <steps> is the number of steps run.
 #
 # With ranks > 1 the copy is decomposed (simple, along z) and run in
 # parallel: nothing is written then, but the log still reports the time of
@@ -34,10 +39,37 @@ case "$dst" in
     *) echo "the copy must be inside $GPUFV_ROOT"; exit 1 ;;
 esac
 
+start="${START_TIME:-0}"
+if [ ! -d "$src/$start" ]; then
+    echo "$src/$start not found"
+    exit 1
+fi
+
 rm -rf "$dst"
 mkdir -p "$dst"
-cp -r "$src/0" "$src/constant" "$src/system" "$dst/"
+cp -r "$src/$start" "$src/constant" "$src/system" "$dst/"
 cd "$dst"
+
+# Time indices relative to the start ("+k")
+index0=0
+if [ -f "$start/uniform/time" ]; then
+    index0=$(awk '$1 == "index" {gsub(";", "", $2); print $2}' "$start/uniform/time")
+fi
+abs=""
+for i in $indices; do
+    case "$i" in
+        +*) abs="$abs $((index0 + ${i#+}))" ;;
+        *) abs="$abs $i" ;;
+    esac
+done
+indices="$abs"
+
+# writeControl timeStep writes (and nextWrite stops) at absolute time
+# indices that are multiples of the interval
+if [ $((index0 % steps)) -ne 0 ]; then
+    echo "dump_systems: from index $index0 the run stops after" \
+        "$((steps - index0 % steps)) steps (at the next multiple of $steps)"
+fi
 
 # Load the dump solver; stop after the given number of steps
 foamDictionary system/controlDict -entry libs \
@@ -45,6 +77,7 @@ foamDictionary system/controlDict -entry libs \
 foamDictionary system/controlDict -entry writeControl -set timeStep > /dev/null
 foamDictionary system/controlDict -entry writeInterval -set "$steps" > /dev/null
 foamDictionary system/controlDict -entry stopAt -set nextWrite > /dev/null
+foamDictionary system/controlDict -entry startFrom -set latestTime > /dev/null
 
 # Wrap the solvers (the Final entries inherit through $p_rgh/$Temperature)
 for f in p_rgh Temperature; do
@@ -56,12 +89,13 @@ for f in p_rgh Temperature; do
     foamDictionary system/fvSolution -entry "solvers/$f/dumpTimeIndices" \
         -set "($indices)" > /dev/null
     foamDictionary system/fvSolution -entry "solvers/$f/maxPerStep" \
-        -set 3 > /dev/null
+        -set "${MAX_PER_STEP:-3}" > /dev/null
 done
 
 echo "dump_systems: $steps steps of" \
     "$(foamDictionary system/controlDict -entry solver -value)" \
-    "on $ranks rank(s) in $dst"
+    "from t = $start (index $index0) on $ranks rank(s) in $dst;" \
+    "writing steps:$indices"
 start=$(date +%s)
 if [ "$ranks" -gt 1 ]; then
     cat > system/decomposeParDict <<EOF
