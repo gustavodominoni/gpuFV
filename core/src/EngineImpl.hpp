@@ -225,6 +225,8 @@ public:
 
         int fvm(const FvmCall& call) override;
 
+        int uploadMatrix(int fieldId, const MatrixInView& in) override;
+
         void matrixAdd(int target, int other) override;
 
         void matrixSubtract(int target, int other) override;

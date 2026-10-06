@@ -2,7 +2,11 @@
 
 #include "linsolve/Amgx.hpp"
 
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
 #include <mutex>
+#include <sstream>
 
 #include <amgx_c.h>
 
@@ -191,21 +195,27 @@ void AmgxPreconditioner::update(const LduSystem& A, cudaStream_t stream)
     const label n = n_;
     const label nnz = csr_.nnz;
 
-    // The sign of the matrix, from its first diagonal coefficient
-    if (!setup_)
-    {
-        scalar d0 = 0;
-        GPUFV_CUDA_CHECK
+    // The scale: the sign of the diagonal over its mean magnitude
+    hostDiag_.resize(n);
+    GPUFV_CUDA_CHECK
+    (
+        cudaMemcpyAsync
         (
-            cudaMemcpyAsync
-            (
-                &d0, A.diag, sizeof(scalar), cudaMemcpyDeviceToHost, stream
-            )
-        );
-        GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream));
-        negate_ = d0 < 0;
+            hostDiag_.data(), A.diag, n*sizeof(scalar),
+            cudaMemcpyDeviceToHost, stream
+        )
+    );
+    GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream));
+    double sumMag = 0;
+    for (const scalar d : hostDiag_)
+    {
+        sumMag += std::abs(d);
     }
-    const scalar sign = negate_ ? -1 : 1;
+    const double meanMag = n > 0 ? sumMag/n : 0;
+    scale_ =
+        (n > 0 && hostDiag_[0] < 0 ? -1.0 : 1.0)
+       /(meanMag > 0 ? meanMag : 1.0);
+    const scalar sign = scale_;
 
     scalar* values = values_.data();
     const scalar* D = A.diag;
@@ -315,22 +325,18 @@ void AmgxPreconditioner::apply
 )
 {
     const label n = n_;
-    const scalar* rhs = r;
-    if (negate_)
-    {
-        rhs_.resize(n);
-        scalar* neg = rhs_.data();
-        parallelFor
-        (
-            n,
-            [=] __device__ (const label c)
-            {
-                neg[c] = -r[c];
-            },
-            stream
-        );
-        rhs = neg;
-    }
+    const scalar s = scale_;
+    rhs_.resize(n);
+    scalar* rhs = rhs_.data();
+    parallelFor
+    (
+        n,
+        [=] __device__ (const label c)
+        {
+            rhs[c] = s*r[c];
+        },
+        stream
+    );
     GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream));
 
     amgxCheck(AMGX_vector_upload(h_->b, n, 1, rhs), "vector upload");
@@ -355,35 +361,58 @@ AmgxPreconditioner& AmgxCache::get
     std::unique_ptr<AmgxPreconditioner>& p = map_[field];
     if (!p)
     {
-        p = std::make_unique<AmgxPreconditioner>
-        (
-            mesh, defaultAmgxConfig(), device
-        );
+        p = std::make_unique<AmgxPreconditioner>(mesh, amgxConfig(), device);
     }
     return *p;
 }
 
 
+std::string amgxConfig()
+{
+    const char* file = std::getenv("GPUFV_AMGX_CONFIG");
+    if (!file || !*file)
+    {
+        return defaultAmgxConfig();
+    }
+    std::ifstream is(file);
+    if (!is)
+    {
+        throw Error
+        (
+            ErrorCode::notFound,
+            std::string("GPUFV_AMGX_CONFIG: cannot read ") + file
+        );
+    }
+    std::ostringstream os;
+    os << is.rdbuf();
+    return os.str();
+}
+
+
 const char* defaultAmgxConfig()
 {
+    // Classical AMG (PMIS, D2 interpolation, two aggressive levels) with
+    // Jacobi smoothing: on EB_3D_coarse's p_rgh systems it needs 1.5x
+    // GAMG's iterations at about half the time per time step of
+    // aggregation AMG (setup included); AmgX's multicolour GS/DILU
+    // smoothers were slower (docs/status.md)
     return R"({
     "config_version": 2,
     "determinism_flag": 1,
     "solver": {
         "scope": "amg",
         "solver": "AMG",
-        "algorithm": "AGGREGATION",
-        "selector": "SIZE_2",
+        "algorithm": "CLASSICAL",
+        "interpolator": "D2",
+        "aggressive_levels": 2,
         "smoother": {
             "scope": "jacobi",
             "solver": "BLOCK_JACOBI",
-            "relaxation_factor": 0.8,
             "monitor_residual": 0,
             "print_solve_stats": 0
         },
         "presweeps": 1,
-        "postsweeps": 2,
-        "coarse_solver": "NOSOLVER",
+        "postsweeps": 1,
         "max_levels": 50,
         "cycle": "V",
         "max_iters": 1,

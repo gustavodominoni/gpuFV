@@ -10,8 +10,12 @@
 // compares the matrix coefficients with the previous solve's; unchanged
 // coefficients (the PISO correctors of a time step) reuse the hierarchy,
 // changed ones trigger AmgX's resetup (same sparsity, new values).
-// Negative-definite matrices (OpenFOAM's pressure laplacians) are given to
-// AmgX negated, with the residual negated accordingly.
+// AmgX is given the matrix scaled by s = sign/mean|diag| (and the residual
+// scaled by s), so its coefficients are O(1) with a positive diagonal:
+// OpenFOAM's pressure matrices are negative definite with coefficients that
+// scale with the time step (1e-20 and below at small steps), and AmgX's
+// absolute thresholds fail on those. The cycle approximates
+// (sA)^-1 (s r) = A^-1 r.
 //
 // AmgX runs on the legacy default stream: the engine stream is synchronised
 // before and the device after each AmgX call.
@@ -21,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "linsolve/LduOps.hpp"
 #include "mesh/UnstructuredMesh.hpp"
@@ -38,13 +43,16 @@ class AmgxPreconditioner
     UnstructuredMesh::DeviceLduCsr csr_;
     label n_ = 0;
 
-    DeviceBuffer<scalar> values_;      //!< CSR values
+    DeviceBuffer<scalar> values_;      //!< CSR values, scaled
     DeviceBuffer<scalar> prevValues_;  //!< of the current hierarchy
-    DeviceBuffer<scalar> rhs_;         //!< negated residual
+    DeviceBuffer<scalar> rhs_;         //!< scaled residual
     DeviceBuffer<int> changed_;
+    std::vector<scalar> hostDiag_;
 
     bool setup_ = false;
-    bool negate_ = false;
+
+    //- The scale of the matrix given to AmgX (sign/mean|diag|)
+    scalar scale_ = 1;
     int nSetups_ = 0;
     int nReuses_ = 0;
 
@@ -98,9 +106,13 @@ public:
 };
 
 
-//- AmgX configuration of the preconditioner: one V-cycle of aggregation
-//  AMG with Jacobi smoothing, deterministic
+//- AmgX configuration of the preconditioner: one V-cycle of classical AMG
+//  with Jacobi smoothing, deterministic
 const char* defaultAmgxConfig();
+
+//- The configuration in use: the JSON file named by the environment
+//  variable GPUFV_AMGX_CONFIG (for tuning), or the default
+std::string amgxConfig();
 
 } // namespace linsolve
 } // namespace gpufv

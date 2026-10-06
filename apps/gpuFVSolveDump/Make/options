@@ -1,0 +1,14 @@
+EXE_INC = \
+    -std=c++17 \
+    -Wno-overloaded-virtual \
+    -I$(LIB_SRC)/finiteVolume/lnInclude \
+    -I$(LIB_SRC)/meshTools/lnInclude \
+    -I$(GPUFV_ROOT)/session \
+    -I$(GPUFV_ROOT)/core/include \
+    -I$(GPUFV_THIRD_PARTY)/include
+
+EXE_LIBS = \
+    -lfiniteVolume \
+    -lmeshTools \
+    -L$(GPUFV_LIBBIN) -lgpuFVSession -lgpuFVcore \
+    -Wl,-rpath,$(GPUFV_LIBBIN)

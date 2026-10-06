@@ -1103,6 +1103,109 @@ int EngineImpl::fvm(const FvmCall& call)
 
 // * * * * * * * * * * * * * * * * * Matrices  * * * * * * * * * * * * * * //
 
+int EngineImpl::uploadMatrix(const int fieldId, const MatrixInView& in)
+{
+    requireMesh("uploadMatrix");
+    Field& psi = field(fieldId);
+    requireKind
+    (
+        psi, {FieldKind::volScalar, FieldKind::volVector}, "uploadMatrix"
+    );
+    if (in.lower && !in.upper)
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "uploadMatrix: lower coefficients without upper ones"
+        );
+    }
+
+    const MeshSummary& ms = mesh_->summary();
+    const std::vector<PatchInfo>& patches = mesh_->patches();
+    const label nC = ms.nCells;
+    const label nI = ms.nInternalFaces;
+    const label nB = ms.nBoundaryFaces;
+    const int nc = psi.nCmpt;
+
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    const int id = newMatrix(fieldId);
+    fv::FvMatrix& M = *matrix(id).M;
+
+    // Host staging, alive until the copies have completed
+    auto copy = [&](scalar* d, const scalar* h, const std::size_t n)
+    {
+        GPUFV_CUDA_CHECK
+        (
+            cudaMemcpyAsync
+            (
+                d, h, n*sizeof(scalar), cudaMemcpyHostToDevice, stream_
+            )
+        );
+    };
+
+    if (in.diag)
+    {
+        copy(M.diag(stream_), in.diag, nC);
+    }
+    if (in.upper)
+    {
+        copy(M.upper(stream_), in.upper, nI);
+    }
+    if (in.lower)
+    {
+        copy(M.lower(stream_), in.lower, nI);
+    }
+
+    // Interleaved -> component-major
+    std::vector<scalar> source;
+    if (in.source)
+    {
+        source.resize(std::size_t(nc)*nC);
+        for (label i = 0; i < nC; i++)
+        {
+            for (int d = 0; d < nc; d++)
+            {
+                source[std::size_t(d)*nC + i] = in.source[nc*i + d];
+            }
+        }
+        copy(M.source(), source.data(), source.size());
+    }
+
+    auto perPatch = [&](const scalar* const* h, scalar* d, std::vector<scalar>& buf)
+    {
+        buf.assign(std::size_t(nc)*nB, 0);
+        for (label p = 0; p < ms.nPatches; p++)
+        {
+            const PatchInfo& mp = patches[p];
+            if (!h[p] || mp.empty)
+            {
+                continue;
+            }
+            for (label i = 0; i < mp.size; i++)
+            {
+                for (int k = 0; k < nc; k++)
+                {
+                    buf[std::size_t(k)*nB + mp.boundaryStart + i] = h[p][nc*i + k];
+                }
+            }
+        }
+        copy(d, buf.data(), buf.size());
+    };
+    std::vector<scalar> ic, bc;
+    if (in.internalCoeffs)
+    {
+        perPatch(in.internalCoeffs, M.internalCoeffs(), ic);
+    }
+    if (in.boundaryCoeffs)
+    {
+        perPatch(in.boundaryCoeffs, M.boundaryCoeffs(), bc);
+    }
+
+    GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream_));
+    return id;
+}
+
+
 void EngineImpl::matrixAdd(const int target, const int other)
 {
     MatrixEntry& t = matrix(target);

@@ -15,7 +15,7 @@
 // iterations differ; the converged solutions agree within the tolerance.
 //
 // GAMG entries are solved by a flexible conjugate gradient preconditioned
-// with one AmgX AMG cycle (Amgx.hpp), named "AmgX" in the solver log.
+// with one AmgX AMG V-cycle (Amgx.hpp), named "AmgX" in the solver log.
 
 #pragma once
 

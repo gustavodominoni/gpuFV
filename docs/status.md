@@ -124,7 +124,7 @@ Run it with `tests/run_oracle.sh` (included in `tests/run_all.sh`).
 | preconditioner `none`, `diagonal` | OpenFOAM's |
 | `DIC`, `FDIC`, `DILU` | Multicolour incomplete factorisation: OpenFOAM's DIC/DILU applied in colour order |
 | smoothSolver `GaussSeidel`, `symGaussSeidel`, `nonBlockingGaussSeidel` | Multicolour Gauss-Seidel |
-| `GAMG` | Flexible CG (gpuFV's loop, OpenFOAM's convergence rules) preconditioned by one AmgX V-cycle (aggregation, Jacobi smoothing). Logged as `AmgX` |
+| `GAMG` | Flexible CG (gpuFV's loop, OpenFOAM's convergence rules) preconditioned by one AmgX V-cycle (classical AMG, Jacobi smoothing). Logged as `AmgX` |
 
 - The scalars of the iteration stay on the device. The host synchronises only where OpenFOAM tests convergence: twice per PBiCGStab iteration, once per PCG/FCG iteration, once per smoothSolver iteration.
 - Solvers and preconditioners that OpenFOAM does not accept for the matrix type raise OpenFOAM's errors, e.g. DILU on a symmetric matrix.
@@ -137,8 +137,9 @@ Run it with `tests/run_oracle.sh` (included in `tests/run_all.sh`).
 - One hierarchy per field. Each solve compares the coefficients with the previous solve's:
   - unchanged coefficients (the PISO correctors of a time step) reuse the hierarchy;
   - changed coefficients trigger AmgX's resetup.
-- Negative-definite pressure matrices are passed to AmgX negated.
+- AmgX receives the matrix scaled by sign/mean|diag|, with the residual scaled to match, so its coefficients are O(1) with a positive diagonal. Without the scaling, AmgX failed on real pressure systems. Their coefficients scale with the time step (about 1e-20 at small steps), and AmgX's absolute thresholds broke the cycle.
 - All hierarchies share one AmgX resources object, because AmgX's device memory pool is global. With separate resources, the process aborted at exit.
+- The configuration can be replaced for tuning with `GPUFV_AMGX_CONFIG=<json file>`.
 
 **OpenFOAM-format solver log lines** (`session/solverLog`). These are what foamLog reads.
 
@@ -201,6 +202,46 @@ These are far from the ≥5× vs 8-rank GAMG gate. Two causes are clear:
 - **Memory traffic.** About 1 ms per Krylov iteration on 364k cells, because the solvers read the matrix through the face-indexed gather: about 190 bytes per cell per matrix-vector product.
 - **Untuned AmgX.** It needs 6× OpenFOAM's iterations on the pressure system.
 
+### Real systems from EB_3D_coarse
+
+**Dump tools:**
+- **`libgpuFVDump`** (`apps/gpuFVDump`): an lduMatrix solver named `dump`, loaded through `controlDict libs`, that wraps the case's own solver. It writes the system that solver is given, then calls it and times the call, leaving the log unchanged.
+- **`scripts/dump_systems.sh`** runs the **unmodified** beamWeldFoam on a copy of a case in `~/gpuFV/reference` (niced, serial). It changes two keywords per fvSolution entry.
+- **`gpuFVSolveDump`** solves the dumped systems with the engine, in run order. A field's solves share their AmgX hierarchy as they would in a run. It reports iterations, the true residual of both solutions, the difference, and wall times. Uploading the systems uses the new `Engine::uploadMatrix`.
+
+**The run:** 60 time steps of EB_3D_coarse from t = 0, taking 162 s serial. Steps 5 and 60 were written: three p_rgh correctors and one Temperature solve each.
+
+All 8 systems pass. The GPU converges, the true residual of the GPU solution is at OpenFOAM's level (≤ 1e-12), and the solutions agree within 4e-11.
+
+| System (step 60) | OpenFOAM, serial | GPU |
+|---|---|---|
+| p_rgh corrector 1 | GAMG 24 it, 1014 ms | AmgX 37 it, 72 ms (110 ms with the hierarchy's resetup) |
+| p_rgh corrector 2 | GAMG 9 it, 370 ms | AmgX 18 it, 39 ms |
+| p_rgh corrector 3 | GAMG 2 it, 93 ms | AmgX 5 it, 11 ms |
+| Temperature | DILU-PBiCGStab 2 it, 31 ms | DILU-PBiCGStab 2 it, 4.6 ms |
+
+The CPU baseline is the same 60 steps run on 8 ranks (`dump_systems.sh ... 8`). The dump solver measures the solve times of the slowest processor. In this run, GAMG's parallel speedup over serial is only 2.7× on 364k cells.
+
+| Per time step (step 60) | 8-rank OpenFOAM | GPU | GPU vs 8-rank |
+|---|---|---|---|
+| p_rgh, 3 correctors | 545 ms | 160 ms | **3.4×** |
+| Temperature | 18.4 ms | 4.6 ms | 4.0× |
+
+The ≥5× gate for p_rgh is **not met yet** (3.4×). At these early steps the Temperature equation needs 1–2 iterations because the time step is tiny.
+
+AmgX configurations compared on these systems (step 60, corrector 1; solve / with setup):
+
+| Configuration | Iterations | Time |
+|---|---|---|
+| aggregation SIZE_2 + Jacobi | 53 | 191 / 241 ms |
+| aggregation SIZE_2 + multicolour DILU | 33 | 600 / 703 ms |
+| aggregation SIZE_4 + multicolour GS | 76 | 794 / 797 ms |
+| aggregation SIZE_2 + multicolour GS | 56 | 829 / 973 ms |
+| classical + multicolour GS | 37 | 333 / 382 ms |
+| **classical + Jacobi** (now the default) | 37 | 72 / 110–128 ms |
+
+AmgX's multicolour smoothers cost much more per iteration than Jacobi.
+
 ### Findings
 
 - **Multicolour symGS.** With two colours, the backward pass repeats only one colour. Red-black symGS therefore behaves like forward Gauss-Seidel, and on laplacian-dominated systems it converges far more slowly than OpenFOAM's cell-order sweep. The LasSim_1 synthetic T system had a residual of 5.7e-6 vs 4.7e-10 after 5000 sweeps. beamWeldFoam uses symGS only for the alpha equation. That equation is ddt-dominated (alpha Courant ≤ 0.1), so a few sweeps converge either way. To revisit in Phase 7.
@@ -208,11 +249,12 @@ These are far from the ≥5× vs 8-rank GAMG gate. Two causes are clear:
 
 ### Next
 
-1. **Solver performance:**
-   - a compact per-cell matrix layout for the iterations, built once per solve;
-   - fewer launches and reductions per iteration;
-   - AmgX tuning (smoother, aggregation size, sweeps).
-2. **Representative systems.** Acceptance on dumped EB_3D_coarse p_rgh and Temperature systems. This needs `beamWeldFoamDump` and a reference run (go-ahead), and comes with the ≥5× speed target against 8-rank GAMG.
+1. **The ≥5× gate for p_rgh** (now 3.4× against measured 8-rank GAMG). Levers:
+   - reuse the hierarchy across time steps (the resetup is about a third of a step's pressure time);
+   - cut the per-iteration overhead of the AmgX-preconditioned FCG: AmgX vector upload/download and device synchronisation per cycle;
+   - a compact per-cell matrix layout and fused reductions for the Krylov loops;
+   - AmgX in FP32 (`dDFI`).
+2. **Melting-regime systems.** Systems from the melting regime: the Temperature equation with latent heat, the full time step. This needs a longer EB_3D_coarse run (go-ahead).
 3. **Events.** Solver performance in the event stream, once the session runs solvers (Phase 4).
 
 ### Reference case (decision 2026-10-05)

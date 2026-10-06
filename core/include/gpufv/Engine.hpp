@@ -152,6 +152,10 @@ public:
         //- Assemble an implicit operator, returns a new matrix id
         virtual int fvm(const FvmCall& call) = 0;
 
+        //- A matrix for the field given in OpenFOAM's layout (e.g. a
+        //  system taken from an OpenFOAM run), returns a new matrix id
+        virtual int uploadMatrix(int field, const MatrixInView& in) = 0;
+
 
     // Matrices, with OpenFOAM fvMatrix semantics
 

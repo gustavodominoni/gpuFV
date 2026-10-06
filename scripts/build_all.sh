@@ -21,5 +21,7 @@ mkdir -p "$GPUFV_LIBBIN" "$GPUFV_APPBIN"
 wmake -j "${GPUFV_JOBS:-4}" libso "$GPUFV_ROOT/session"
 wmake "$GPUFV_ROOT/apps/gpuFVRun"
 wmake "$GPUFV_ROOT/apps/gpuFVOracle"
+wmake libso "$GPUFV_ROOT/apps/gpuFVDump"
+wmake "$GPUFV_ROOT/apps/gpuFVSolveDump"
 
 echo "Built: $(ls "$GPUFV_LIBBIN") $(ls "$GPUFV_APPBIN")"

@@ -141,6 +141,20 @@ struct SolveResult
 };
 
 
+//- A matrix in OpenFOAM's layout, to upload (Engine::uploadMatrix). Null
+//  arrays are absent coefficients (lower and upper null: a diagonal
+//  matrix; lower null with upper set: symmetric) or zero values (source,
+//  internal and boundary coefficients). Vectors are interleaved.
+struct MatrixInView
+{
+    const scalar* diag = nullptr;                    //!< [nCells]
+    const scalar* lower = nullptr;                   //!< [nInternalFaces]
+    const scalar* upper = nullptr;                   //!< [nInternalFaces]
+    const scalar* source = nullptr;                  //!< [nCmpt*nCells]
+    const scalar* const* internalCoeffs = nullptr;   //!< per patch [nCmpt*size]
+    const scalar* const* boundaryCoeffs = nullptr;   //!< per patch [nCmpt*size]
+};
+
 //- Destination for downloading a matrix in OpenFOAM's layout. Null
 //  pointers are skipped. lower is OpenFOAM's const lower(): the upper
 //  coefficients when the matrix is symmetric.
