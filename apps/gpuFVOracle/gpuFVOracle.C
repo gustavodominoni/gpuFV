@@ -44,6 +44,7 @@ Usage
 #include "calculatedFvPatchFields.H"
 #include "OFstream.H"
 
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -60,6 +61,7 @@ Usage
 #include "fieldAdapter.H"
 #include "meshAdapter.H"
 #include "schemesAdapter.H"
+#include "solverLog.H"
 
 using namespace Foam;
 using json = nlohmann::json;
@@ -87,7 +89,15 @@ struct Diff
     //  reordered sum
     double tolerance = 0;
 
+    //- Checked against tolerance even with the bitwise-oracle core (the
+    //  GPU computes something different by design, e.g. multicolour
+    //  preconditioners)
+    bool approximate = false;
+
     std::string error;
+
+    //- Information printed with the check (not part of the verdict)
+    std::string note;
 
     double rel() const
     {
@@ -195,7 +205,7 @@ public:
         const bool ok =
             d.error.empty()
          && (
-                bitwise_
+                bitwise_ && !d.approximate
               ? d.mismatches == 0
               : d.rel() <= std::max(tolerance_, d.tolerance)
             );
@@ -215,6 +225,10 @@ public:
         {
             line += "  (" + d.error + ")";
         }
+        if (!d.note.empty())
+        {
+            line += "  [" + d.note + "]";
+        }
         Info<< line.c_str() << endl;
 
         results_.push_back
@@ -227,7 +241,8 @@ public:
                 {"max_abs_diff", d.maxAbs},
                 {"max_rel_diff", d.rel()},
                 {"ok", ok},
-                {"error", d.error}
+                {"error", d.error},
+                {"note", d.note}
             }
         );
     }
@@ -495,13 +510,34 @@ public:
     //  boundaryCoeffs of the uncoupled patches; these meshes have no
     //  coupled patches), then lduMatrix::Amul and sumA, and the formula of
     //  lduMatrix::solver::normFactor.
-    template<class Type>
-    void residual(const std::string& test, const int id, fvMatrix<Type>& M)
+    //- Bound of the relative change of a sum of nCells non-negative terms
+    //  by reordering ((n - 1)*eps), doubled
+    double sumBound() const
     {
-        const label nc = pTraits<Type>::nComponents;
+        return 2.0*mesh_.nCells()*std::numeric_limits<double>::epsilon();
+    }
+
+    struct OfResidual
+    {
+        scalar residual = 0;     //!< sumMag/normFactor
+        scalar normFactor = 0;
+        scalar sumMag = 0;       //!< gSumMag(source - A psi)
+    };
+
+    //- OpenFOAM's normalised residual of component cmpt at the current
+    //  values of M.psi(): the system set up as fvMatrix::solveSegregated
+    //  does (diag + internalCoeffs, source + boundaryCoeffs of the
+    //  uncoupled patches; these meshes have no coupled patches), then
+    //  lduMatrix::Amul and sumA, and the formula of
+    //  lduMatrix::solver::normFactor
+    template<class Type>
+    OfResidual ofResidual
+    (
+        fvMatrix<Type>& M,
+        const direction cmpt
+    ) const
+    {
         const label nC = mesh_.nCells();
-        const typename pTraits<Type>::labelType valid =
-            mesh_.template validComponents<Type>();
         const lduInterfaceFieldPtrsList interfaces(mesh_.boundary().size());
 
         // addBoundarySource(source, false)
@@ -516,6 +552,50 @@ public:
             }
         }
 
+        // addBoundaryDiag(diag(), cmpt)
+        const scalarField saveDiag(M.diag());
+        scalarField& diag = M.diag();
+        forAll(mesh_.boundary(), patchi)
+        {
+            const labelUList& fc = mesh_.boundary()[patchi].faceCells();
+            const scalarField ic(M.internalCoeffs()[patchi].component(cmpt));
+            forAll(fc, i)
+            {
+                diag[fc[i]] += ic[i];
+            }
+        }
+
+        const scalarField psi(M.psi().primitiveField().component(cmpt));
+        const scalarField sourceCmpt(source.component(cmpt));
+        const FieldField<Field, scalar> bouCoeffs
+        (
+            M.boundaryCoeffs().component(cmpt)
+        );
+
+        scalarField Apsi(nC), tmpField(nC);
+        M.Amul(Apsi, psi, bouCoeffs, interfaces, cmpt);
+        M.sumA(tmpField, bouCoeffs, interfaces);
+        tmpField *= gAverage(psi);
+        OfResidual r;
+        r.normFactor =
+            gSum((mag(Apsi - tmpField) + mag(sourceCmpt - tmpField))())
+          + solverPerformance::small_;
+        r.sumMag = gSumMag((sourceCmpt - Apsi)());
+        r.residual = r.sumMag/r.normFactor;
+
+        M.diag() = saveDiag;
+        return r;
+    }
+
+    //- The normalised residual every OpenFOAM solver computes before it
+    //  iterates, for each solved component
+    template<class Type>
+    void residual(const std::string& test, const int id, fvMatrix<Type>& M)
+    {
+        const label nc = pTraits<Type>::nComponents;
+        const typename pTraits<Type>::labelType valid =
+            mesh_.template validComponents<Type>();
+
         std::vector<double> gpuRes, gpuNorm, refRes, refNorm;
         for (direction cmpt = 0; cmpt < nc; cmpt++)
         {
@@ -523,42 +603,9 @@ public:
             {
                 continue;
             }
-
-            // addBoundaryDiag(diag(), cmpt)
-            const scalarField saveDiag(M.diag());
-            scalarField& diag = M.diag();
-            forAll(mesh_.boundary(), patchi)
-            {
-                const labelUList& fc = mesh_.boundary()[patchi].faceCells();
-                const scalarField ic
-                (
-                    M.internalCoeffs()[patchi].component(cmpt)
-                );
-                forAll(fc, i)
-                {
-                    diag[fc[i]] += ic[i];
-                }
-            }
-
-            const scalarField psi(M.psi().primitiveField().component(cmpt));
-            const scalarField sourceCmpt(source.component(cmpt));
-            const FieldField<Field, scalar> bouCoeffs
-            (
-                M.boundaryCoeffs().component(cmpt)
-            );
-
-            scalarField Apsi(nC), tmpField(nC);
-            M.Amul(Apsi, psi, bouCoeffs, interfaces, cmpt);
-            M.sumA(tmpField, bouCoeffs, interfaces);
-            tmpField *= gAverage(psi);
-            const scalar normFactor =
-                gSum((mag(Apsi - tmpField) + mag(sourceCmpt - tmpField))())
-              + solverPerformance::small_;
-
-            refNorm.push_back(normFactor);
-            refRes.push_back(gSumMag((sourceCmpt - Apsi)())/normFactor);
-
-            M.diag() = saveDiag;
+            const OfResidual ref = ofResidual(M, cmpt);
+            refRes.push_back(ref.residual);
+            refNorm.push_back(ref.normFactor);
 
             const gpufv::MatrixResidual r = engine_.matrixResidual(id, cmpt);
             gpuRes.push_back(r.residual);
@@ -566,15 +613,274 @@ public:
         }
 
         // Both are sums of nC non-negative terms (the residual a quotient
-        // of two): reordering a sum of n such terms changes it by at most
-        // (n - 1)*eps relative
-        const double sumBound = 2.0*nC*std::numeric_limits<double>::epsilon();
+        // of two)
         Diff dr = compareValues(gpuRes, refRes);
-        dr.tolerance = 2*sumBound;
+        dr.tolerance = 2*sumBound();
         record(test, "residual", dr);
         Diff dn = compareValues(gpuNorm, refNorm);
-        dn.tolerance = sumBound;
+        dn.tolerance = sumBound();
         record(test, "normFactor", dn);
+    }
+
+    //- Solve M with OpenFOAM and the GPU matrix id with the engine, both
+    //  with the solvers entry name and from the same values of psi (the
+    //  caller resets both). exact: the GPU runs OpenFOAM's algorithm
+    //  (preconditioners none/diagonal, the diagonal solver), so the oracle
+    //  core must reproduce the iterations, residuals and solution bitwise.
+    //  Otherwise (multicolour DIC/DILU/Gauss-Seidel) both must converge,
+    //  the GPU solution must satisfy OpenFOAM's convergence test when
+    //  OpenFOAM evaluates its residual, and the solutions must agree within
+    //  psiTolerance.
+    template<class Type>
+    void solve
+    (
+        const std::string& test,
+        const int id,
+        const int psiId,
+        fvMatrix<Type>& M,
+        const dictionary& solvers,
+        const word& name,
+        const bool exact,
+        const double psiTolerance
+    )
+    {
+        const label nc = pTraits<Type>::nComponents;
+        const typename pTraits<Type>::labelType valid =
+            mesh_.template validComponents<Type>();
+        VolField<Type>& psi = const_cast<VolField<Type>&>(M.psi());
+        const dictionary& controls = solvers.subDict(name);
+        const scalar tolerance =
+            controls.lookupOrDefault<scalar>("tolerance", 1e-6);
+        const bool exactCheck = bitwise_ && exact;
+
+        // The normFactor the solvers use: at the starting values
+        std::vector<scalar> normFactor0(nc, 0);
+        if (!M.diagonal())
+        {
+            for (direction cmpt = 0; cmpt < nc; cmpt++)
+            {
+                if (component(valid, cmpt) != -1)
+                {
+                    normFactor0[cmpt] = ofResidual(M, cmpt).normFactor;
+                }
+            }
+        }
+
+        // OpenFOAM (prints its solver lines), then the engine; wall-clock
+        // times (serial OpenFOAM)
+        using clock = std::chrono::steady_clock;
+        const auto t0 = clock::now();
+        const SolverPerformance<Type> ref = M.solve(controls);
+        const auto t1 = clock::now();
+        engine_.synchronize();
+        const auto t2 = clock::now();
+        const gpufv::SolveResult gpu = engine_.solve(id, name.c_str());
+        engine_.synchronize();
+        const auto t3 = clock::now();
+        const double msOF =
+            std::chrono::duration<double, std::milli>(t1 - t0).count();
+        const double msGPU =
+            std::chrono::duration<double, std::milli>(t3 - t2).count();
+        for (int i = 0; i < gpu.nComponents; i++)
+        {
+            Info<< "gpuFV ";
+            gpuFV::printSolverPerformance(Info, gpu.component[i]);
+        }
+        Info<< "time: OpenFOAM " << msOF << " ms, GPU " << msGPU << " ms"
+            << endl;
+
+        // Solution, internal and boundary values
+        const std::vector<double> gpuPsi =
+            gpuFV::downloadFlat(engine_, psiId, mesh_, nc, false);
+
+        // Performance of each solved component
+        std::vector<direction> cmpts;
+        for (direction cmpt = 0; cmpt < nc; cmpt++)
+        {
+            if (component(valid, cmpt) != -1)
+            {
+                cmpts.push_back(cmpt);
+            }
+        }
+        if (ref.solverName().empty())
+        {
+            // fvMatrix::solve with maxIter 0: nothing solved
+            record(test, "psi", compareValues(gpuPsi, gpuFV::flatValues(psi)));
+            Diff d;
+            d.n = 1;
+            if (gpu.nComponents != 0)
+            {
+                d.error = "the GPU solved with maxIter 0";
+            }
+            record(test, "performance", d);
+            return;
+        }
+
+        // Where OpenFOAM converged (tolerance or relTol), with its target
+        const scalar relTol = controls.lookupOrDefault<scalar>("relTol", 0);
+        std::vector<scalar> target(cmpts.size(), 0);
+        bool anyConverged = false;
+        for (std::size_t i = 0; i < cmpts.size(); i++)
+        {
+            const direction cmpt = cmpts[i];
+            const scalar init = component(ref.initialResidual(), cmpt);
+            const scalar t = std::max
+            (
+                tolerance,
+                relTol > solverPerformance::small_ ? relTol*init : 0
+            );
+            if (component(ref.finalResidual(), cmpt) < t)
+            {
+                target[i] = t;
+                anyConverged = true;
+            }
+        }
+
+        // Different algorithms that did not converge stop at different
+        // places: the difference is then only reported
+        {
+            Diff d = compareValues(gpuPsi, gpuFV::flatValues(psi));
+            d.approximate = !exact;
+            d.tolerance = psiTolerance;
+            if (!exact && !anyConverged)
+            {
+                d.tolerance = std::numeric_limits<double>::max();
+                d.note = "not converged: reported only";
+            }
+            record(test, "psi", d);
+        }
+        if (gpu.nComponents != label(cmpts.size()))
+        {
+            fail
+            (
+                test,
+                fmt
+                (
+                    "GPU solved %d components, OpenFOAM %d",
+                    gpu.nComponents, int(cmpts.size())
+                )
+            );
+            return;
+        }
+
+        std::vector<double> gpuIter, refIter, gpuInit, refInit;
+        std::vector<double> gpuFinal, refFinal;
+        std::string names;
+        std::string note;
+        bool nameOk = true;
+        for (std::size_t i = 0; i < cmpts.size(); i++)
+        {
+            const direction cmpt = cmpts[i];
+            const gpufv::SolverPerformance& g = gpu.component[i];
+            gpuIter.push_back(g.nIterations);
+            refIter.push_back(component(ref.nIterations(), cmpt));
+            gpuInit.push_back(g.initialResidual);
+            refInit.push_back(component(ref.initialResidual(), cmpt));
+            gpuFinal.push_back(g.finalResidual);
+            refFinal.push_back(component(ref.finalResidual(), cmpt));
+            // GAMG is solved by AmgX-preconditioned FCG on the GPU
+            const std::string expected =
+                ref.solverName() == "GAMG" ? "AmgX" : ref.solverName();
+            nameOk = nameOk && std::string(g.solverName) == expected;
+            note += fmt
+            (
+                "%s%s: iterations %d/%d, final %.3e/%.3e",
+                i ? "; " : "", g.fieldName, g.nIterations,
+                int(refIter.back()), g.finalResidual, refFinal.back()
+            );
+        }
+        if (!nameOk)
+        {
+            fail
+            (
+                test,
+                "solver name " + std::string(gpu.component[0].solverName)
+              + ", OpenFOAM " + std::string(ref.solverName())
+            );
+        }
+
+        // The initial residual does not depend on the solver
+        {
+            Diff d = compareValues(gpuInit, refInit);
+            d.tolerance = 2*sumBound();
+            record(test, "initialResidual", d);
+        }
+
+        // The diagonal solver solves exactly (and OpenFOAM's Amul refuses
+        // diagonal matrices)
+        if (exactCheck || M.diagonal())
+        {
+            Diff di = compareValues(gpuIter, refIter);
+            di.note = note;
+            record(test, "iterations", di);
+            record(test, "finalResidual", compareValues(gpuFinal, refFinal));
+            return;
+        }
+
+        // Where OpenFOAM converged, the GPU must too, and its solution must
+        // pass OpenFOAM's convergence test with OpenFOAM's residual
+        if (!anyConverged)
+        {
+            Diff d;
+            d.n = 1;
+            d.note = note + " (capped, not converged)";
+            record(test, "iterations", d);
+            return;
+        }
+
+        // The true residuals of both solutions, as OpenFOAM computes them,
+        // normalised like the solvers' convergence test (by the starting
+        // normFactor). The solvers test recursive residuals, which drift
+        // from the true one; the GPU solution must be within 10x of the
+        // target or of OpenFOAM's own solution, whichever is larger.
+        std::vector<double> refTrue, gpuTrue;
+        for (const direction cmpt : cmpts)
+        {
+            refTrue.push_back(ofResidual(M, cmpt).sumMag/normFactor0[cmpt]);
+        }
+        const VolField<Type> psiRef(psi.name() + ".ref", psi);
+        gpuFV::downloadInto(engine_, psiId, psi);
+        for (const direction cmpt : cmpts)
+        {
+            gpuTrue.push_back(ofResidual(M, cmpt).sumMag/normFactor0[cmpt]);
+        }
+        psi == psiRef;
+
+        // The verdict comes from the error; the value shown is the largest
+        // true residual of the GPU solution
+        Diff d;
+        d.n = gpuTrue.size();
+        d.approximate = true;
+        d.tolerance = std::numeric_limits<double>::max();
+        std::string trueNote;
+        for (std::size_t i = 0; i < cmpts.size(); i++)
+        {
+            if (target[i] == 0)
+            {
+                continue;
+            }
+            const scalar bound = 10*std::max(target[i], refTrue[i]);
+            const bool gpuConverged = gpu.component[i].converged;
+            d.maxAbs = std::max(d.maxAbs, gpuTrue[i]);
+            trueNote += fmt
+            (
+                "%s%s true residual %.2e/%.2e", trueNote.empty() ? "" : "; ",
+                gpu.component[i].fieldName, gpuTrue[i], refTrue[i]
+            );
+            if (!gpuConverged || gpuTrue[i] > bound)
+            {
+                d.mismatches++;
+                d.error = fmt
+                (
+                    "%s: GPU converged %d, true residual of the GPU solution"
+                    " %.3e (bound %.1e)",
+                    gpu.component[i].fieldName, int(gpuConverged),
+                    gpuTrue[i], bound
+                );
+            }
+        }
+        d.note = note + "; " + trueNote + fmt("; %.1f/%.1f ms", msGPU, msOF);
+        record(test, "converged", d);
     }
 
     label nChecks() const
@@ -717,21 +1023,45 @@ int main(int argc, char* argv[])
 
     // * * * * * * * * * * * * * * * Case fields  * * * * * * * * * * * * * //
 
+    // The density the boundary conditions use (totalPressure): read, or,
+    // for initial states that have none, generated
     autoPtr<volScalarField> rhoPtr;
     if (args.optionFound("rho"))
     {
-        rhoPtr.reset
+        IOobject rhoIo
         (
-            new volScalarField
-            (
-                IOobject
-                (
-                    args.optionRead<word>("rho"), runTime.name(), mesh,
-                    IOobject::MUST_READ, IOobject::NO_WRITE
-                ),
-                mesh
-            )
+            args.optionRead<word>("rho"), runTime.name(), mesh,
+            IOobject::READ_IF_PRESENT, IOobject::NO_WRITE
         );
+        if (rhoIo.headerOk())
+        {
+            rhoPtr.reset(new volScalarField(rhoIo, mesh));
+        }
+        else
+        {
+            rhoPtr.reset
+            (
+                new volScalarField
+                (
+                    rhoIo, mesh, dimensionedScalar(dimDensity, 1),
+                    calculatedFvPatchScalarField::typeName
+                )
+            );
+            volScalarField& rho = rhoPtr();
+            forAll(rho, i)
+            {
+                rho[i] = 1000 + 500*Foam::sin(3*mesh.C()[i].z()/mesh.bounds().span().z());
+            }
+            setPatches
+            (
+                rho,
+                [&](const vector& c)
+                {
+                    return 1000 + 500*Foam::sin(3*c.z()/mesh.bounds().span().z());
+                }
+            );
+            Info<< "rho: not found, generated" << endl;
+        }
     }
 
     volVectorField U
@@ -1676,6 +2006,203 @@ int main(int argc, char* argv[])
         o.field("pEqn.flux()",
             engine->matrixField(id, gpufv::MatrixField::flux, "gpu:pEqn.flux"),
             pEqn.flux()(), o.fluxOperandScale(pEqn));
+        engine->destroyMatrix(id);
+    });
+
+
+    // * * * * * * * * * * * * * * * Linear solvers * * * * * * * * * * * * //
+
+    Info<< nl << "fvMatrix::solve" << endl;
+
+    // Solver controls for both sides. Capped runs (tolerance 0) iterate
+    // maxIter times on both; the multicolour ones converge.
+    const dictionary solvers
+    (
+        IStringStream
+        (
+            "PCG.none { solver PCG; preconditioner none;"
+            "    tolerance 0; relTol 0; maxIter 12; }"
+            "PCG.diagonal { solver PCG; preconditioner diagonal;"
+            "    tolerance 0; relTol 0; maxIter 12; }"
+            "BiCGStab.none { solver PBiCGStab; preconditioner none;"
+            "    tolerance 0; relTol 0; maxIter 12; }"
+            "BiCGStab.diagonal { solver PBiCGStab; preconditioner diagonal;"
+            "    tolerance 1e-9; relTol 0; maxIter 12; }"
+            "BiCGStab.relTol { solver PBiCGStab; preconditioner diagonal;"
+            "    tolerance 0; relTol 0.001; minIter 2; maxIter 12; }"
+            "PCG.DIC { solver PCG; preconditioner DIC;"
+            "    tolerance 1e-10; relTol 0; maxIter 5000; }"
+            "BiCGStab.DILU { solver PBiCGStab; preconditioner DILU;"
+            "    tolerance 1e-10; relTol 0; maxIter 5000; }"
+            "symGS { solver smoothSolver; smoother symGaussSeidel;"
+            "    tolerance 1e-10; relTol 0; maxIter 1000; }"
+            "GS { solver smoothSolver; smoother GaussSeidel; nSweeps 2;"
+            "    tolerance 1e-10; relTol 0; maxIter 1000; }"
+            "skip { solver PCG; preconditioner DIC; maxIter 0; }"
+            "GAMG { solver GAMG; smoother DICGaussSeidel;"
+            "    tolerance 1e-10; relTol 0; maxIter 1000; }"
+        )()
+    );
+    gpuFV::uploadSolvers(*engine, solvers);
+
+    // Starting values, kept on both sides
+    const volScalarField Tstart("T.start", T);
+    const volVectorField Ustart("U.start", U);
+    const volScalarField qStart("q.start", q());
+    const int TstartId = upload(Tstart);
+    const int UstartId = upload(Ustart);
+    const int qStartId = upload(qStart);
+    const int TgpuId = engine->findField(Tn.c_str());
+    const int UgpuId = engine->findField(Un.c_str());
+    const int qGpuId = engine->findField(q->name().c_str());
+
+    // Release-core tolerances of the solution: OpenFOAM's algorithm with
+    // reordered sums (exact), different preconditioners (approximate)
+    const double exactTol = 1e-8;
+    const double approxTol = 1e-6;
+
+    // Solve a system with several controls, from the starting values
+    auto solveWith = [&]
+    (
+        const std::string& system,
+        const int id,
+        auto& M,
+        auto& psi,
+        const auto& start,
+        const int psiId,
+        const int startId,
+        std::initializer_list<std::pair<const char*, bool>> controls
+    )
+    {
+        for (const auto& c : controls)
+        {
+            const std::string test = system + " " + c.first;
+            run(o, test, [&]
+            {
+                psi == start;
+                engine->assignField(psiId, startId);
+                o.solve
+                (
+                    test, id, psiId, M, solvers, c.first, c.second,
+                    c.second ? exactTol : approxTol
+                );
+            });
+        }
+        psi == start;
+        engine->assignField(psiId, startId);
+    };
+
+    // Symmetric: ddt - laplacian
+    run(o, "solve symmetric", [&]
+    {
+        T == Tstart;
+        engine->assignField(TgpuId, TstartId);
+        fvScalarMatrix M(fvm::ddt(rhoC(), T) - fvm::laplacian(gammaC(), T));
+        const int id = fvmc(Fvm::ddt, Tn, word::null, "rhoC");
+        const int l = fvmc(Fvm::laplacian, Tn, word::null, "gammaC");
+        engine->matrixSubtract(id, l);
+        engine->destroyMatrix(l);
+        solveWith
+        (
+            "symm", id, M, T, Tstart, TgpuId, TstartId,
+            {
+                {"PCG.none", true}, {"PCG.diagonal", true},
+                {"BiCGStab.diagonal", true}, {"PCG.DIC", false},
+                {"symGS", false}, {"GAMG", false}
+            }
+        );
+        engine->destroyMatrix(id);
+    });
+
+    // Asymmetric transport equation
+    run(o, "solve asymmetric", [&]
+    {
+        T == Tstart;
+        engine->assignField(TgpuId, TstartId);
+        const std::string divUp = "divUpwind(" + phin + "," + Tn + ")";
+        fvScalarMatrix M
+        (
+            fvm::ddt(rhoC(), T)
+          + fvm::div(phi, T, divUp)
+          - fvm::laplacian(gammaC(), T)
+         == suT()
+        );
+        const int id = fvmc(Fvm::ddt, Tn, word::null, "rhoC");
+        const int d = fvmc(Fvm::div, Tn, phin, word::null, 1, divUp);
+        engine->matrixAdd(id, d);
+        engine->destroyMatrix(d);
+        const int l = fvmc(Fvm::laplacian, Tn, word::null, "gammaC");
+        engine->matrixSubtract(id, l);
+        engine->destroyMatrix(l);
+        engine->matrixAddSource(id, "suT", -1);
+        solveWith
+        (
+            "asym", id, M, T, Tstart, TgpuId, TstartId,
+            {
+                {"BiCGStab.none", true}, {"BiCGStab.diagonal", true},
+                {"BiCGStab.relTol", true}, {"skip", true},
+                {"BiCGStab.DILU", false}, {"symGS", false}, {"GS", false}
+            }
+        );
+        engine->destroyMatrix(id);
+    });
+
+    // Vector equation
+    run(o, "solve vector", [&]
+    {
+        U == Ustart;
+        engine->assignField(UgpuId, UstartId);
+        fvVectorMatrix M
+        (
+            fvm::ddt(U) + fvm::div(phi, U, divU) - fvm::laplacian(gammaC(), U)
+        );
+        const int id = fvmc(Fvm::ddt, Un);
+        const int d = fvmc(Fvm::div, Un, phin, word::null, 1, divU);
+        engine->matrixAdd(id, d);
+        engine->destroyMatrix(d);
+        const int l = fvmc(Fvm::laplacian, Un, word::null, "gammaC");
+        engine->matrixSubtract(id, l);
+        engine->destroyMatrix(l);
+        solveWith
+        (
+            "vector", id, M, U, Ustart, UgpuId, UstartId,
+            {{"BiCGStab.diagonal", true}, {"symGS", false}}
+        );
+        engine->destroyMatrix(id);
+    });
+
+    // Diagonal matrix: the diagonal solver whatever the controls
+    run(o, "solve diagonal", [&]
+    {
+        T == Tstart;
+        engine->assignField(TgpuId, TstartId);
+        fvScalarMatrix M(fvm::ddt(rhoC(), T) + fvm::Sp(spC(), T));
+        const int id = fvmc(Fvm::ddt, Tn, word::null, "rhoC");
+        const int s = fvmc(Fvm::Sp, Tn, word::null, "spC");
+        engine->matrixAdd(id, s);
+        engine->destroyMatrix(s);
+        solveWith
+        (
+            "diag", id, M, T, Tstart, TgpuId, TstartId,
+            {{"BiCGStab.DILU", true}}
+        );
+        engine->destroyMatrix(id);
+    });
+
+    // Pressure-like: laplacian with a reference value
+    run(o, "solve pressure", [&]
+    {
+        q() == qStart;
+        engine->assignField(qGpuId, qStartId);
+        fvScalarMatrix M(fvm::laplacian(gammaCf, q()));
+        M.setReference(0, 0.5);
+        const int id = fvmc(Fvm::laplacian, q->name(), word::null, "gammaCf");
+        engine->matrixSetReference(id, 0, 0.5);
+        solveWith
+        (
+            "pres", id, M, q(), qStart, qGpuId, qStartId,
+            {{"PCG.diagonal", true}, {"PCG.DIC", false}, {"GAMG", false}}
+        );
         engine->destroyMatrix(id);
     });
 

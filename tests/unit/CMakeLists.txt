@@ -3,6 +3,7 @@ find_package(Catch2 3 REQUIRED)
 add_executable(gpuFVUnitTests
     testMesh.cpp
     testBoundary.cpp
+    testSolvers.cpp
 )
 
 target_link_libraries(gpuFVUnitTests PRIVATE gpuFVcore Catch2::Catch2WithMain)

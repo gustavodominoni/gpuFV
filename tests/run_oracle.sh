@@ -2,10 +2,13 @@
 # Operator oracle: OpenFOAM's fvc/fvm against the GPU engine on the test
 # meshes, with the release core (tolerance) and the bitwise-oracle core.
 #
-#   tests/run_oracle.sh [case ...]   (default: graded twoD snappy LasSim_1)
+#   tests/run_oracle.sh [case ...]
+#       (default: graded twoD snappy EB_3D_coarse LasSim_1)
 #
 # Cases are built in build/oracle/<case> from tests/oracle/<case> (meshes
-# made with blockMesh/snappyHexMesh, synthetic fields). LasSim_1 uses the
+# made with blockMesh/snappyHexMesh, synthetic fields). EB_3D_coarse uses
+# the tutorial's mesh and boundary conditions (cases/EB_3D_coarse, linked
+# read-only) with synthetic internal values. LasSim_1 uses the
 # reconstructed t = 0.007 state of reference/baseline/master (read-only,
 # linked) with its real fields.
 set -uo pipefail
@@ -14,7 +17,7 @@ GPUFV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 src="$GPUFV_ROOT/tests/oracle"
 work="$GPUFV_ROOT/build/oracle"
 cases=("$@")
-[ ${#cases[@]} -eq 0 ] && cases=(graded twoD snappy LasSim_1)
+[ ${#cases[@]} -eq 0 ] && cases=(graded twoD snappy EB_3D_coarse LasSim_1)
 
 mkdir -p "$work"
 status=0
@@ -41,6 +44,21 @@ prepare()
         return 0
     fi
 
+    if [ "$c" = EB_3D_coarse ]; then
+        local case="$GPUFV_ROOT/cases/EB_3D_coarse"
+        if [ ! -d "$case/constant/polyMesh" ]; then
+            echo "EB_3D_coarse: $case has no mesh"
+            return 1
+        fi
+        mkdir -p "$d/system"
+        cp "$src/common/controlDict" "$src/common/fvSchemes" "$d/system/"
+        cp "$case/system/fvSolution" "$d/system/"
+        ln -sfn "$case/constant" "$d/constant"
+        ln -sfn "$case/0" "$d/0"
+        args=(-synthetic -T Temperature -U U -p p_rgh -phi phi -rho rho)
+        return 0
+    fi
+
     if [ ! -f "$d/.meshed" ]; then
         rm -rf "$d"
         mkdir -p "$d"
@@ -62,7 +80,7 @@ prepare()
 }
 
 # Single-block blockMesh cases also run with the structured (test) backend
-structuredCases=" graded twoD LasSim_1 "
+structuredCases=" graded twoD EB_3D_coarse LasSim_1 "
 
 for c in "${cases[@]}"; do
     prepare "$c" || { status=1; continue; }

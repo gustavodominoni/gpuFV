@@ -60,6 +60,18 @@ sum `a0*b0 + a1*b1 + a2*b2`:
 | limited weights: `lim*w + (1 - lim)*pos0(phi)` | `fma(lim, w, (1 - lim)*pos0)` |
 | NVD `r`: `2*(gradcf/gradf) - 1` | `fma(2, q, -1)` |
 | field algebra (`a*b` then `+ c` as separate field operations) | N: each operation is its own loop |
+| `lduMatrix::Amul`: `Apsi[u] += lower*psi[l]` | `fma(L, psi, A)` |
+| `lduMatrix::residual`: `rA = source - diag*psi`, then `rA[u] -= lower*psi[l]` | `fma(-D, psi, b)`, then `fma(-L, psi, r)` |
+| `sumProd<scalar>` (compiled into libOpenFOAM, used by `gSumProd`) | products rounded and added in order; the **last product of an odd count fused** |
+| `sumSqr` (inlined into PBiCGStab) | products rounded in the 4-wide body; the up to 3 remaining **fused** |
+| `sumMag`, `sum` | sequential, nothing to fuse |
+| PCG: `pA = wA + beta*pA`; `psi += alpha*pA`; `rA -= alpha*wA` | `fma(beta, pA, wA)`; `fma(alpha, pA, psi)`; `fma(-alpha, wA, rA)` |
+| PBiCGStab: `pA = rA + beta*(pA - omega*AyA)` | `fma(beta, fma(-omega, AyA, pA), rA)` |
+| PBiCGStab: `sA = rA - alpha*AyA`; `psi += alpha*yA` (converged on sA) | `fma(-alpha, AyA, rA)`; `fma(alpha, yA, psi)` |
+| PBiCGStab: `psi += alpha*yA + omega*zA`; `rA = sA - omega*tA` | `psi + fma(alpha, yA, omega*zA)`; `fma(-omega, tA, sA)` |
+| DILU/DIC sweeps: `wA[u] -= rD[u]*lower*wA[l]` | `fma(-(rD*L), w, wA)` |
+
+The Krylov forms come from `tools/fmaprobe/krylov_*.C` (`tools/fmaprobe/run.sh krylov`) and from the disassembly of `PBiCGStab::solve` in libOpenFOAM.so. The disassembly showed which reductions are inlined (`sumSqr`, `sumMag`) and which call the library (`sumProd<double>`). The forms of a reduction differ between its vectorized body and its scalar tail, so they depend on the array length.
 
 ### Scalar epilogue of vectorized per-patch loops
 

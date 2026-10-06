@@ -161,6 +161,7 @@ EngineImpl::~EngineImpl()
     }
     matrices_.clear();
     matrixPool_.clear();
+    amgx_ = linsolve::AmgxCache();
     scratch_ = fv::ScratchPool();
     reconstructInv_.release();
     fields_.clear();
@@ -510,11 +511,54 @@ void EngineImpl::setOldTime(const int fieldId, const int oldFieldId)
 }
 
 
+void EngineImpl::assignField(const int target, const int source)
+{
+    Field& t = field(target);
+    const Field& s = field(source);
+    if (s.kind != t.kind)
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "assignField: " + s.name + " is not of the same type as "
+          + t.name
+        );
+    }
+    if (target == source)
+    {
+        return;
+    }
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    GPUFV_CUDA_CHECK
+    (
+        cudaMemcpyAsync
+        (
+            t.internal.data(), s.internal.data(), s.internal.bytes(),
+            cudaMemcpyDeviceToDevice, stream_
+        )
+    );
+    GPUFV_CUDA_CHECK
+    (
+        cudaMemcpyAsync
+        (
+            t.boundary.data(), s.boundary.data(), s.boundary.bytes(),
+            cudaMemcpyDeviceToDevice, stream_
+        )
+    );
+}
+
+
 // * * * * * * * * * * * * * * * * Settings  * * * * * * * * * * * * * * * //
 
 void EngineImpl::setSchemes(const SchemeEntry* entries, const int n)
 {
     schemes_.set(entries, n);
+}
+
+
+void EngineImpl::setSolvers(const SolverEntry* entries, const int n)
+{
+    solvers_.set(entries, n);
 }
 
 

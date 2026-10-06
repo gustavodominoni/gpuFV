@@ -49,6 +49,11 @@ struct MeshPtrs
     //  differ from the vectorized body's (see FvMath.cuh)
     const std::int8_t* boundaryFaceTail = nullptr;  //!< [nBoundaryFaces]
 
+    //- Multicolouring of the cells (CellColouring): the colour of each
+    //  cell, and the cells by colour (the host keeps the colour offsets)
+    const label* cellColour = nullptr;   //!< [nCells]
+    const label* colourCells = nullptr;  //!< [nCells]
+
     // Structured (test) backend: cell->face connectivity computed from
     // (i, j, k) in OpenFOAM's single-block blockMesh numbering instead of
     // read from the cell->face lists (see mesh/CellFaces.cuh)
@@ -142,6 +147,7 @@ class UnstructuredMesh
     std::vector<scalar> hostSf_;           //!< interleaved, all faces
     std::vector<scalar> hostMagSf_;
     CellFaces cellFaces_;
+    CellColouring colouring_;
     std::unique_ptr<Columns> columns_;
     label solutionD_[3] = {1, 1, 1};
     bool hasEmptyPatches_ = false;
@@ -157,6 +163,8 @@ class UnstructuredMesh
     DeviceBuffer<std::int8_t> boundaryFaceEmpty_;
     DeviceBuffer<std::int8_t> boundaryFaceConstraint_;
     DeviceBuffer<std::int8_t> boundaryFaceTail_;
+    DeviceBuffer<label> cellColour_;
+    DeviceBuffer<label> colourCells_;
 
     // Structured (test) backend
     bool structured_ = false;
@@ -181,6 +189,18 @@ class UnstructuredMesh
 
     DeviceBuffer<label> columnOffsets_;
     DeviceBuffer<label> columnCells_;
+
+    // Matrix sparsity as CSR (lduCsr()), built on first use
+    bool lduCsrBuilt_ = false;
+    label lduCsrNnz_ = 0;
+    DeviceBuffer<int> csrRowPtr_;
+    DeviceBuffer<int> csrColIdx_;
+    DeviceBuffer<int> csrDiagSlot_;
+    DeviceBuffer<int> csrUpperSlot_;
+    DeviceBuffer<int> csrLowerSlot_;
+
+    //- Neighbour of each internal face, from the host cell->face lists
+    std::vector<label> hostNeighbour() const;
 
     //- Check the view for consistency, throws ErrorCode::invalidArgument
     static void validate(const MeshView& view);
@@ -225,6 +245,26 @@ public:
     {
         return cellFaces_;
     }
+
+    //- Multicolouring of the cells (device copies in ptrs())
+    const CellColouring& colouring() const
+    {
+        return colouring_;
+    }
+
+    //- Device CSR of the matrix sparsity (LduCsr)
+    struct DeviceLduCsr
+    {
+        label nnz = 0;
+        const int* rowPtr = nullptr;     //!< [nCells + 1]
+        const int* colIdx = nullptr;     //!< [nnz]
+        const int* diagSlot = nullptr;   //!< [nCells]
+        const int* upperSlot = nullptr;  //!< [nInternalFaces]
+        const int* lowerSlot = nullptr;  //!< [nInternalFaces]
+    };
+
+    //- The CSR sparsity, built and uploaded on first use
+    DeviceLduCsr lduCsr();
 
     //- OpenFOAM's solutionD(): 1 for solved directions, -1 for empty ones
     const label* solutionD() const

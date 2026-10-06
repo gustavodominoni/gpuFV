@@ -109,6 +109,38 @@ struct MatrixResidual
     scalar normFactor = 0;   //!< lduMatrix::solver::normFactor
 };
 
+//- One entry of fvSolution's solvers dictionary: key (a name or, with
+//  keyIsPattern, a regular expression) and its dictionary contents in
+//  OpenFOAM syntax, e.g. {"Temperature", "solver PBiCGStab; preconditioner
+//  DILU; tolerance 1e-12; relTol 0;"}
+struct SolverEntry
+{
+    const char* key = nullptr;
+    const char* dict = nullptr;
+    bool keyIsPattern = false;
+};
+
+//- OpenFOAM's solverPerformance of one solved component
+struct SolverPerformance
+{
+    char solverName[48] = {};   //!< e.g. "DILUPBiCGStab", "smoothSolver"
+    char fieldName[64] = {};    //!< e.g. "Temperature", "Ux"
+    scalar initialResidual = 0;
+    scalar finalResidual = 0;
+    int nIterations = 0;
+    bool converged = false;
+    bool singular = false;
+};
+
+//- The solved components of a matrix solve, in component order (empty
+//  directions of 2-D cases are not solved; maxIter 0 solves nothing)
+struct SolveResult
+{
+    int nComponents = 0;
+    SolverPerformance component[3];
+};
+
+
 //- Destination for downloading a matrix in OpenFOAM's layout. Null
 //  pointers are skipped. lower is OpenFOAM's const lower(): the upper
 //  coefficients when the matrix is symmetric.

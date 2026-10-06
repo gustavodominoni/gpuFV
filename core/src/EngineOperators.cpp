@@ -7,6 +7,9 @@
 #include "EngineImpl.hpp"
 
 #include <algorithm>
+#include <cstdio>
+
+#include "linsolve/Solvers.hpp"
 
 namespace gpufv
 {
@@ -1273,12 +1276,80 @@ MatrixResidual EngineImpl::matrixResidual(const int id, const int cmpt)
       + std::size_t(cmpt)*mesh_->summary().nCells;
     const linsolve::Residual r = linsolve::initialResidual
     (
-        *e.M, cmpt, psi, scratch_, reductions_, stream_
+        *e.M, cmpt, psi, mesh_->colouring(), scratch_, reductions_, stream_
     );
     MatrixResidual out;
     out.residual = r.residual;
     out.normFactor = r.normFactor;
     return out;
+}
+
+
+SolveResult EngineImpl::solve(const int id, const char* name)
+{
+    MatrixEntry& e = matrix(id);
+    const linsolve::SolverControls c = solvers_.controls(str(name));
+
+    // fvMatrix::solve
+    SolveResult result;
+    if (c.skip)
+    {
+        return result;
+    }
+    if (c.type != "segregated")
+    {
+        throw Error
+        (
+            ErrorCode::unsupported,
+            "solve " + c.name + ": solver type " + c.type
+          + " is not supported on the GPU (only segregated)"
+        );
+    }
+
+    // fvMatrix::solveSegregated: each valid component, then
+    // psi.correctBoundaryConditions()
+    Field& psi = field(e.psi);
+    const label nC = mesh_->summary().nCells;
+    const int nc = e.M->nCmpt();
+    static const char* const componentNames[3] = {"x", "y", "z"};
+
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    linsolve::SolverContext ctx
+    {
+        *mesh_, scratch_, reductions_, amgx_, device_, stream_
+    };
+    for (int cmpt = 0; cmpt < nc; cmpt++)
+    {
+        if (nc == 3 && mesh_->solutionD()[cmpt] == -1)
+        {
+            continue;
+        }
+        const std::string fieldName =
+            nc == 1 ? psi.name : psi.name + componentNames[cmpt];
+        const linsolve::Performance p = linsolve::solveComponent
+        (
+            *e.M, cmpt, psi.internal.data() + std::size_t(cmpt)*nC, c,
+            fieldName, psi.name, ctx
+        );
+
+        SolverPerformance& out = result.component[result.nComponents++];
+        std::snprintf
+        (
+            out.solverName, sizeof(out.solverName), "%s", p.solverName.c_str()
+        );
+        std::snprintf
+        (
+            out.fieldName, sizeof(out.fieldName), "%s", p.fieldName.c_str()
+        );
+        out.initialResidual = p.initialResidual;
+        out.finalResidual = p.finalResidual;
+        out.nIterations = p.nIterations;
+        out.converged = p.converged;
+        out.singular = p.singular;
+    }
+
+    evaluateBoundaries(e.psi);
+    return result;
 }
 
 

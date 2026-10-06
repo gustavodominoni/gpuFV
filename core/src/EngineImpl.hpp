@@ -15,7 +15,9 @@
 #include "fv/FvMatrix.hpp"
 #include "fv/Schemes.hpp"
 #include "gpufv/Engine.hpp"
+#include "linsolve/Amgx.hpp"
 #include "linsolve/LduOps.hpp"
+#include "linsolve/SolverControls.hpp"
 #include "mesh/UnstructuredMesh.hpp"
 
 namespace gpufv
@@ -40,11 +42,15 @@ class EngineImpl
     // Discretisation settings and work memory
 
         fv::Schemes schemes_;
+        linsolve::SolverSettings solvers_;
         std::set<std::string> fluxRequired_;
         scalar deltaT_ = 0;
         scalar deltaT0_ = 0;
         fv::ScratchPool scratch_;
         linsolve::Reductions reductions_;
+
+        //- AmgX hierarchies of the GAMG solves, by field
+        linsolve::AmgxCache amgx_;
 
         //- Per-cell inverse of surfaceSum(SfHat*Sf) for fvc::reconstruct
         DeviceBuffer<scalar> reconstructInv_;
@@ -202,7 +208,11 @@ public:
 
         void setOldTime(int fieldId, int oldFieldId) override;
 
+        void assignField(int target, int source) override;
+
         void setSchemes(const SchemeEntry* entries, int n) override;
+
+        void setSolvers(const SolverEntry* entries, int n) override;
 
         void setFluxRequired(const char* name) override;
 
@@ -230,6 +240,8 @@ public:
         int matrixField(int id, MatrixField what, const char* result) override;
 
         MatrixResidual matrixResidual(int id, int cmpt) override;
+
+        SolveResult solve(int id, const char* name) override;
 
         MatrixInfo matrixInfo(int id) const override;
 

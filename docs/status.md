@@ -87,13 +87,133 @@ Run it with `tests/run_oracle.sh` (included in `tests/run_all.sh`).
 
 ## Phase 3: linear solvers (in progress)
 
-Done so far:
-- `core/src/linsolve/LduOps`: the system a segregated solve works on (`fvMatrix::solveSegregated`: diag + internalCoeffs, source + boundaryCoeffs), `lduMatrix::Amul` (fused per face, as OpenFOAM's compiled code), `sumA`, and the normalised initial residual (`lduMatrix::solver::normFactor`, `gSumMag(b - A psi)/normFactor`).
-- Sums are sequential in index order in the oracle core (OpenFOAM's serial `gSum`) and CUB tree reductions in the release core.
-- Engine API: `Engine::matrixResidual(id, cmpt)`.
-- `gpuFVOracle` checks residual and normFactor for every non-diagonal matrix it builds (21 per run; OpenFOAM's `diagonalSolver` computes no residual). Result: bitwise identical with the oracle core on all 4 meshes and both backends. With the release core, the largest difference is 6.9e-12 relative (LasSim_1 UEqn residual, 1.35M terms), within the reordered-sum bound these checks use (2·n·eps for normFactor, twice that for the residual; 6e-10 and 1.2e-9 on LasSim_1). The per-cell terms are the same in both cores, so the difference comes only from the summation order.
+### Done
 
-Next: Krylov solvers (PCG, PBiCGStab), preconditioners (DIC/DILU, symGS), the AmgX wrapper, solver performance events and OpenFOAM-format log lines.
+**lduMatrix operations** (`core/src/linsolve/LduOps`):
+- The system a segregated solve works on (`fvMatrix::solveSegregated`: diag + internalCoeffs, source + boundaryCoeffs).
+- `lduMatrix::Amul`, `residual` and `sumA`, fused per face as in OpenFOAM's compiled code.
+- The normalised residual (`lduMatrix::solver::normFactor`, `gSumMag(b - A psi)/normFactor`).
+- Reductions (`gSum`, `gSumMag`, `gSumProd`, `gSumSqr`) leave their result in device memory. The oracle core sums sequentially with the package's rounding (see [fma-contraction.md](fma-contraction.md)):
+  - `sumProd<scalar>`: products rounded, except that the last product of an odd count is fused;
+  - `sumSqr`: products rounded in the 4-wide body, the remaining up to 3 fused.
+
+  The release core uses CUB tree reductions.
+
+**Solver controls in the core.**
+- `control/Dictionary` parses the subset of OpenFOAM's dictionary syntax that the controls use. Keys can be regular expressions, looked up exact name first, then patterns, most recent first.
+- `linsolve/SolverControls` follows `solution::solverDict` and `lduMatrix::solver::readControls`:
+  - defaults: tolerance 1e-6, relTol 0, maxIter 1000, minIter 0;
+  - `maxIter 0` solves nothing;
+  - only `type segregated`.
+- The session passes `mesh.solution().solversDict()` as OpenFOAM read it, with 17-digit numbers (`gpuFV::uploadSolvers`).
+
+**Engine API.**
+- `Engine::solve(matrix, name)` gives `fvMatrix::solve(solverDict(name))` semantics:
+  - the valid components only (2-D skips the empty direction);
+  - component field names (`Ux`, ...);
+  - the diagonal solver for diagonal matrices;
+  - `correctBoundaryConditions()` afterwards.
+- It returns OpenFOAM's solverPerformance per component.
+- Also new: `Engine::setSolvers` and `Engine::assignField`.
+
+**Solvers** (`linsolve/Solvers`):
+
+| fvSolution | GPU |
+|---|---|
+| PCG, PBiCGStab | OpenFOAM's algorithms, iteration logic, convergence, minIter/maxIter and singularity tests |
+| preconditioner `none`, `diagonal` | OpenFOAM's |
+| `DIC`, `FDIC`, `DILU` | Multicolour incomplete factorisation: OpenFOAM's DIC/DILU applied in colour order |
+| smoothSolver `GaussSeidel`, `symGaussSeidel`, `nonBlockingGaussSeidel` | Multicolour Gauss-Seidel |
+| `GAMG` | Flexible CG (gpuFV's loop, OpenFOAM's convergence rules) preconditioned by one AmgX V-cycle (aggregation, Jacobi smoothing). Logged as `AmgX` |
+
+- The scalars of the iteration stay on the device. The host synchronises only where OpenFOAM tests convergence: twice per PBiCGStab iteration, once per PCG/FCG iteration, once per smoothSolver iteration.
+- Solvers and preconditioners that OpenFOAM does not accept for the matrix type raise OpenFOAM's errors, e.g. DILU on a symmetric matrix.
+
+**Mesh additions.**
+- Greedy cell colouring, built at `setMesh`. It gives the 2-colour checkerboard on hex blocks.
+- A CSR sparsity for AmgX, built on first use.
+
+**AmgX wrapper** (`linsolve/Amgx`):
+- One hierarchy per field. Each solve compares the coefficients with the previous solve's:
+  - unchanged coefficients (the PISO correctors of a time step) reuse the hierarchy;
+  - changed coefficients trigger AmgX's resetup.
+- Negative-definite pressure matrices are passed to AmgX negated.
+- All hierarchies share one AmgX resources object, because AmgX's device memory pool is global. With separate resources, the process aborted at exit.
+
+**OpenFOAM-format solver log lines** (`session/solverLog`). These are what foamLog reads.
+
+### Verification
+
+**Oracle.** `gpuFVOracle` has a new "fvMatrix::solve" section with 17 solves per run. Each solves the same system from the same values with OpenFOAM and the engine.
+- **New fifth mesh: EB_3D_coarse.** The tutorial's mesh (364,500 cells, single block) and boundary conditions, with synthetic internal values. The density that `totalPressure` needs is generated, since the tutorial's `0/` has none. It runs with both backends and both cores, so all operators are now also checked on the primary reference case.
+- **OpenFOAM's algorithms:**
+  - PCG and PBiCGStab with `none`/`diagonal`, capped (tolerance 0) and converged;
+  - relTol + minIter;
+  - a 3-component vector solve;
+  - the diagonal solver;
+  - a pressure-like PCG with setReference;
+  - `maxIter 0`.
+
+  Result:
+  - oracle core: iterations, initial and final residuals, and the solution are **bitwise identical**;
+  - release core: same iterations, solution within 4e-15 relative.
+- **Multicolour methods and AmgX.** Wherever OpenFOAM converges:
+  - the GPU converges too;
+  - the true residual of the GPU solution meets the acceptance bound.
+    - The true residual is `sumMag(b - A psi)` as OpenFOAM computes it, normalised by the normFactor at the start of the solve, which is what the solvers' test uses.
+    - The bound is 10× the larger of the target and the true residual of OpenFOAM's own solution.
+    - The normFactor at the converged solution is useless as a yardstick: on nearly source-free pressure systems it shrinks with the residual, so any converged solution scores about 1.
+  - Solutions agree within 1e-6 relative; measured ≤ 5e-10.
+
+  Where OpenFOAM does not converge either, the difference is only reported.
+
+Iterations GPU/OpenFOAM at tolerance 1e-10 (symGS capped at 1000 sweeps):
+
+| System | graded | twoD | snappy | EB_3D_coarse | LasSim_1 |
+|---|---|---|---|---|---|
+| ddt − laplacian, DIC-PCG | 8/6 | 7/5 | 17/13 | 495/291 | 260/149 |
+| ddt − laplacian, symGS | 13/9 | 11/8 | 51/35 | not converged on either side | not converged on either side |
+| ddt − laplacian, GAMG (AmgX) | 5/2 | 5/2 | 8/4 | 164/146 | 42/23 |
+| transport, DILU-PBiCGStab | 4/3 | 4/3 | 11/8 | 351/184 | 179/91 |
+| laplacian + reference, DIC-PCG | 61/40 | 62/37 | 99/73 | 508/293 | 810/471 |
+| laplacian + reference, GAMG (AmgX) | 34/16 | 49/19 | 53/23 | 322/52 | 216/66 |
+
+The synthetic coefficients (diffusivity ~1 m²/s) make these systems laplacian-dominated. They are harder than beamWeldFoam's ddt-dominated Temperature equation.
+
+**Unit tests** (2409 assertions, both builds) cover:
+- dictionary parsing and lookup;
+- the solver-controls rules;
+- the colouring;
+- end-to-end solves of a Dirichlet-Neumann laplacian with every solver, including AmgX on two fields;
+- OpenFOAM's error cases.
+
+### First timings (release core, oracle systems, against serial OpenFOAM)
+
+| Solve | EB_3D_coarse GPU | EB_3D_coarse OpenFOAM (1 core) | LasSim_1 GPU | LasSim_1 OpenFOAM (1 core) |
+|---|---|---|---|---|
+| DIC-PCG, ddt − laplacian | 526 ms | 1424 ms | 1510 ms | 3389 ms |
+| AmgX vs GAMG, ddt − laplacian | 1064 ms | 5280 ms | 1699 ms | 4826 ms |
+| DILU-PBiCGStab, transport | 1019 ms | 2078 ms | 2169 ms | 6054 ms |
+| DIC-PCG, pressure-like | 539 ms | 1541 ms | 4256 ms | 18367 ms |
+| AmgX vs GAMG, pressure-like | 1484 ms | 2053 ms | 2961 ms | 20591 ms |
+
+These are far from the ≥5× vs 8-rank GAMG gate. Two causes are clear:
+- **Memory traffic.** About 1 ms per Krylov iteration on 364k cells, because the solvers read the matrix through the face-indexed gather: about 190 bytes per cell per matrix-vector product.
+- **Untuned AmgX.** It needs 6× OpenFOAM's iterations on the pressure system.
+
+### Findings
+
+- **Multicolour symGS.** With two colours, the backward pass repeats only one colour. Red-black symGS therefore behaves like forward Gauss-Seidel, and on laplacian-dominated systems it converges far more slowly than OpenFOAM's cell-order sweep. The LasSim_1 synthetic T system had a residual of 5.7e-6 vs 4.7e-10 after 5000 sweeps. beamWeldFoam uses symGS only for the alpha equation. That equation is ddt-dominated (alpha Courant ≤ 0.1), so a few sweeps converge either way. To revisit in Phase 7.
+- **Multicolour DIC/DILU** take 1.3–2× OpenFOAM's iterations: red-black ordering weakens the incomplete factorisation.
+
+### Next
+
+1. **Solver performance:**
+   - a compact per-cell matrix layout for the iterations, built once per solve;
+   - fewer launches and reductions per iteration;
+   - AmgX tuning (smoother, aggregation size, sweeps).
+2. **Representative systems.** Acceptance on dumped EB_3D_coarse p_rgh and Temperature systems. This needs `beamWeldFoamDump` and a reference run (go-ahead), and comes with the ≥5× speed target against 8-rank GAMG.
+3. **Events.** Solver performance in the event stream, once the session runs solvers (Phase 4).
 
 ### Reference case (decision 2026-10-05)
 
@@ -102,4 +222,4 @@ From Phase 3 on, the primary comparison case is the beamWeldFoam tutorial EB_3D_
 - the CPU speed baseline;
 - the Phase 6 validation.
 
-LasSim_1 stays in the operator oracle only as a large-mesh test. No EB_3D_coarse reference run exists yet (only its initial fields); one needs the user's go-ahead.
+LasSim_1 stays in the operator oracle only as a large-mesh test. Since 2026-10-06 the oracle also runs on EB_3D_coarse's mesh and boundary conditions. No EB_3D_coarse reference run exists yet (only its initial fields); one needs the user's go-ahead.

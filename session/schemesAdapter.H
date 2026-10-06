@@ -5,7 +5,9 @@ Description
     Passes the case's fvSchemes to an engine: every entry of the scheme
     categories (with OpenFOAM's defaults for missing interpolationSchemes
     and snGradSchemes), and the fluxRequired state of named fields as
-    OpenFOAM reports it.
+    OpenFOAM reports it. Passes fvSolution's solvers dictionary, as
+    OpenFOAM has read it ($-substitutions expanded, old-style entries
+    upgraded), with full-precision numbers.
 
 \*---------------------------------------------------------------------------*/
 
@@ -32,6 +34,12 @@ void uploadFluxRequired
     const fvMesh& mesh,
     const wordList& fieldNames
 );
+
+//- Give the engine the entries of a solvers dictionary
+void uploadSolvers(gpufv::Engine& engine, const dictionary& solvers);
+
+//- Give the engine the case's solvers (mesh.solution().solversDict())
+void uploadSolvers(gpufv::Engine& engine, const fvMesh& mesh);
 
 } // namespace gpuFV
 } // namespace Foam

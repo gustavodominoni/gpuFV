@@ -123,6 +123,10 @@ public:
         //- Register oldField as the old-time value of field (oldTime())
         virtual void setOldTime(int field, int oldField) = 0;
 
+        //- target = source: internal and boundary values of two fields of
+        //  the same type (the boundary conditions are not evaluated)
+        virtual void assignField(int target, int source) = 0;
+
 
     // Discretisation settings
 
@@ -135,6 +139,9 @@ public:
 
         //- Current and previous time-step sizes
         virtual void setDeltaT(scalar deltaT, scalar deltaT0) = 0;
+
+        //- Set the entries of fvSolution's solvers dictionary
+        virtual void setSolvers(const SolverEntry* entries, int n) = 0;
 
 
     // Operators (see Operators.hpp)
@@ -173,6 +180,12 @@ public:
         //- Normalised residual of component cmpt at the current values of
         //  the solved-for field (synchronises the stream)
         virtual MatrixResidual matrixResidual(int id, int cmpt) = 0;
+
+        //- fvMatrix::solve with the solver controls of fvSolution's
+        //  solvers entry for name (e.g. "p_rgh" or "p_rghFinal"): updates
+        //  the field and evaluates its boundary conditions. Synchronises
+        //  the stream where OpenFOAM's solvers test convergence.
+        virtual SolveResult solve(int id, const char* name) = 0;
 
         virtual MatrixInfo matrixInfo(int id) const = 0;
 

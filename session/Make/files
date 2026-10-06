@@ -4,6 +4,7 @@ runManifest.C
 meshAdapter.C
 fieldAdapter.C
 schemesAdapter.C
+solverLog.C
 solverModules.C
 gpuFVSession.C
 capi.C

@@ -169,6 +169,10 @@ UnstructuredMesh::UnstructuredMesh(const MeshView& v)
     cellFaces_ = buildCellFaces(nCells, nInternal, nFaces, v.owner, v.neighbour);
     summary_.maxFacesPerCell = cellFaces_.maxFacesPerCell;
 
+    colouring_ = buildColouring(nCells, nInternal, v.owner, v.neighbour);
+    cellColour_.upload(colouring_.colour.data(), colouring_.colour.size());
+    colourCells_.upload(colouring_.cells.data(), colouring_.cells.size());
+
     for (int d = 0; d < 3; d++)
     {
         solutionD_[d] = v.solutionD[d];
@@ -299,6 +303,8 @@ MeshPtrs UnstructuredMesh::ptrs() const
     p.boundaryFaceConstraint = boundaryFaceConstraint_.data();
     p.patchPlaneNormal = patchPlaneNormal_.data();
     p.boundaryFaceTail = boundaryFaceTail_.data();
+    p.cellColour = cellColour_.data();
+    p.colourCells = colourCells_.data();
 
     p.structured = structured_;
     p.snx = snx_;
@@ -333,17 +339,13 @@ MeshPtrs UnstructuredMesh::ptrs() const
 }
 
 
-void UnstructuredMesh::enableStructured()
+std::vector<label> UnstructuredMesh::hostNeighbour() const
 {
-    const label nC = summary_.nCells;
+    // The neighbour of an internal face is the cell that lists it and is
+    // not its owner
     const label nI = summary_.nInternalFaces;
-    const label nF = summary_.nFaces;
-
-    // Host addressing: owner from the host copy, neighbours from the
-    // cell->face lists (the neighbour of an internal face is the cell that
-    // lists it and is not its owner)
     std::vector<label> neighbour(nI, -1);
-    for (label c = 0; c < nC; c++)
+    for (label c = 0; c < summary_.nCells; c++)
     {
         for (label k = cellFaces_.offsets[c]; k < cellFaces_.offsets[c + 1]; k++)
         {
@@ -354,6 +356,49 @@ void UnstructuredMesh::enableStructured()
             }
         }
     }
+    return neighbour;
+}
+
+
+UnstructuredMesh::DeviceLduCsr UnstructuredMesh::lduCsr()
+{
+    if (!lduCsrBuilt_)
+    {
+        const std::vector<label> neighbour = hostNeighbour();
+        const LduCsr csr = buildLduCsr
+        (
+            summary_.nCells, summary_.nInternalFaces, hostOwner_.data(),
+            neighbour.data()
+        );
+        lduCsrNnz_ = label(csr.colIdx.size());
+        csrRowPtr_.upload(csr.rowPtr.data(), csr.rowPtr.size());
+        csrColIdx_.upload(csr.colIdx.data(), csr.colIdx.size());
+        csrDiagSlot_.upload(csr.diagSlot.data(), csr.diagSlot.size());
+        csrUpperSlot_.upload(csr.upperSlot.data(), csr.upperSlot.size());
+        csrLowerSlot_.upload(csr.lowerSlot.data(), csr.lowerSlot.size());
+        lduCsrBuilt_ = true;
+    }
+
+    DeviceLduCsr d;
+    d.nnz = lduCsrNnz_;
+    d.rowPtr = csrRowPtr_.data();
+    d.colIdx = csrColIdx_.data();
+    d.diagSlot = csrDiagSlot_.data();
+    d.upperSlot = csrUpperSlot_.data();
+    d.lowerSlot = csrLowerSlot_.data();
+    return d;
+}
+
+
+void UnstructuredMesh::enableStructured()
+{
+    const label nC = summary_.nCells;
+    const label nI = summary_.nInternalFaces;
+    const label nF = summary_.nFaces;
+
+    // Host addressing: owner from the host copy, neighbours from the
+    // cell->face lists
+    const std::vector<label> neighbour = hostNeighbour();
 
     // Candidate block sizes from the neighbours of cell 0
     std::vector<label> n0;

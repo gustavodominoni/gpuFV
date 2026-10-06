@@ -4,6 +4,7 @@ add_library(gpuFVcore SHARED
     src/Names.cpp
     src/bc/BoundarySet.cpp
     src/bc/BoundaryEvaluate.cu
+    src/control/Dictionary.cpp
     src/fv/FvcDdt.cu
     src/fv/FvcGrad.cu
     src/fv/FvcIntegrate.cu
@@ -11,7 +12,10 @@ add_library(gpuFVcore SHARED
     src/fv/FvMatrix.cu
     src/fv/Fvm.cu
     src/fv/Schemes.cpp
+    src/linsolve/Amgx.cu
     src/linsolve/LduOps.cu
+    src/linsolve/SolverControls.cpp
+    src/linsolve/Solvers.cu
     src/mesh/MeshChecks.cu
     src/mesh/MeshDerived.cpp
     src/mesh/UnstructuredMesh.cpp
@@ -25,6 +29,18 @@ target_include_directories(gpuFVcore
 )
 
 target_link_libraries(gpuFVcore PUBLIC CUDA::cudart)
+
+# AmgX (built into third_party/install by scripts/build_amgx.sh), found at
+# run time through RUNPATH. The conda (cross) linker does not follow
+# RUNPATH when linking executables against gpuFVcore: give it the paths
+# of AmgX and of the CUDA libraries AmgX uses (cuBLAS, cuSPARSE, cuSOLVER).
+set(GPUFV_AMGX_DIR "${CMAKE_SOURCE_DIR}/third_party/install")
+target_include_directories(gpuFVcore SYSTEM PRIVATE ${GPUFV_AMGX_DIR}/include)
+target_link_libraries(gpuFVcore PRIVATE ${GPUFV_AMGX_DIR}/lib/libamgxsh.so)
+target_link_options(gpuFVcore INTERFACE
+    "LINKER:-rpath-link,${GPUFV_AMGX_DIR}/lib"
+    "LINKER:-rpath-link,${CUDAToolkit_LIBRARY_DIR}"
+)
 
 target_compile_definitions(gpuFVcore
     PRIVATE

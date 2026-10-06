@@ -102,5 +102,45 @@ void uploadFluxRequired
     }
 }
 
+
+void uploadSolvers(gpufv::Engine& engine, const dictionary& solvers)
+{
+    std::list<std::string> strings;
+    auto keep = [&strings](const std::string& s)
+    {
+        strings.push_back(s);
+        return strings.back().c_str();
+    };
+
+    std::vector<gpufv::SolverEntry> entries;
+    forAllConstIter(dictionary, solvers, iter)
+    {
+        // solution::upgradeSolverDict has made every entry a dictionary
+        if (!iter().isDict())
+        {
+            continue;
+        }
+
+        // Numbers with enough digits to read back exactly
+        OStringStream os;
+        os.precision(17);
+        iter().dict().write(os, false);
+
+        gpufv::SolverEntry e;
+        e.key = keep(iter().keyword());
+        e.dict = keep(os.str());
+        e.keyIsPattern = iter().keyword().isPattern();
+        entries.push_back(e);
+    }
+
+    engine.setSolvers(entries.data(), int(entries.size()));
+}
+
+
+void uploadSolvers(gpufv::Engine& engine, const fvMesh& mesh)
+{
+    uploadSolvers(engine, mesh.solution().solversDict());
+}
+
 } // namespace gpuFV
 } // namespace Foam
