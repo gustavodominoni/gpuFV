@@ -12,3 +12,6 @@
 # OpenFOAM wmake intermediates (at any depth)
 **/Make/linux64*/
 **/lnInclude/
+
+# Python bytecode
+__pycache__/

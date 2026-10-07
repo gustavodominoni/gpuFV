@@ -96,8 +96,15 @@ enum class FieldOp : std::int32_t
     multiply,          //!< a*b, a scalar
     subtractMultiply,  //!< a - b*c, b scalar, a and c of one type
     dev2Transpose,     //!< dev2(T(a)), a vol tensor
-    dotInterpolate     //!< Sf & linearInterpolate(a): vol vector -> surface
+    dotInterpolate,    //!< Sf & linearInterpolate(a): vol vector -> surface
                        //   scalar, vol tensor -> surface vector
+    dev2TransposeCompat
+                       //!< dev2(T(a)) as the OpenFOAM 13 package binary
+                       //   evaluates dev2(T(fvc::grad(U))) in the momentum
+                       //   transport models (in-place T on a reused tmp):
+                       //   in each internal pair (2k, 2k+1) the first gets
+                       //   yx = a.yx instead of a.xy; an unpaired last cell
+                       //   and the boundary values are transposed correctly
 };
 
 struct FieldOpCall

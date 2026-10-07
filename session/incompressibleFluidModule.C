@@ -91,6 +91,7 @@ class incompressibleFluidSolver
         label nCorrPiso_ = 1;
         label nCorrNonOrth_ = 0;
         bool momentumPredictor_ = true;
+        bool emulatePackageTranspose_ = false;
         scalar maxCo_ = vGreat;
         scalar maxDeltaT_ = vGreat;
 
@@ -238,6 +239,17 @@ public:
         if (pimple.lookupOrDefault<bool>("consistent", false))
         {
             unsupported("PIMPLE consistent (SIMPLEC)");
+        }
+
+        // Reproduce the OpenFOAM 13 package binary's dev2(T(grad(U)))
+        // (FieldOp::dev2TransposeCompat) instead of the source's
+        emulatePackageTranspose_ =
+            mesh_.solution().dict().subOrEmptyDict("GPU")
+           .lookupOrDefault<bool>("emulatePackageTranspose", false);
+        if (emulatePackageTranspose_)
+        {
+            Info<< "GPU: emulating the OpenFOAM package's in-place T() in "
+                << "the viscous stress correction" << endl;
         }
 
         const dictionary& cd = runTime_.controlDict();
@@ -471,7 +483,14 @@ void incompressibleFluidSolver::momentumPredictor()
     // + divDevSigma(U)
     {
         fvc(Fvc::grad, "grad(U)", "U");
-        op(FieldOp::dev2Transpose, "dev2(T(grad(U)))", "grad(U)");
+        op
+        (
+            emulatePackageTranspose_
+          ? FieldOp::dev2TransposeCompat
+          : FieldOp::dev2Transpose,
+            "dev2(T(grad(U)))",
+            "grad(U)"
+        );
         op(FieldOp::dotInterpolate, "dotInterpolate(Sf,dev2(T(grad(U))))",
             "dev2(T(grad(U)))");
         op(FieldOp::multiply, "devTauCorrFlux", "-interpolate(nuEff)",

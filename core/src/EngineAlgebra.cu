@@ -108,12 +108,15 @@ void elementwise
 
 
 //- r = dev2(T(a)) for n tensors (component-major, xx xy xz yx yy yz zx zy
-//  zz): T swaps (i, j); dev2(t) = t - 2/3 tr(t) I
+//  zz): T swaps (i, j); dev2(t) = t - 2/3 tr(t) I. With compat, the first
+//  tensor of each pair (2k, 2k+1) keeps yx = a.yx (FieldOp::
+//  dev2TransposeCompat)
 void dev2Transpose
 (
     const label n,
     const scalar* a,
     scalar* r,
+    const bool compat,
     cudaStream_t stream
 )
 {
@@ -133,6 +136,10 @@ void dev2Transpose
                 {
                     t[3*row + col] = a[std::size_t(3*col + row)*n + i];
                 }
+            }
+            if (compat && (i & 1) == 0 && i + 1 < n)
+            {
+                t[3] = a[std::size_t(3)*n + i];
             }
             const scalar tr = t[0] + t[4] + t[8];
             const scalar d = (2.0/3.0)*tr;
@@ -254,6 +261,7 @@ int EngineImpl::fieldOp(const FieldOpCall& call)
             break;
 
         case FieldOp::dev2Transpose:
+        case FieldOp::dev2TransposeCompat:
         {
             if (a.kind != FieldKind::volTensor)
             {
@@ -265,8 +273,16 @@ int EngineImpl::fieldOp(const FieldOpCall& call)
             }
             const int r = resultField(call.result, a.kind, {&a});
             Field& R = field(r);
-            dev2Transpose(a.nInternal, a.internal.data(), R.internal.data(), stream_);
-            dev2Transpose(a.nBoundary, a.boundary.data(), R.boundary.data(), stream_);
+            dev2Transpose
+            (
+                a.nInternal, a.internal.data(), R.internal.data(),
+                call.op == FieldOp::dev2TransposeCompat, stream_
+            );
+            dev2Transpose
+            (
+                a.nBoundary, a.boundary.data(), R.boundary.data(), false,
+                stream_
+            );
             return r;
         }
 

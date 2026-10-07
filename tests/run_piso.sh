@@ -8,14 +8,17 @@
 #
 #   tests/run_piso.sh [steps] [nu]      (defaults: 100 steps, nu 0.001: Re 100)
 #
+# Two comparisons, each with a 1e-8 relative gate:
+#   package  foamRun as installed, against the GPU with
+#            GPU { emulatePackageTranspose yes; } (fvSolution). The package's
+#            compiled dev2(T(grad(U))) in the momentum transport models gets
+#            one tensor component wrong in every other cell (docs/status.md,
+#            Phase 4); the GPU reproduces it on request.
+#   source   foamRun with tests/sourceT preloaded, which restores the
+#            transpose OpenFOAM's sources specify, against the GPU's default.
+#
 # Linear solvers: GAMG for p (the GPU's structured multigrid) and
-# diagonal-preconditioned PBiCGStab for U, at tolerance 1e-12. The pressure
-# solver must converge on the true residual: OpenFOAM's PCG tests its
-# recursively updated residual, which on this closed (pure Neumann) cavity
-# drifts from the true one, so a PCG-solved pressure depends on rounding.
-# OpenFOAM's own result moves by a few percent after one step between two
-# builds of the same code (docs/status.md, Phase 4). A second GPU run with
-# diagonal PCG for p shows that sensitivity (report only).
+# diagonal-preconditioned PBiCGStab for U, at tolerance 1e-12.
 set -euo pipefail
 
 GPUFV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,7 +33,7 @@ endTime=$(awk -v n="$steps" -v d="$deltaT" 'BEGIN { printf "%.10g", n*d }')
 
 make_case()
 {
-    local dst="$1" psolver="$2" usolver="$3"
+    local dst="$1" gpu="$2"
     rm -rf "$dst"
     mkdir -p "$dst/0"
     cp -r "$tutorial/constant" "$tutorial/system" "$dst/"
@@ -58,9 +61,9 @@ EOF
 FoamFile { format ascii; class dictionary; object fvSolution; }
 solvers
 {
-    p { $psolver }
+    p { solver GAMG; smoother GaussSeidel; tolerance 1e-12; relTol 0; }
     pFinal { \$p; }
-    "U.*" { $usolver }
+    "U.*" { solver PBiCGStab; preconditioner diagonal; tolerance 1e-12; relTol 0; }
 }
 PIMPLE
 {
@@ -69,6 +72,7 @@ PIMPLE
     pRefCell 0;
     pRefValue 0;
 }
+GPU { $gpu }
 EOF
     foamDictionary "$dst/system/controlDict" -entry endTime -set "$endTime" > /dev/null
     foamDictionary "$dst/system/controlDict" -entry deltaT -set "$deltaT" > /dev/null
@@ -78,29 +82,35 @@ EOF
     (cd "$dst" && blockMesh > log.blockMesh 2>&1)
 }
 
-p_solver="solver GAMG; smoother GaussSeidel; tolerance 1e-12; relTol 0;"
-U_solver="solver PBiCGStab; preconditioner diagonal; tolerance 1e-12; relTol 0;"
-pcg_p="solver PCG; preconditioner diagonal; tolerance 1e-10; relTol 0;"
+wmake libso "$GPUFV_ROOT/tests/sourceT" > "$work.sourceT.log" 2>&1 \
+    || { tail -20 "$work.sourceT.log"; exit 1; }
+sourceT="$GPUFV_LIBBIN/libgpuFVSourceT.so"
 
 echo "run_piso: cavity, nu $nu, $steps steps of $deltaT s"
-make_case "$work/of" "$p_solver" "$U_solver"
-make_case "$work/gpu" "$p_solver" "$U_solver"
-make_case "$work/of_pcg" "$pcg_p" "$U_solver"
-make_case "$work/gpu_pcg" "$pcg_p" "$U_solver"
+mkdir -p "$work"
+make_case "$work/of" ""
+make_case "$work/gpu_compat" "emulatePackageTranspose yes;"
+make_case "$work/of_source" ""
+make_case "$work/gpu" ""
 
 t0=$(date +%s.%N)
 (cd "$work/of" && foamRun > log.foamRun 2>&1)
 t1=$(date +%s.%N)
-(cd "$work/gpu" && gpuFVRun -case . > log.gpuFVRun 2>&1)
+(cd "$work/gpu_compat" && gpuFVRun -case . > log.gpuFVRun 2>&1)
 t2=$(date +%s.%N)
-(cd "$work/of_pcg" && foamRun > log.foamRun 2>&1)
-(cd "$work/gpu_pcg" && gpuFVRun -case . > log.gpuFVRun 2>&1) || true
+(cd "$work/of_source" && LD_PRELOAD="$sourceT" foamRun > log.foamRun 2>&1)
+(cd "$work/gpu" && gpuFVRun -case . > log.gpuFVRun 2>&1)
 echo "run_piso: OpenFOAM $(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.2f", b-a}') s," \
     "GPU $(awk -v a="$t1" -v b="$t2" 'BEGIN{printf "%.2f", b-a}') s (wall, including start-up)"
 
+status=0
 python3 "$GPUFV_ROOT/tests/compare_fields.py" "$work/of/$endTime" \
+    "$work/gpu_compat/$endTime" U p phi --tolerance 1e-8 \
+    --label "package: foamRun vs GPU emulating its transpose" || status=1
+python3 "$GPUFV_ROOT/tests/compare_fields.py" "$work/of_source/$endTime" \
     "$work/gpu/$endTime" U p phi --tolerance 1e-8 \
-    --label "GAMG/GPU multigrid for p"
-python3 "$GPUFV_ROOT/tests/compare_fields.py" "$work/of_pcg/$endTime" \
-    "$work/gpu_pcg/$endTime" U p phi --tolerance 1e300 \
-    --label "diagonal PCG for p: rounding-sensitive, report only" || true
+    --label "source: foamRun + sourceT vs GPU default" || status=1
+python3 "$GPUFV_ROOT/tests/compare_fields.py" "$work/of/$endTime" \
+    "$work/of_source/$endTime" U p phi --tolerance 1e300 \
+    --label "package vs source transpose in OpenFOAM (report only)" || true
+exit $status

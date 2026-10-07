@@ -356,22 +356,44 @@ With GMG the p_rgh gate (≥ 5×) is met on EB_3D_coarse. A GMG iteration costs 
   - `adjustPhi`;
   - Courant number and continuity errors.
 - Session: the `incompressibleFluid` solver module (`session/incompressibleFluidModule.C`), a port of OpenFOAM 13's module for laminar Stokes flow on a static mesh. It follows OpenFOAM's PISO sequence, solver-dictionary rules (UFinal, p/pFinal) and log lines. `Session::ensureFlux` creates phi as OpenFOAM does (linearInterpolate(U) & Sf). Not supported yet, refused with an error: nOuterCorrectors > 1, consistent, p field relaxation, fixedFluxPressure, turbulence, fvModels, fvConstraints, MRF, dynamic meshes.
-- Test: `tests/run_piso.sh [steps] [nu]` builds a laminar cavity from the tutorial (Re 100, 20×20, Δt 0.005), runs `foamRun` and `gpuFVRun`, and compares U, p and phi (`tests/compare_fields.py`).
-- No regressions: unit tests (2539 assertions, both builds), oracle on graded/twoD/snappy, dumped systems.
+- Test: `tests/run_piso.sh [steps] [nu]` builds a laminar cavity from the tutorial (20×20, Δt 0.005, momentum predictor on), runs `foamRun` and `gpuFVRun`, and compares U, p and phi (`tests/compare_fields.py`). Two comparisons, each gated at 1e-8 (see the package bug below):
+  - **package:** `foamRun` as installed against the GPU with `GPU { emulatePackageTranspose yes; }`;
+  - **source:** `foamRun` with `tests/sourceT` preloaded (OpenFOAM as its sources specify) against the GPU's default.
+- **Accuracy gate met (2026-10-07):**
 
-**Open: the GPU and foamRun differ by about 12% in U after 100 steps (p 4% after one step).** What is established:
-- At step 1, every GPU intermediate equals OpenFOAM's operators composed as in incompressibleFluid's sources to round-off: UEqn, A, H, HbyA, phiHbyA, the pressure matrix, OpenFOAM's own solve, corrector 1's p, phi and U. Checked in-process with `GPUFV_DEBUG_STEP1=1` (momentumPredictor off).
-- OpenFOAM's own `incompressibleFluid` reproduces the GPU when it runs in an executable that instantiates the same templates from `/opt/openfoam13/src` headers. Those copies interpose the package libraries' symbols. Built with `-fvisibility=hidden`, so that the package's compiled code runs, it reproduces foamRun exactly.
-- The term: with the package's code, step 1's UEqn has an x-source of 5e-6 from the viscous correction `fvm::divc(-nuEff_f*fvc::dotInterpolate(Sf, dev2(T(grad(U)))), U)`. The header code gives about 1e-19, which is what the formula gives analytically at step 1: Sf·T(grad U) has no x-component on the lid. So the installed binaries do not compute what the shipped sources say for this term (`dotInterpolate`, `dev2`, `T` or `divc` of tensors). Unresolved which.
-- Consequence beyond Phase 4: the operator oracle (`gpuFVOracle`, default visibility) compares the GPU with header-compiled OpenFOAM templates, not necessarily with the package's compiled code.
-- Not the cause: the pressure solver (GAMG and diagonal PCG give the same fields on each side to 4 digits), the pressure reference, old-time handling, fvModels/fvConstraints construction order, FMA flags of the probe build.
-- Tools: `build/p4probe/` (OpenFOAM's solver in a probe executable; `PROBE_FLAGS` for compile flags), `build/p4probe.sh`.
+  | Case | package: rel U / p / phi | source: rel U / p / phi |
+  |---|---|---|
+  | Re 100, 100 steps | 2.2e-13 / 3.3e-12 / 2.2e-13 | 1.2e-13 / 1.8e-12 / 1.2e-13 |
+  | Re 1000, 400 steps | 3.2e-13 / 2.0e-12 / 3.4e-13 | 5.8e-13 / 2.9e-12 / 6.3e-13 |
+
+- No regressions before the transpose change: unit tests (2539 assertions, both builds), oracle on graded/twoD/snappy, dumped systems.
+
+**Found: the installed OpenFOAM package computes the viscous stress correction wrongly.** This was the 12% difference between the GPU and foamRun.
+- `momentumTransportModel::divDevTauCorr` evaluates `dev2(T(fvc::grad(U)))`. `fvc::grad(U)` returns a temporary, which `T()` reuses and transposes in place.
+- The package's compiled `Foam::T<volMesh, Field>(const tmp<volTensorField>&)` (`libincompressibleMomentumTransportModels.so`) handles the internal field in pairs of cells (2k, 2k+1). In the first cell of each pair, `yx` keeps the input's `yx` instead of taking `xy`. All other components, an unpaired last cell and the boundary values are transposed correctly.
+  - Presumably the pairwise vectorised loop reads an element it has already overwritten, which the `__restrict__` pointers of OpenFOAM's list loops allow the compiler to assume cannot happen.
+  - Mapped with distinct values on 400- and 441-cell meshes.
+  - Calling that function through `dlsym` reproduces foamRun's UEqn to 6e-36.
+- A header-compiled `T()` (built with or without `-march=x86-64-v3`) is correct. Executables that instantiate it with default visibility, as the probe and `gpuFVOracle` do, interpose it for every library. That is why OpenFOAM inside the probe matched the GPU.
+- Effect on the cavity: U changes by 12% (Re 100, 100 steps) and 14% (Re 1000, 400 steps).
+- **GPU:**
+  - `FieldOp::dev2TransposeCompat` reproduces the package's result.
+  - The session selects it with `GPU { emulatePackageTranspose yes; }` in fvSolution. By default the GPU follows the sources.
+  - `tests/sourceT` (`libgpuFVSourceT`, used with `LD_PRELOAD`) gives foamRun the transpose the sources specify.
+- `dev2` on a reused tmp is not affected: the package's in-place `dev2` agrees per element to round-off.
+- Tools: `build/p4probe/` (OpenFOAM's solver in a probe executable; `PROBE_FLAGS` for compile flags; the package's `T` and `dev2` are called by mangled name through `dlsym`), `build/p4probe.sh`, `build/p4maps21.sh`.
+
+- **beamWeldFoam is affected:**
+  - Seven package libraries define the symbol (the momentum transport libraries and libatmosphericModels); the user's libraries do not.
+  - A one-step EB_3D_coarse run with `LD_DEBUG=bindings` (`build/p4bind.sh`) binds `libincompressibleMomentumTransportModels.so`'s call to its own buggy copy.
+  - beamWeldFoam's momentum equation uses `divDevTau(U)` → `DivDevTau(rho, U)` → the same `dev2(T(fvc::grad(U)))`.
+  - So the user's CPU results (EB_3D_coarse, LasSim_1) include this error in the viscous stress, even with `momentumPredictor no`, because the UEqn feeds rAU and HbyA.
+  - For Phases 5 and 6, reproducing those runs needs `emulatePackageTranspose`.
 
 **Next:**
-1. Identify the differing function: probe with `-fvisibility=hidden`, call `fvc::dotInterpolate`, `dev2`, `T` and `fvm::divc` through the library (not instantiated in the probe) on the step-1 fields, and compare with the header code.
-2. Make the GPU follow the package's behaviour for that function, then rerun `tests/run_piso.sh` (gate: ≤ 1e-8 after 100 steps).
-3. Rebuild `gpuFVOracle` with hidden visibility so that the oracle compares with the package's compiled OpenFOAM, and rerun it.
-4. Then the Phase 4 benchmarks: Ghia cavity Re 100/1000, Poiseuille, 1M-cell speedup.
+1. Decide with the user which behaviour is the default for beamWeldFoam on the GPU: the package's (matches their existing runs) or the sources' (correct). Consider reporting the bug upstream: compiler or OpenFOAM, `__restrict__` with an aliased in-place `T()`.
+2. Oracle: rebuild `gpuFVOracle` with hidden visibility, so it compares with the package's compiled OpenFOAM, and rerun it. Expect differences only where the package's compiled code departs from the headers.
+3. Phase 4 benchmarks: Ghia cavity Re 100/1000, Poiseuille, 1M-cell speedup.
 
 ### Reference case (decision 2026-10-05)
 
