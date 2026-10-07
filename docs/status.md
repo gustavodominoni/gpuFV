@@ -366,7 +366,44 @@ With GMG the p_rgh gate (≥ 5×) is met on EB_3D_coarse. A GMG iteration costs 
   | Re 100, 100 steps | 2.2e-13 / 3.3e-12 / 2.2e-13 | 1.2e-13 / 1.8e-12 / 1.2e-13 |
   | Re 1000, 400 steps | 3.2e-13 / 2.0e-12 / 3.4e-13 | 5.8e-13 / 2.9e-12 / 6.3e-13 |
 
-- No regressions before the transpose change: unit tests (2539 assertions, both builds), oracle on graded/twoD/snappy, dumped systems.
+- Full suite after the transpose change (2026-10-07): ALL PASSED.
+  - Unit tests: 2539 assertions, both builds.
+  - Session checks: 3 cases.
+  - API test: 71 checks.
+  - Oracle: 5 meshes, both backends, 385 checks with tolerance and 393 bitwise.
+  - Isolation check.
+- **Benchmarks** (2026-10-07, `benchmarks/`):
+  - **Ghia et al. (1982), cavity 128×128** (`benchmarks/cavity/run_ghia.sh`). Largest deviation from Ghia's centreline velocities, as a fraction of the lid speed:
+
+    | Re | Simulated time, steps | GPU (u / v) | OpenFOAM, sources | OpenFOAM, package as installed |
+    |---|---|---|---|---|
+    | 100 | 3 s, 7680 | 0.0048 / 0.0091 | 0.0048 / 0.0091 | 0.055 / 0.059 |
+    | 1000 | 12 s, 30720 | 0.0032 / 0.0125 | 0.0032 / 0.0125 | not run |
+
+    - GPU vs OpenFOAM (sources), with solver tolerance 1e-8 and relTol 0.01: U 2.8e-9 / p 2.2e-8 at Re 100; U 5.0e-10 / p 5.4e-9 at Re 1000.
+    - The package's transpose bug puts the solution 10× further from Ghia.
+  - **Poiseuille, 200×20** (`benchmarks/poiseuille/run_poiseuille.sh`):
+    - GPU and OpenFOAM (sources) agree to 2.4e-11 in U and 1.0e-10 in p.
+    - Both deviate from the analytic profile by 3.7e-3 of 1.5. The centre-line velocity is 1.4925; that is the discretization error on 20 cells.
+  - **Speedup, 3-D cavity 100³ = 1M cells** (`benchmarks/cavity/run_speedup.sh`):
+    - Setup: Re 100, 30 steps; p GAMG 1e-6/0.05 (GPU: geometric multigrid); U smoothSolver symGaussSeidel 1e-5; mean wall time per step after step 10; idle machine.
+
+    | Run | s/step | GPU speedup |
+    |---|---|---|
+    | GPU | 0.298 | – |
+    | OpenFOAM serial | 2.383 | **8.0×** |
+    | OpenFOAM, 6 ranks | 1.108 | **3.7×** |
+
+    - **The ≥10× gate is not met.**
+    - Per GPU step, from log-line arrival times: the momentum stage (assembly and 3 U solves of 11–13 multicolour symGS sweeps each) about 150 ms; pressure corrector 1 about 55 ms (4–5 GMG iterations); corrector 2 about 77 ms (10 iterations).
+    - Levers:
+      1. Solve the three U components in one sweep kernel: they share the matrix, and each multicolour sweep now reads it four times per component. Keep per-component convergence.
+      2. Reuse the GMG hierarchy when the pressure matrix is unchanged: both correctors of a step have the same `laplacian(rAU, p)`.
+      3. Fewer synchronisations per symGS sweep (OpenFOAM tests the residual after every sweep).
+      4. Per-step launch and synchronisation overhead, which dominates small cases.
+  - **Small cases are slower on the GPU:**
+    - 16k-cell cavity: 22 ms/step (the GPU partly shared with the oracle) vs 12 ms/step for serial OpenFOAM.
+    - Poiseuille's converged steps do 0 solver iterations and still take about 30 ms, so this is per-step overhead (launches and synchronisations), still to be profiled.
 
 **Found: the installed OpenFOAM package computes the viscous stress correction wrongly.** This was the 12% difference between the GPU and foamRun.
 - `momentumTransportModel::divDevTauCorr` evaluates `dev2(T(fvc::grad(U)))`. `fvc::grad(U)` returns a temporary, which `T()` reuses and transposes in place.
@@ -393,7 +430,7 @@ With GMG the p_rgh gate (≥ 5×) is met on EB_3D_coarse. A GMG iteration costs 
 **Next:**
 1. Decide with the user which behaviour is the default for beamWeldFoam on the GPU: the package's (matches their existing runs) or the sources' (correct). Consider reporting the bug upstream: compiler or OpenFOAM, `__restrict__` with an aliased in-place `T()`.
 2. Oracle: rebuild `gpuFVOracle` with hidden visibility, so it compares with the package's compiled OpenFOAM, and rerun it. Expect differences only where the package's compiled code departs from the headers.
-3. Phase 4 benchmarks: Ghia cavity Re 100/1000, Poiseuille, 1M-cell speedup.
+3. Phase 4 speed gate (≥10× on the 1M-cell cavity; now 8.0× vs serial, 3.7× vs 6 ranks): the levers listed under the benchmarks, measured with `benchmarks/cavity/run_speedup.sh` on an idle machine.
 
 ### Reference case (decision 2026-10-05)
 
