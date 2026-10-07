@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 
 #include "linsolve/Solvers.hpp"
 
@@ -1421,19 +1422,46 @@ SolveResult EngineImpl::solve(const int id, const char* name)
     {
         *mesh_, scratch_, reductions_, amgx_, structuredMg_, device_, stream_
     };
+
+    int cmpts[3];
+    std::string fieldNames[3];
+    int nValid = 0;
     for (int cmpt = 0; cmpt < nc; cmpt++)
     {
         if (nc == 3 && mesh_->solutionD()[cmpt] == -1)
         {
             continue;
         }
-        const std::string fieldName =
+        cmpts[nValid] = cmpt;
+        fieldNames[nValid] =
             nc == 1 ? psi.name : psi.name + componentNames[cmpt];
-        const linsolve::Performance p = linsolve::solveComponent
-        (
-            *e.M, cmpt, psi.internal.data() + std::size_t(cmpt)*nC, c,
-            fieldName, psi.name, ctx
-        );
+        nValid++;
+    }
+
+    // A smoothSolver sweeps the components together (and on structured
+    // blocks with the block's numbering); anything else solves them one by
+    // one (GPUFV_SOLVE_COMPONENTS_SEPARATELY: always one by one, to check
+    // that both give the same results)
+    linsolve::Performance perf[3];
+    const bool together =
+        nValid >= 1
+     && !std::getenv("GPUFV_SOLVE_COMPONENTS_SEPARATELY")
+     && linsolve::solveSmoothComponents
+    (
+        *e.M, cmpts, nValid, psi.internal.data(), c, fieldNames, ctx, perf
+    );
+
+    for (int j = 0; j < nValid; j++)
+    {
+        const int cmpt = cmpts[j];
+        const linsolve::Performance p =
+            together
+          ? perf[j]
+          : linsolve::solveComponent
+            (
+                *e.M, cmpt, psi.internal.data() + std::size_t(cmpt)*nC, c,
+                fieldNames[j], psi.name, ctx
+            );
 
         SolverPerformance& out = result.component[result.nComponents++];
         std::snprintf

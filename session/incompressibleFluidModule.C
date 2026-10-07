@@ -56,6 +56,8 @@ Description
 #include "schemesAdapter.H"
 #include "solverLog.H"
 
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <vector>
 
@@ -150,6 +152,28 @@ class incompressibleFluidSolver
             c.flux = flux;
             return engine_.fvm(c);
         }
+
+        //- GPUFV_STAGE_TIMING: the wall time since the previous mark, with
+        //  the device synchronised (to stderr; it adds synchronisations)
+        void mark(const char* what)
+        {
+            static const bool on = std::getenv("GPUFV_STAGE_TIMING");
+            if (!on)
+            {
+                return;
+            }
+            engine_.synchronize();
+            const auto now = std::chrono::steady_clock::now();
+            std::fprintf
+            (
+                stderr, "stage %-28s %8.2f ms\n", what,
+                std::chrono::duration<double, std::milli>(now - lastMark_)
+               .count()
+            );
+            lastMark_ = now;
+        }
+
+        std::chrono::steady_clock::time_point lastMark_;
 
         int op(gpufv::FieldOp o, const char* result, const char* a,
             const char* b = nullptr, const char* c = nullptr)
@@ -472,6 +496,8 @@ void incompressibleFluidSolver::momentumPredictor()
     using gpufv::Fvm;
     using gpufv::FieldOp;
 
+    mark("(step start)");
+
     // fvm::ddt(U) + fvm::div(phi, U)
     UEqn_ = fvm(Fvm::ddt, "U");
     {
@@ -479,10 +505,12 @@ void incompressibleFluidSolver::momentumPredictor()
         engine_.matrixAdd(UEqn_, div);
         engine_.destroyMatrix(div);
     }
+    mark("U: ddt + div");
 
     // + divDevSigma(U)
     {
         fvc(Fvc::grad, "grad(U)", "U");
+        mark("U: grad(U)");
         op
         (
             emulatePackageTranspose_
@@ -491,20 +519,25 @@ void incompressibleFluidSolver::momentumPredictor()
             "dev2(T(grad(U)))",
             "grad(U)"
         );
+        mark("U: dev2(T())");
         op(FieldOp::dotInterpolate, "dotInterpolate(Sf,dev2(T(grad(U))))",
             "dev2(T(grad(U)))");
+        mark("U: dotInterpolate");
         op(FieldOp::multiply, "devTauCorrFlux", "-interpolate(nuEff)",
             "dotInterpolate(Sf,dev2(T(grad(U))))");
         fvc(Fvc::div, "div(devTauCorrFlux)", "devTauCorrFlux");
+        mark("U: multiply, div");
 
         // divc(flux, U) = Su(div(flux), U); then - laplacian(nuEff_f, U)
         const int sigma = fvm(Fvm::Su, "U", "div(devTauCorrFlux)");
         const int lap = fvm(Fvm::laplacian, "U", "interpolate(nuEff)");
+        mark("U: Su, laplacian");
         engine_.matrixSubtract(sigma, lap);
         engine_.destroyMatrix(lap);
         engine_.matrixAdd(UEqn_, sigma);
         engine_.destroyMatrix(sigma);
     }
+    mark("U: divDevSigma");
 
     const scalar alpha = equationRelaxationFactor("U");
     if (alpha > 0)
@@ -518,8 +551,10 @@ void incompressibleFluidSolver::momentumPredictor()
         fvc(Fvc::grad, "grad(p)", "p");
         const int eqn = engine_.copyMatrix(UEqn_);
         engine_.matrixAddSource(eqn, "grad(p)", 1);
+        mark("U: relax, grad(p), copy");
         const gpufv::SolveResult r = engine_.solve(eqn, "UFinal");
         engine_.destroyMatrix(eqn);
+        mark("U: solve");
         printSolverPerformance(Info, r);
     }
 }
@@ -541,6 +576,7 @@ void incompressibleFluidSolver::correctPressure(const bool finalPiso)
     (
         engine_.findField("HbyA"), U_, false, notAssignable_.data()
     );
+    mark("p: A, H, HbyA");
 
     // phiHbyA = fvc::flux(HbyA) + fvc::interpolate(rAU)*fvc::ddtCorr(U, phi)
     fvc(Fvc::flux, "flux(HbyA)", "HbyA");
@@ -549,6 +585,7 @@ void incompressibleFluidSolver::correctPressure(const bool finalPiso)
     op(FieldOp::multiply, "rAUf*ddtCorr", "interpolate(rAU)", "ddtCorr(U,phi)");
     const int phiHbyA =
         op(FieldOp::add, "phiHbyA", "flux(HbyA)", "rAUf*ddtCorr");
+    mark("p: phiHbyA");
 
     if (needReference_)
     {
@@ -565,6 +602,7 @@ void incompressibleFluidSolver::correctPressure(const bool finalPiso)
         fvc(Fvc::div, "div(phiHbyA)", "phiHbyA");
         engine_.matrixAddSource(pEqn, "div(phiHbyA)", -1);
         engine_.matrixSetReference(pEqn, refCell_, refValue_);
+        mark("p: pEqn assembly");
         if
         (
             std::getenv("GPUFV_DEBUG_STEP1")
@@ -582,6 +620,7 @@ void incompressibleFluidSolver::correctPressure(const bool finalPiso)
 
         const gpufv::SolveResult r =
             engine_.solve(pEqn, finalPiso && finalNonOrth ? "pFinal" : "p");
+        mark("p: solve");
         printSolverPerformance(Info, r);
 
         if (finalNonOrth)
@@ -591,6 +630,7 @@ void incompressibleFluidSolver::correctPressure(const bool finalPiso)
             op(FieldOp::subtract, "phi", "phiHbyA", "pEqn.flux()");
         }
         engine_.destroyMatrix(pEqn);
+        mark("p: phi");
     }
 
     // fluidSolver::continuityErrors
@@ -606,6 +646,7 @@ void incompressibleFluidSolver::correctPressure(const bool finalPiso)
         }
         Info<< endl;
     }
+    mark("p: continuity errors");
 
     // U = HbyA - rAU*fvc::grad(p); U.correctBoundaryConditions()
     fvc(Fvc::grad, "grad(p)", "p");
@@ -615,6 +656,7 @@ void incompressibleFluidSolver::correctPressure(const bool finalPiso)
         U_, engine_.findField("U.new"), true, assignable_.data()
     );
     engine_.evaluateBoundaries(U_);
+    mark("p: U correction");
 
     if (dbgP_.valid())
     {

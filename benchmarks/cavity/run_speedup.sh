@@ -3,8 +3,9 @@
 # default 100^3 = 1M) on the GPU and with OpenFOAM's foamRun, serial and on
 # MPI ranks, with the same solver settings.
 #
-#   benchmarks/cavity/run_speedup.sh [N] [steps] [ranks]
-#       (defaults: N 100, 30 steps, 6 ranks; 0 ranks skips the MPI run)
+#   [GPU_ONLY=1] [GPU_SWEEPS=k] benchmarks/cavity/run_speedup.sh [N] [steps] [ranks]
+#       (defaults: N 100, 30 steps, 6 ranks; 0 ranks skips the MPI run,
+#        GPU_ONLY=1 all OpenFOAM runs, GPU_SWEEPS sets gpuSweeps for p)
 #
 # Re 100 (L = 0.1 m, lid 1 m/s, nu 1e-3), Delta t for a lid Courant number
 # of 0.5, laminar, linear schemes, PISO with 2 correctors. p: GAMG (the GPU's
@@ -24,6 +25,9 @@ ranks="${3:-6}"
 deltaT=$(awk -v n="$n" 'BEGIN { printf "%.10g", 0.5*0.1/n }')
 endTime=$(awk -v s="$steps" -v d="$deltaT" 'BEGIN { printf "%.10g", s*d }')
 work="$GPUFV_ROOT/build/benchmarks/speedup_N${n}"
+# GPU_SWEEPS=k: the GPU-only gpuSweeps control of the p solver (OpenFOAM
+# ignores it)
+gpuSweeps="${GPU_SWEEPS:+gpuSweeps $GPU_SWEEPS;}"
 
 make_case()
 {
@@ -76,7 +80,7 @@ EOF
 FoamFile { format ascii; class dictionary; object fvSolution; }
 solvers
 {
-    p { solver GAMG; smoother GaussSeidel; tolerance 1e-6; relTol 0.05; }
+    p { solver GAMG; smoother GaussSeidel; tolerance 1e-6; relTol 0.05; $gpuSweeps }
     pFinal { \$p; relTol 0; }
     "U.*" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-5; relTol 0; }
 }
@@ -140,6 +144,10 @@ make_case "$work/gpu"
 (cd "$work/gpu" && gpuFVRun -case . 2>&1 | python3 "$stamp" > log.gpuFVRun)
 gpu=$(per_step "$work/gpu/log.gpuFVRun")
 echo "  GPU:                 $gpu s/step"
+
+if [ "${GPU_ONLY:-0}" = 1 ]; then
+    exit 0
+fi
 
 make_case "$work/of1"
 (cd "$work/of1" && foamRun 2>&1 | python3 "$stamp" > log.foamRun)

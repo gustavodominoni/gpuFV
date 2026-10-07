@@ -73,5 +73,28 @@ Performance solveComponent
     SolverContext& ctx
 );
 
+//- solveComponent for the components cmpts[0..nCmpts) of M when the
+//  controls select an iterative smoothSolver: the components share the
+//  matrix's off-diagonal coefficients, so their sweeps go through the
+//  coefficients once; on a single structured block the neighbours come
+//  from the block's numbering instead of the cell-face lists. Each
+//  component's sweeps, residuals and convergence are its own, with the same
+//  arithmetic in the same order, so the results equal nCmpts
+//  solveComponent calls bit for bit. psiField:
+//  the field's internal values (component-major). Returns false, solving
+//  nothing, for anything else (other solvers, diagonal matrices, fixed
+//  numbers of sweeps).
+bool solveSmoothComponents
+(
+    const fv::FvMatrix& M,
+    const int* cmpts,
+    int nCmpts,
+    scalar* psiField,
+    const SolverControls& c,
+    const std::string* fieldNames,
+    SolverContext& ctx,
+    Performance* out
+);
+
 } // namespace linsolve
 } // namespace gpufv

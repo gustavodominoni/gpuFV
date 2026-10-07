@@ -13,7 +13,8 @@
 // symmetric matrices); the coarsest level (at most 64 cells) is solved
 // with its inverse.
 //
-// Tuning (environment, for experiments): GPUFV_GMG_PRE, GPUFV_GMG_POST
+// Tuning: the solver entry's gpuSweeps (sweeps before and after the coarse
+// correction). Environment, for experiments: GPUFV_GMG_PRE, GPUFV_GMG_POST
 // (sweeps, default 3 and 3), GPUFV_GMG_SCALE (coarse correction factor,
 // default 1.5), GPUFV_GMG_KCYCLE (coarse levels solved by the K-cycle,
 // default 0: it saved few iterations and cost more than it saved).
@@ -80,6 +81,10 @@ private:
     int nPost_ = 1;
     scalar scale_ = 1;
 
+    //- The defaults of nPre_ and nPost_ (environment or 3)
+    int defaultPre_ = 1;
+    int defaultPost_ = 1;
+
     //- Coarse levels 1..nK solved by the K-cycle (two flexible CG
     //  iterations preconditioned by the level's cycle) instead of one cycle
     int nK_ = 0;
@@ -102,6 +107,14 @@ public:
     //- v = A x with the finest level's matrix (as of the last update)
     void Amul(const scalar* x, scalar* v, cudaStream_t stream) const;
 
+    //- Gauss-Seidel sweeps before and after the coarse correction; a
+    //  negative value restores the default
+    void setSweeps(int nPre, int nPost)
+    {
+        nPre_ = nPre < 0 ? defaultPre_ : nPre;
+        nPost_ = nPost < 0 ? defaultPost_ : nPost;
+    }
+
     std::size_t nLevels() const
     {
         return levels_.size();
@@ -112,6 +125,20 @@ public:
         return levels_[i];
     }
 };
+
+
+//- A's off-diagonal coefficients by direction on a structured block of
+//  n[0] x n[1] x n[2] cells (blockMesh numbering): u[d*N + c] = A[c][c + e_d]
+//  and l[d*N + c] = A[c + e_d][c] for d = x, y, z, 0 without that neighbour.
+//  l may be null (symmetric matrices: l = u).
+void structuredCoefficients
+(
+    const LduSystem& A,
+    const label n[3],
+    scalar* u,
+    scalar* l,
+    cudaStream_t stream
+);
 
 
 //- The structured multigrids of an engine, by field

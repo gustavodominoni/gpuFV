@@ -346,7 +346,15 @@ With GMG the p_rgh gate (≥ 5×) is met on EB_3D_coarse. A GMG iteration costs 
 2. **Temperature** (not gated): about 2× the 6-rank CPU in the melting regime, 6 multicolour-DILU solves per step.
 3. **Events.** Solver performance in the event stream, now that the session runs solvers (Phase 4).
 
-## Phase 4: single-phase transient PISO (in progress, 2026-10-07)
+## Phase 4: single-phase transient PISO (gates met, 2026-10-07)
+
+**Gates:**
+- Fields within 1e-8 of OpenFOAM after 100 steps: about 1e-12, both against foamRun as installed (with `emulatePackageTranspose`) and against OpenFOAM's sources.
+- ≥10× on the 1M-cell cavity: 10.3–11.0× vs serial OpenFOAM with default settings, 11.7× with `gpuSweeps 1`.
+- Ghia Re 100/1000 and Poiseuille agree with the references to the discretization error, identically to OpenFOAM.
+- Full suite after the solver changes: ALL PASSED.
+
+Open: the user's decision on the transpose default for beamWeldFoam (below).
 
 **Done:**
 - Engine API (`core/src/EngineAlgebra.cu`):
@@ -394,13 +402,34 @@ With GMG the p_rgh gate (≥ 5×) is met on EB_3D_coarse. A GMG iteration costs 
     | OpenFOAM serial | 2.383 | **8.0×** |
     | OpenFOAM, 6 ranks | 1.108 | **3.7×** |
 
-    - **The ≥10× gate is not met.**
-    - Per GPU step, from log-line arrival times: the momentum stage (assembly and 3 U solves of 11–13 multicolour symGS sweeps each) about 150 ms; pressure corrector 1 about 55 ms (4–5 GMG iterations); corrector 2 about 77 ms (10 iterations).
-    - Levers:
-      1. Solve the three U components in one sweep kernel: they share the matrix, and each multicolour sweep now reads it four times per component. Keep per-component convergence.
-      2. Reuse the GMG hierarchy when the pressure matrix is unchanged: both correctors of a step have the same `laplacian(rAU, p)`.
-      3. Fewer synchronisations per symGS sweep (OpenFOAM tests the residual after every sweep).
-      4. Per-step launch and synchronisation overhead, which dominates small cases.
+    - That first measurement (0.298 s/step) missed the gate. Per GPU step: the momentum stage (assembly and 3 U solves of 11–13 multicolour symGS sweeps each) about 150 ms; pressure corrector 1 about 55 ms (4–5 GMG iterations); corrector 2 about 77 ms (10 iterations).
+  - **Speedup after the solver work (2026-10-07):**
+    - Changes:
+      - `smoothSolver` sweeps all components of a vector equation in one pass over the shared off-diagonal coefficients, with one fused residual and one synchronisation per sweep (`linsolve::solveSmoothComponents`).
+      - On a single structured block the sweep and residual address the neighbours by the block numbering instead of the cell-face lists.
+      - Both keep each component's own sweeps, residuals and convergence with the same arithmetic in the same order. They are **bit-identical** to the per-component solves: `build/fusedcheck.sh` compares fields with tolerance 0 and the solver log lines. Debug switches: `GPUFV_SOLVE_COMPONENTS_SEPARATELY`, `GPUFV_NO_BLOCK_SMOOTH`.
+      - New GPU-only solver control `gpuSweeps` (GMG sweeps before and after the coarse correction; default 3, tuned on VOF p_rgh). The cavity's smooth-coefficient pressure equation is fastest with 1.
+    - Results, same benchmark, idle machine (the CPU runs vary by about 10% between runs: serial 2.21–2.38 s, 6 ranks 1.11–1.28 s):
+
+      | GPU setting | GPU s/step | vs serial | vs 6 ranks |
+      |---|---|---|---|
+      | default | 0.216 | **10.3×** (11.0× against 2.38) | 5.9× |
+      | `gpuSweeps 1` | 0.189 | **11.7×** | 6.8× |
+
+    - The ≥10× gate is met with the default settings, with little margin.
+    - Stage times per step now, default settings (`GPUFV_STAGE_TIMING=1` prints them, synchronising after each stage):
+
+      | Stage | ms |
+      |---|---|
+      | U solve | about 50 |
+      | U assembly | about 30, of which the vector laplacian with its non-orthogonal correction (three component gradients, as OpenFOAM computes it) is 13 |
+      | p solves | about 35 + 50 (4.7–6 ms per GMG iteration) |
+      | pEqn assembly | 8–12 per corrector |
+    - Remaining levers:
+      - **Device allocations per step:** every `FvMatrix` owns up to 8 `DeviceBuffer`s (`cudaMalloc` on creation, `cudaFree` on destruction, and `cudaFree` synchronises the device). A PISO step creates and destroys about 7 matrices: about 40 allocations and 40 synchronising frees per step. Likely the main part of the small-case overhead (about 20 ms/step at 16k cells). Fix: recycle destroyed matrices in the engine (same mesh, same sizes), or a stream-ordered or caching allocator.
+      - The FCG/V-cycle overhead outside the smoother (about 3 ms per iteration).
+      - The corrected-laplacian gradients.
+      - Kernel launch counts.
   - **Small cases are slower on the GPU:**
     - 16k-cell cavity: 22 ms/step (the GPU partly shared with the oracle) vs 12 ms/step for serial OpenFOAM.
     - Poiseuille's converged steps do 0 solver iterations and still take about 30 ms, so this is per-step overhead (launches and synchronisations), still to be profiled.
@@ -429,8 +458,12 @@ With GMG the p_rgh gate (≥ 5×) is met on EB_3D_coarse. A GMG iteration costs 
 
 **Next:**
 1. Decide with the user which behaviour is the default for beamWeldFoam on the GPU: the package's (matches their existing runs) or the sources' (correct). Consider reporting the bug upstream: compiler or OpenFOAM, `__restrict__` with an aliased in-place `T()`.
-2. Oracle: rebuild `gpuFVOracle` with hidden visibility, so it compares with the package's compiled OpenFOAM, and rerun it. Expect differences only where the package's compiled code departs from the headers.
-3. Phase 4 speed gate (≥10× on the 1M-cell cavity; now 8.0× vs serial, 3.7× vs 6 ranks): the levers listed under the benchmarks, measured with `benchmarks/cavity/run_speedup.sh` on an idle machine.
+2. Oracle with hidden visibility: **done (2026-10-07).**
+   - `build/oracleHidden` (the same `gpuFVOracle.C`, `-fvisibility=hidden -fvisibility-inlines-hidden`) exports 2 weak symbols instead of 1286, so the package libraries run their own compiled templates.
+   - On graded, twoD, snappy and EB_3D_coarse (unstructured backend), both cores pass every check: 385 with tolerance, 393 bitwise.
+   - So the package's compiled operators equal the header code bit for bit for everything the oracle covers, and the earlier oracle results stand. The `T()` bug is outside the oracle's operator set.
+   - To do: make hidden visibility the default for `apps/gpuFVOracle`, and consider it for `libgpuFVSession`, whose host-side OpenFOAM calls may also interpose the package's code.
+3. Phase 4 speed gate: met (10.3–11.0× vs serial with defaults, 11.7× with `gpuSweeps 1`). Further speed work belongs to Phase 7 (levers listed under the benchmarks).
 
 ### Reference case (decision 2026-10-05)
 

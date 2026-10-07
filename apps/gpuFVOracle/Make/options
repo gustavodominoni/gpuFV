@@ -1,5 +1,9 @@
+# Hidden visibility: the OpenFOAM templates this executable instantiates
+# must not interpose the package libraries' own compiled copies, so that
+# the oracle compares with the installed OpenFOAM (docs/status.md, Phase 4)
 EXE_INC = \
     -std=c++17 \
+    -fvisibility=hidden -fvisibility-inlines-hidden \
     -Wno-overloaded-virtual \
     -I$(LIB_SRC)/finiteVolume/lnInclude \
     -I$(LIB_SRC)/meshTools/lnInclude \

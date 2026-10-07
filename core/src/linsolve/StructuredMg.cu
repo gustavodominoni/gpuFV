@@ -521,6 +521,19 @@ scalar envScalar(const char* name, const scalar deflt)
 } // namespace
 
 
+void structuredCoefficients
+(
+    const LduSystem& A,
+    const label n[3],
+    scalar* u,
+    scalar* l,
+    cudaStream_t stream
+)
+{
+    fineCoefficients(A, n[0], n[1], n[2], u, l, stream);
+}
+
+
 StructuredMg::StructuredMg(const label n[3])
 {
     label nx = n[0], ny = n[1], nz = n[2];
@@ -564,8 +577,8 @@ StructuredMg::StructuredMg(const label n[3])
 
     // Defaults: the fastest of the settings compared on EB_3D_coarse's
     // p_rgh systems (docs/status.md)
-    nPre_ = envInt("GPUFV_GMG_PRE", 3);
-    nPost_ = envInt("GPUFV_GMG_POST", 3);
+    nPre_ = defaultPre_ = envInt("GPUFV_GMG_PRE", 3);
+    nPost_ = defaultPost_ = envInt("GPUFV_GMG_POST", 3);
     scale_ = envScalar("GPUFV_GMG_SCALE", 1.5);
     nK_ = envInt("GPUFV_GMG_KCYCLE", 0);
 

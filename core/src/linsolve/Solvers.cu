@@ -386,6 +386,306 @@ void gaussSeidel
 }
 
 
+//- Up to three components of one matrix (the off-diagonal coefficients are
+//  shared; the diagonals and sources are each component's own)
+struct Components
+{
+    int n = 0;
+    scalar* psi[3] = {nullptr, nullptr, nullptr};
+    const scalar* b[3] = {nullptr, nullptr, nullptr};
+    const scalar* D[3] = {nullptr, nullptr, nullptr};
+};
+
+
+//- gaussSeidelColour for the components whose bit is set in active, in one
+//  pass over the coefficients: per component the arithmetic of
+//  gaussSeidelColour, so the results are the same
+void gaussSeidelColourComponents
+(
+    const LduSystem& A,
+    const label k,
+    const Components& x,
+    const unsigned active,
+    cudaStream_t stream
+)
+{
+    const MeshPtrs m = A.mesh;
+    const label nI = m.nInternalFaces;
+    const scalar* L = A.lower;
+    const scalar* U = A.upper;
+
+    label count;
+    const label* cells = colourCells(A, k, count);
+    parallelFor
+    (
+        count,
+        [=] __device__ (const label t)
+        {
+            const label c = cells[t];
+            scalar s[3];
+            for (int j = 0; j < 3; j++)
+            {
+                s[j] = (active >> j & 1u) ? x.b[j][c] : 0;
+            }
+            forEachCellFace(m, c, [&](const label f)
+            {
+                if (f < nI)
+                {
+                    label nb;
+                    const scalar a = offDiag(m, L, U, c, f, nb);
+                    for (int j = 0; j < 3; j++)
+                    {
+                        if (active >> j & 1u)
+                        {
+                            s[j] = fv::fmaOF(-a, x.psi[j][nb], s[j]);
+                        }
+                    }
+                }
+            });
+            for (int j = 0; j < 3; j++)
+            {
+                if (active >> j & 1u)
+                {
+                    x.psi[j][c] = s[j]/x.D[j][c];
+                }
+            }
+        },
+        stream
+    );
+}
+
+
+//- residual (LduOps) for the active components in one pass over the
+//  coefficients, per component the same arithmetic: rA[j] = b - A psi
+void residualComponents
+(
+    const LduSystem& A,
+    const Components& x,
+    const unsigned active,
+    scalar* const rA[3],
+    cudaStream_t stream
+)
+{
+    const MeshPtrs m = A.mesh;
+    const label nI = m.nInternalFaces;
+    const scalar* L = A.lower;
+    const scalar* U = A.upper;
+    scalar* const r0 = rA[0];
+    scalar* const r1 = rA[1];
+    scalar* const r2 = rA[2];
+
+    parallelFor
+    (
+        m.nCells,
+        [=] __device__ (const label c)
+        {
+            scalar r[3];
+            for (int j = 0; j < 3; j++)
+            {
+                if (active >> j & 1u)
+                {
+                    r[j] = fv::fmaOF(-x.D[j][c], x.psi[j][c], x.b[j][c]);
+                }
+            }
+            if (L)
+            {
+                forEachCellFace(m, c, [&](const label f)
+                {
+                    if (f < nI)
+                    {
+                        const bool own = m.owner[f] == c;
+                        const scalar a = own ? U[f] : L[f];
+                        const label nb = own ? m.neighbour[f] : m.owner[f];
+                        for (int j = 0; j < 3; j++)
+                        {
+                            if (active >> j & 1u)
+                            {
+                                r[j] = fv::fmaOF(-a, x.psi[j][nb], r[j]);
+                            }
+                        }
+                    }
+                });
+            }
+            if (active & 1u) r0[c] = r[0];
+            if (active & 2u) r1[c] = r[1];
+            if (active & 4u) r2[c] = r[2];
+        },
+        stream
+    );
+}
+
+
+//- A matrix on a structured block by direction (structuredCoefficients)
+struct BlockCoeffs
+{
+    label nx = 0, ny = 0, nz = 0;
+    const scalar* ux = nullptr;
+    const scalar* uy = nullptr;
+    const scalar* uz = nullptr;
+    const scalar* lx = nullptr;
+    const scalar* ly = nullptr;
+    const scalar* lz = nullptr;
+};
+
+
+//- f(A[c][nb], nb) for cell c's neighbours in the order of its faces'
+//  indices (forEachCellFace): -z, -y, -x (faces owned by lower cells,
+//  owners ascending), then +x, +y, +z
+template<class F>
+__device__ inline void forEachBlockNeighbour
+(
+    const BlockCoeffs& B,
+    const label c,
+    F f
+)
+{
+    const label nxy = B.nx*B.ny;
+    const label i = c % B.nx;
+    const label j = (c/B.nx) % B.ny;
+    const label k = c/nxy;
+    if (k > 0) f(B.lz[c - nxy], c - nxy);
+    if (j > 0) f(B.ly[c - B.nx], c - B.nx);
+    if (i > 0) f(B.lx[c - 1], c - 1);
+    if (i < B.nx - 1) f(B.ux[c], c + 1);
+    if (j < B.ny - 1) f(B.uy[c], c + B.nx);
+    if (k < B.nz - 1) f(B.uz[c], c + nxy);
+}
+
+
+//- gaussSeidelColourComponents on a structured block: the same arithmetic
+//  in the same order, with the neighbours from the block's numbering
+void gaussSeidelColourBlock
+(
+    const LduSystem& A,
+    const BlockCoeffs& B,
+    const label k,
+    const Components& x,
+    const unsigned active,
+    cudaStream_t stream
+)
+{
+    label count;
+    const label* cells = colourCells(A, k, count);
+    parallelFor
+    (
+        count,
+        [=] __device__ (const label t)
+        {
+            const label c = cells[t];
+            scalar s[3];
+            for (int j = 0; j < 3; j++)
+            {
+                s[j] = (active >> j & 1u) ? x.b[j][c] : 0;
+            }
+            forEachBlockNeighbour(B, c, [&](const scalar a, const label nb)
+            {
+                for (int j = 0; j < 3; j++)
+                {
+                    if (active >> j & 1u)
+                    {
+                        s[j] = fv::fmaOF(-a, x.psi[j][nb], s[j]);
+                    }
+                }
+            });
+            for (int j = 0; j < 3; j++)
+            {
+                if (active >> j & 1u)
+                {
+                    x.psi[j][c] = s[j]/x.D[j][c];
+                }
+            }
+        },
+        stream
+    );
+}
+
+
+//- residualComponents on a structured block
+void residualBlock
+(
+    const BlockCoeffs& B,
+    const label n,
+    const Components& x,
+    const unsigned active,
+    scalar* const rA[3],
+    cudaStream_t stream
+)
+{
+    scalar* const r0 = rA[0];
+    scalar* const r1 = rA[1];
+    scalar* const r2 = rA[2];
+    parallelFor
+    (
+        n,
+        [=] __device__ (const label c)
+        {
+            scalar r[3];
+            for (int j = 0; j < 3; j++)
+            {
+                if (active >> j & 1u)
+                {
+                    r[j] = fv::fmaOF(-x.D[j][c], x.psi[j][c], x.b[j][c]);
+                }
+            }
+            forEachBlockNeighbour(B, c, [&](const scalar a, const label nb)
+            {
+                for (int j = 0; j < 3; j++)
+                {
+                    if (active >> j & 1u)
+                    {
+                        r[j] = fv::fmaOF(-a, x.psi[j][nb], r[j]);
+                    }
+                }
+            });
+            if (active & 1u) r0[c] = r[0];
+            if (active & 2u) r1[c] = r[1];
+            if (active & 4u) r2[c] = r[2];
+        },
+        stream
+    );
+}
+
+
+//- gaussSeidel for the active components together
+void gaussSeidelComponents
+(
+    const LduSystem& A,
+    const BlockCoeffs* B,
+    const Components& x,
+    const unsigned active,
+    const label nSweeps,
+    const bool symmetric,
+    cudaStream_t stream
+)
+{
+    auto colour = [&](const label k)
+    {
+        if (B)
+        {
+            gaussSeidelColourBlock(A, *B, k, x, active, stream);
+        }
+        else
+        {
+            gaussSeidelColourComponents(A, k, x, active, stream);
+        }
+    };
+    for (label sweep = 0; sweep < nSweeps; sweep++)
+    {
+        for (label k = 0; k < A.nColours; k++)
+        {
+            colour(k);
+        }
+        if (symmetric)
+        {
+            for (label k = A.nColours - 2; k >= 0; k--)
+            {
+                colour(k);
+            }
+        }
+    }
+}
+
+
 // * * * * * * * * * * * * * * * * * Helpers  * * * * * * * * * * * * * * * //
 
 //- r = b - Ax (field subtraction)
@@ -1128,6 +1428,169 @@ Performance smoothSolver
 } // namespace
 
 
+bool solveSmoothComponents
+(
+    const fv::FvMatrix& M,
+    const int* cmpts,
+    const int nCmpts,
+    scalar* psiField,
+    const SolverControls& c,
+    const std::string* fieldNames,
+    SolverContext& ctx,
+    Performance* out
+)
+{
+    // Only the case it is for: an iterative smoothSolver on a complete
+    // matrix; the rest goes through solveComponent
+    if
+    (
+        c.solver != "smoothSolver" || c.nSweeps <= 0 || nCmpts < 1
+     || nCmpts > 3 || M.diagonal() || (!M.symmetric() && !M.asymmetric())
+    )
+    {
+        return false;
+    }
+    const bool symmetricSweep = symmetricSmoother
+    (
+        c.dict.lookupWordOrDictWord("smoother"), M.symmetric()
+    );
+
+    fv::ScratchPool& pool = ctx.pool;
+    Reductions& red = ctx.reductions;
+    cudaStream_t stream = ctx.stream;
+    const label n = M.mesh().nCells;
+
+    fv::ScratchPool::Handle hD[3], hB[3];
+    LduSystem A[3];
+    Components x;
+    x.n = nCmpts;
+    for (int j = 0; j < nCmpts; j++)
+    {
+        hD[j] = pool.acquire(n);
+        hB[j] = pool.acquire(n);
+        segregatedSystem(M, cmpts[j], hD[j].data(), hB[j].data(), stream);
+        A[j] = lduSystem(M, hD[j].data(), ctx.mesh.colouring());
+        x.psi[j] = psiField + std::size_t(cmpts[j])*n;
+        x.b[j] = hB[j].data();
+        x.D[j] = hD[j].data();
+    }
+
+    fv::ScratchPool::Handle h1 = pool.acquire(n);
+    fv::ScratchPool::Handle h2 = pool.acquire(n);
+    fv::ScratchPool::Handle h3 = pool.acquire(n);
+    scalar* Apsi = h1.data();
+    scalar* rA = h2.data();
+    scalar* tmp = h3.data();
+
+    // Each component's initial residual, as smoothSolver's
+    scalar normFactor[3];
+    unsigned active = 0;
+    for (int j = 0; j < nCmpts; j++)
+    {
+        Performance& p = out[j];
+        p = Performance();
+        p.solverName = "smoothSolver";
+        p.fieldName = fieldNames[j];
+        scalar* s = red.slots(3, stream);
+        normFactor[j] = startResidual
+        (
+            p, A[j], x.psi[j], x.b[j], Apsi, rA, tmp, s, 3, red, stream
+        );
+        if (c.minIter > 0 || !checkConvergence(p, c))
+        {
+            active |= 1u << j;
+        }
+    }
+
+    // smoothSolver's loop per component; the sweeps of the components
+    // still iterating are made together, and their residual sums fetched
+    // together
+    fv::ScratchPool::Handle hR1 = pool.acquire(n);
+    fv::ScratchPool::Handle hR2 = pool.acquire(n);
+    scalar* const rAj[3] = {rA, hR1.data(), hR2.data()};
+
+    // On a single structured block the sweeps and residuals address the
+    // neighbours by the block's numbering (same arithmetic and order)
+    label block[3];
+    BlockCoeffs blockCoeffs;
+    fv::ScratchPool::Handle hU, hL;
+    const bool structured =
+        !std::getenv("GPUFV_NO_BLOCK_SMOOTH")
+     && ctx.mesh.structuredBlock(block);
+    if (structured)
+    {
+        hU = pool.acquire(3*std::size_t(n));
+        const bool sym = A[0].lower == A[0].upper;
+        if (!sym)
+        {
+            hL = pool.acquire(3*std::size_t(n));
+        }
+        structuredCoefficients
+        (
+            A[0], block, hU.data(), sym ? nullptr : hL.data(), stream
+        );
+        const scalar* u = hU.data();
+        const scalar* l = sym ? u : hL.data();
+        blockCoeffs.nx = block[0];
+        blockCoeffs.ny = block[1];
+        blockCoeffs.nz = block[2];
+        blockCoeffs.ux = u;
+        blockCoeffs.uy = u + n;
+        blockCoeffs.uz = u + 2*n;
+        blockCoeffs.lx = l;
+        blockCoeffs.ly = l + n;
+        blockCoeffs.lz = l + 2*n;
+    }
+    const BlockCoeffs* B = structured ? &blockCoeffs : nullptr;
+
+    while (active)
+    {
+        gaussSeidelComponents
+        (
+            A[0], B, x, active, c.nSweeps, symmetricSweep, stream
+        );
+        if (B)
+        {
+            residualBlock(*B, n, x, active, rAj, stream);
+        }
+        else
+        {
+            residualComponents(A[0], x, active, rAj, stream);
+        }
+        scalar* s = red.slots(3, stream);
+        for (int j = 0; j < nCmpts; j++)
+        {
+            if (active >> j & 1u)
+            {
+                red.sumMagTo(rAj[j], n, s + j, stream);
+            }
+        }
+        const scalar* h = red.fetch(3, stream);
+        for (int j = 0; j < nCmpts; j++)
+        {
+            if (!(active >> j & 1u))
+            {
+                continue;
+            }
+            Performance& p = out[j];
+            p.finalResidual = h[j]/normFactor[j];
+            const bool more =
+            (
+                (p.nIterations += c.nSweeps) < c.maxIter
+             && !checkConvergence(p, c)
+            )
+         || p.nIterations < c.minIter;
+            if (!more)
+            {
+                active &= ~(1u << j);
+            }
+        }
+    }
+
+    return true;
+}
+
+
 Performance solveComponent
 (
     const fv::FvMatrix& M,
@@ -1241,6 +1704,13 @@ Performance solveComponent
         if (structured)
         {
             StructuredMg& mg = ctx.structuredMg.get(amgxKey, block);
+
+            // gpuSweeps (GPU only): Gauss-Seidel sweeps before and after
+            // the coarse correction, default 3. Fewer suit pressure
+            // equations with smooth coefficients (the cavity's), more
+            // those with large coefficient jumps (VOF p_rgh)
+            const label nSweeps = c.dict.labelOrDefault("gpuSweeps", -1);
+            mg.setSweeps(nSweeps, nSweeps);
             p.solverName = "GMG";
             return structuredMgFcg
             (
