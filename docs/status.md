@@ -354,7 +354,16 @@ With GMG the p_rgh gate (≥ 5×) is met on EB_3D_coarse. A GMG iteration costs 
 - Ghia Re 100/1000 and Poiseuille agree with the references to the discretization error, identically to OpenFOAM.
 - Full suite after the solver changes: ALL PASSED.
 
-Open: the user's decision on the transpose default for beamWeldFoam (below).
+Decided by the user (2026-10-07):
+- The GPU follows OpenFOAM's sources for the transpose by default (`emulatePackageTranspose` stays available for comparisons with existing runs).
+- The alpha symGS stays red-black and is measured against the damBreak gate (docs/phase5-plan.md).
+
+**Cause of the package bug, confirmed:**
+- `T(fvc::grad(U))` reuses the temporary's storage, so the transpose runs in place.
+- The element loop (`TFOR_ALL_F_OP_F_FUNC`, FieldM.H) reads and writes through `__restrict__` pointers (ListLoopM.H). In place they alias: undefined behaviour.
+- The package's compiled loop, vectorised two tensors at a time, writes the new xy before reading the old xy for yx in the first tensor of each pair.
+- The same package function is correct when it cannot reuse its argument: 0 of 400 cells wrong, against every second cell in place.
+- The compiler version and flags of the package are not recorded in its libraries.
 
 **Done:**
 - Engine API (`core/src/EngineAlgebra.cu`):

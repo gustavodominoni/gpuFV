@@ -42,20 +42,14 @@ below as §/H/Q).
    - damBreak run scripts (package and source variants as in tests/run_piso.sh);
    - per-stage dumps of foamRun intermediates (alphaPhi1, nHatf, α after each corrector, rhoPhi) to localise differences (Q5).
 
-## Decisions needed from the user
+## Decisions (the user, 2026-10-07)
 
-1. **The transpose bug** (docs/status.md, Phase 4):
-   - beamWeldFoam runs bind to the package's faulty `T()`.
-   - Default to the package's behaviour (matches the user's existing runs) or to the sources' (correct)?
-   - Both exist (`GPU { emulatePackageTranspose ...; }`). The damBreak gate can be run with either.
-2. **The alpha equation's symGS** (H8):
-   - OpenFOAM sweeps sequentially in cell order; the GPU's red-black sweep is a different smoother.
-   - With tolerance 1e-12 both converge to about 1e-12, but MULES's sign tests and clamps can turn such differences into larger ones. The damBreak gate (1e-6) may tolerate it; bitwise agreement cannot.
-   - Options:
-     - (a) keep red-black and measure the effect on damBreak;
-     - (b) a wavefront (hyperplane) order on structured blocks, which reproduces the sequential sweep exactly on a 7-point stencil (inferred: needs a proof by test);
-     - (c) a sequential sweep in one GPU thread block for small systems.
-   - Recommendation: (a) first, then (b) only if the gate fails because of it.
+1. **The transpose bug: follow OpenFOAM's sources** (correct) by default.
+   - The package's behaviour stays available with `GPU { emulatePackageTranspose yes; }` for comparisons with the user's existing runs.
+   - Validation against CPU runs uses foamRun with `tests/sourceT` preloaded.
+   - Cause (docs/status.md, Phase 4): undefined behaviour in OpenFOAM, an in-place `T()` on a reused tmp through `__restrict__` pointers. The package's compiled loop exposes it.
+2. **The alpha equation's symGS: keep red-black and measure** its effect on the damBreak gate.
+   - Only if the gate fails because of it: a wavefront (hyperplane) order on structured blocks, which reproduces OpenFOAM's sequential sweep (inferred, needs a test).
 
 ## Risks
 
