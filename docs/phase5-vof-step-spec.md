@@ -207,6 +207,14 @@ UEqn = ddt(ρ,U) + div(rhoPhi,U) + MRF + divDevTau(U), with fvModels absent.
   - all counts even, so no scalar-epilogue faces.
 - **Q10.** Can the 1e-6/50-step gate hold with multicolour DIC-PCG at relTol 0.05?
 - **Q11.** Is the in-place dev2 bitwise (status: to round-off)?
-- **Q12.** Trace the MULES tolerance/early-exit path (nIter 10, tolerance 1e-2).
+- **Q12. Traced 2026-10-07** (MULES.C:44-75, MULESlimiter.C:82-86, 304-572); not yet in `Engine::mulesCorrect`:
+  - **Controls:** with a `MULES` sub-dictionary, nIter = MULES.nIter (default 3) and tol = (nIter == 1 ? 0 : MULES.tolerance, default 0). Otherwise nLimiterIter and MULEStolerance.
+  - **When tol != 0:** phiCorrNorm = V·(rΔt) per cell (one field op).
+  - **In each pass, after the new face λ** (tol > 0):
+    - internal face: res = |phiCorr_f| / min(phiCorrNorm[own], phiCorrNorm[nei]); if res > tol, maxD = max(maxD, |λ_new − λ_old|·res);
+    - non-coupled boundary face: only inside the outlet test (phiBD_b + phiCorr_b > small²), res = |phiCorr_b|/phiCorrNorm[cell], same update.
+  - **After the pass** (tol != 0): maxD = global max; **if maxD < tol, break**. The pass's λ is kept.
+  - maxD starts at 0 in every pass. The max is order-independent (all values ≥ 0).
+  - **On the GPU:** a face kernel writing |Δλ|·res or 0, a max reduction and one host synchronisation per pass.
 - **Q13.** FMA forms of `I − sqr(nf)` and `neg·symmTensor` in pressureInletOutletVelocity, of the constrainPressure gradient and of prghTotalPressure's (g & Cf).
 - **Q14. Answered:** gpuFV's `Session::adjustDeltaT` (session/gpuFVSession.C) reads deltaTFactor (default 1.2) and calls OpenFOAM's own `Time::setDeltaT`, so the +0.99 write-time adjustment is OpenFOAM's code. The VoF module must still provide maxAlphaCo and alphaCoNum (spec §2.1).
