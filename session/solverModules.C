@@ -51,11 +51,16 @@ autoPtr<solverModule> newSolverModule(const word& name, Session& session)
     {
         return autoPtr<solverModule>(new noneSolver(session));
     }
+    if (name == "incompressibleFluid")
+    {
+        return newIncompressibleFluid(session);
+    }
 
     throw gpufv::Error
     (
         gpufv::ErrorCode::unsupported,
         "GPU solver '" + name + "' is not available yet. Available: none"
+        " incompressibleFluid"
     );
 }
 

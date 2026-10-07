@@ -1598,5 +1598,15 @@ void EngineImpl::destroyMatrix(const int id)
     matrices_.erase(iter);
 }
 
+
+int EngineImpl::copyMatrix(const int id)
+{
+    const int psi = matrix(id).psi;
+    const int copy = newMatrix(psi);
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    matrix(copy).M->assign(*matrix(id).M, stream_);
+    return copy;
+}
+
 } // namespace detail
 } // namespace gpufv

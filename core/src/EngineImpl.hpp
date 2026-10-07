@@ -254,6 +254,34 @@ public:
         void downloadMatrix(int id, const MatrixOutView& out) override;
 
         void destroyMatrix(int id) override;
+
+        int copyMatrix(int id) override;
+
+
+    // Field algebra and flux helpers (EngineAlgebra.cu)
+
+        int fieldOp(const FieldOpCall& call) override;
+
+        void assignValues
+        (
+            int target,
+            int source,
+            bool internal,
+            const std::int8_t* patchMask
+        ) override;
+
+        AdjustPhiResult adjustPhi(int phi, const std::int8_t* fixed) override;
+
+        CourantNumber courantNumber(int phi, scalar deltaT) override;
+
+        ContinuityErrors continuityErrors(int phi, scalar deltaT) override;
+
+private:
+
+        //- Work memory of the flux helpers
+        DeviceBuffer<std::int8_t> patchFlags_;
+        DeviceBuffer<unsigned char> maxTemp_;
+        DeviceBuffer<scalar> maxResult_;
 };
 
 } // namespace detail

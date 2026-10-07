@@ -6,6 +6,7 @@ fieldAdapter.C
 schemesAdapter.C
 solverLog.C
 solverModules.C
+incompressibleFluidModule.C
 gpuFVSession.C
 capi.C
 

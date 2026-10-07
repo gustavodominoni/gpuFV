@@ -1,6 +1,7 @@
 #include "gpuFVSession.H"
 
 #include "IOobjectList.H"
+#include "linear.H"
 #include "fixedFluxPressureFvPatchScalarField.H"
 #include "totalPressureFvPatchScalarField.H"
 #include "OSspecific.H"
@@ -451,6 +452,48 @@ void Session::readFields()
     Info<< "Fields: " << objects.sortedNames(volScalarField::typeName)
         << " " << objects.sortedNames(volVectorField::typeName)
         << (phi_ ? " phi" : "") << nl << endl;
+}
+
+
+int Session::ensureFlux(const word& UName)
+{
+    if (!phi_)
+    {
+        const volVectorField& U = mesh_->lookupObject<volVectorField>(UName);
+        phi_.reset
+        (
+            new surfaceScalarField
+            (
+                IOobject
+                (
+                    "phi", runTime_->name(), *mesh_,
+                    IOobject::NO_READ, IOobject::AUTO_WRITE
+                ),
+                linearInterpolate(U) & mesh_->Sf()
+            )
+        );
+        FieldEntry e;
+        e.name = phi_->name();
+        e.kind = gpufv::FieldKind::surfaceScalar;
+        e.ss = phi_.get();
+        e.write = true;
+        e.id = engine_->addField(fieldUpload(*phi_).view());
+        fields_.push_back(e);
+        return e.id;
+    }
+
+    for (const FieldEntry& e : fields_)
+    {
+        if (e.ss == phi_.get())
+        {
+            return e.id;
+        }
+    }
+    throw gpufv::Error
+    (
+        gpufv::ErrorCode::invalidState,
+        "ensureFlux: phi is not on the device"
+    );
 }
 
 

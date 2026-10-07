@@ -85,7 +85,13 @@ Run it with `tests/run_oracle.sh` (included in `tests/run_all.sh`).
 - The structured backend is test-only and switched at run time (`EngineOptions::meshBackend`), not a compile-time policy yet. Its internal-face addressing is arithmetic; boundary faces come from a per-cell table. The compile-time policy and the full structured fast path remain Phase 8.
 - Tensor fields on symmetry patches keep their values; evaluating those conditions for tensor fields is refused with a clear error. Operators that produce tensors evaluate them as OpenFOAM does.
 
-## Phase 3: linear solvers (in progress)
+## Phase 3: linear solvers
+
+Acceptance gate **met on the reference case** (2026-10-06):
+- Every dumped EB_3D_coarse system (early steps and the melting regime from the user's run) converges on the GPU, with a true residual at OpenFOAM's level and solutions within tolerance-consistent bounds.
+- p_rgh per time step in the melting regime: about 71 ms with the structured geometric multigrid, against 385–427 ms on the user's 6 CPU ranks (5.4–6.0×).
+
+Not measured: LasSim_1-size systems (LasSim_1 is no longer the reference, see the end of this section). Temperature, which the gate does not cover, is about 2× the 6-rank CPU.
 
 ### Done
 
@@ -337,8 +343,35 @@ With GMG the p_rgh gate (≥ 5×) is met on EB_3D_coarse. A GMG iteration costs 
    - **AmgX's own Krylov loop**, for meshes that are not a single block. It would drop the per-cycle upload, download and synchronisation of gpuFV's FCG. OpenFOAM's test can be kept: an L1 norm with an absolute threshold, the system scaled by 1/(tolerance·normFactor).
    - **The FCG loop**: fused reductions, fewer launches.
    - **The gate's definition.** It was set for LasSim_1's p_rgh (1.35M cells) against 8 ranks. It still needs to be measured on dumped LasSim_1-size systems.
-2. **Melting-regime systems.** Systems from the melting regime: the Temperature equation with latent heat, the full time step. This needs a longer EB_3D_coarse run (go-ahead).
-3. **Events.** Solver performance in the event stream, once the session runs solvers (Phase 4).
+2. **Temperature** (not gated): about 2× the 6-rank CPU in the melting regime, 6 multicolour-DILU solves per step.
+3. **Events.** Solver performance in the event stream, now that the session runs solvers (Phase 4).
+
+## Phase 4: single-phase transient PISO (in progress, 2026-10-07)
+
+**Done:**
+- Engine API (`core/src/EngineAlgebra.cu`):
+  - `fieldOp`: GeometricField algebra on internal and boundary values (negate, scale, reciprocal, add, subtract, multiply, a − b·c, dev2(T(·)), Sf·linearInterpolate);
+  - `assignValues` with a patch mask, for OpenFOAM's assignment (assignable patches only) and constrainHbyA;
+  - `copyMatrix`;
+  - `adjustPhi`;
+  - Courant number and continuity errors.
+- Session: the `incompressibleFluid` solver module (`session/incompressibleFluidModule.C`), a port of OpenFOAM 13's module for laminar Stokes flow on a static mesh. It follows OpenFOAM's PISO sequence, solver-dictionary rules (UFinal, p/pFinal) and log lines. `Session::ensureFlux` creates phi as OpenFOAM does (linearInterpolate(U) & Sf). Not supported yet, refused with an error: nOuterCorrectors > 1, consistent, p field relaxation, fixedFluxPressure, turbulence, fvModels, fvConstraints, MRF, dynamic meshes.
+- Test: `tests/run_piso.sh [steps] [nu]` builds a laminar cavity from the tutorial (Re 100, 20×20, Δt 0.005), runs `foamRun` and `gpuFVRun`, and compares U, p and phi (`tests/compare_fields.py`).
+- No regressions: unit tests (2539 assertions, both builds), oracle on graded/twoD/snappy, dumped systems.
+
+**Open: the GPU and foamRun differ by about 12% in U after 100 steps (p 4% after one step).** What is established:
+- At step 1, every GPU intermediate equals OpenFOAM's operators composed as in incompressibleFluid's sources to round-off: UEqn, A, H, HbyA, phiHbyA, the pressure matrix, OpenFOAM's own solve, corrector 1's p, phi and U. Checked in-process with `GPUFV_DEBUG_STEP1=1` (momentumPredictor off).
+- OpenFOAM's own `incompressibleFluid` reproduces the GPU when it runs in an executable that instantiates the same templates from `/opt/openfoam13/src` headers. Those copies interpose the package libraries' symbols. Built with `-fvisibility=hidden`, so that the package's compiled code runs, it reproduces foamRun exactly.
+- The term: with the package's code, step 1's UEqn has an x-source of 5e-6 from the viscous correction `fvm::divc(-nuEff_f*fvc::dotInterpolate(Sf, dev2(T(grad(U)))), U)`. The header code gives about 1e-19, which is what the formula gives analytically at step 1: Sf·T(grad U) has no x-component on the lid. So the installed binaries do not compute what the shipped sources say for this term (`dotInterpolate`, `dev2`, `T` or `divc` of tensors). Unresolved which.
+- Consequence beyond Phase 4: the operator oracle (`gpuFVOracle`, default visibility) compares the GPU with header-compiled OpenFOAM templates, not necessarily with the package's compiled code.
+- Not the cause: the pressure solver (GAMG and diagonal PCG give the same fields on each side to 4 digits), the pressure reference, old-time handling, fvModels/fvConstraints construction order, FMA flags of the probe build.
+- Tools: `build/p4probe/` (OpenFOAM's solver in a probe executable; `PROBE_FLAGS` for compile flags), `build/p4probe.sh`.
+
+**Next:**
+1. Identify the differing function: probe with `-fvisibility=hidden`, call `fvc::dotInterpolate`, `dev2`, `T` and `fvm::divc` through the library (not instantiated in the probe) on the step-1 fields, and compare with the header code.
+2. Make the GPU follow the package's behaviour for that function, then rerun `tests/run_piso.sh` (gate: ≤ 1e-8 after 100 steps).
+3. Rebuild `gpuFVOracle` with hidden visibility so that the oracle compares with the package's compiled OpenFOAM, and rerun it.
+4. Then the Phase 4 benchmarks: Ghia cavity Re 100/1000, Poiseuille, 1M-cell speedup.
 
 ### Reference case (decision 2026-10-05)
 

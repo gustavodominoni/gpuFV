@@ -82,6 +82,61 @@ struct FvmCall
 };
 
 
+//- Field algebra with OpenFOAM's GeometricField semantics: the result's
+//  internal and boundary values are computed from the operands' (boundary
+//  conditions are not evaluated). Operands are vol or surface fields of
+//  one location; "scalar" operands may be vol or surface scalars.
+enum class FieldOp : std::int32_t
+{
+    negate,            //!< -a
+    scale,             //!< s*a (s uniform)
+    reciprocal,        //!< 1/a, a scalar
+    add,               //!< a + b, same type
+    subtract,          //!< a - b, same type
+    multiply,          //!< a*b, a scalar
+    subtractMultiply,  //!< a - b*c, b scalar, a and c of one type
+    dev2Transpose,     //!< dev2(T(a)), a vol tensor
+    dotInterpolate     //!< Sf & linearInterpolate(a): vol vector -> surface
+                       //   scalar, vol tensor -> surface vector
+};
+
+struct FieldOpCall
+{
+    FieldOp op = FieldOp::negate;
+    const char* result = nullptr;   //!< created on first use, then reused
+    const char* a = nullptr;
+    const char* b = nullptr;
+    const char* c = nullptr;
+    scalar s = 1;
+};
+
+
+//- adjustPhi's sums over the boundary faces (OpenFOAM's adjustPhi)
+struct AdjustPhiResult
+{
+    scalar massIn = 0;
+    scalar fixedMassOut = 0;
+    scalar adjustableMassOut = 0;
+    scalar totalFlux = 0;      //!< vSmall + sum|phi| over internal faces
+    scalar massCorr = 1;       //!< factor applied to the adjustable outflow
+    bool zeroFlux = false;     //!< adjustPhi's return value
+};
+
+//- fluidSolver::correctCoNum
+struct CourantNumber
+{
+    scalar mean = 0;
+    scalar max = 0;
+};
+
+//- fluidSolver::continuityErrors (without the cumulative sum)
+struct ContinuityErrors
+{
+    scalar sumLocal = 0;
+    scalar global = 0;
+};
+
+
 //- Fields derived from a matrix
 enum class MatrixField : std::int32_t
 {

@@ -78,8 +78,12 @@ public:
 
 
 //- Construct the named solver module. Known names: "none" (pass-through,
-//  for testing the session and I/O). Throws gpufv::Error otherwise.
+//  for testing the session and I/O), "incompressibleFluid". Throws
+//  gpufv::Error otherwise.
 autoPtr<solverModule> newSolverModule(const word& name, Session& session);
+
+//- OpenFOAM-13's incompressibleFluid (laminar), incompressibleFluidModule.C
+autoPtr<solverModule> newIncompressibleFluid(Session& session);
 
 } // namespace gpuFV
 } // namespace Foam

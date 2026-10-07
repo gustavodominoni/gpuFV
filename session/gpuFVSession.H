@@ -234,6 +234,11 @@ public:
         {
             return fields_;
         }
+
+        //- Engine id of the flux phi. A case without one gets OpenFOAM's
+        //  incompressible default, linearInterpolate(U) & Sf, computed by
+        //  OpenFOAM, uploaded and written with the other fields.
+        int ensureFlux(const word& UName);
 };
 
 //- Name of a state, for events and JSON

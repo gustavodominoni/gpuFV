@@ -1,5 +1,6 @@
 add_library(gpuFVcore SHARED
     src/Engine.cpp
+    src/EngineAlgebra.cu
     src/EngineOperators.cpp
     src/Names.cpp
     src/bc/BoundarySet.cpp

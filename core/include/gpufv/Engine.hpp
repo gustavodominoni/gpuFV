@@ -157,7 +157,45 @@ public:
         virtual int uploadMatrix(int field, const MatrixInView& in) = 0;
 
 
+    // Field algebra and flux helpers (EngineAlgebra.cu)
+
+        //- Evaluate a FieldOp, returns the result field id
+        virtual int fieldOp(const FieldOpCall& call) = 0;
+
+        //- target = source for the internal values (if internal) and the
+        //  boundary values of the patches with patchMask[patch] != 0 (all
+        //  patches if null); boundary conditions are not evaluated. This
+        //  is OpenFOAM's field assignment with patchMask = assignable(),
+        //  and constrainHbyA with internal false and the complement.
+        virtual void assignValues
+        (
+            int target,
+            int source,
+            bool internal,
+            const std::int8_t* patchMask
+        ) = 0;
+
+        //- OpenFOAM's adjustPhi(phi, U, p) for a p that needs a reference:
+        //  fixed[patch] != 0 for patches whose U fixes the value and is not
+        //  inletOutlet. Throws ErrorCode::invalidState where OpenFOAM
+        //  stops ("Continuity error cannot be removed ...").
+        virtual AdjustPhiResult adjustPhi
+        (
+            int phi,
+            const std::int8_t* fixed
+        ) = 0;
+
+        //- Courant numbers of a volumetric flux
+        virtual CourantNumber courantNumber(int phi, scalar deltaT) = 0;
+
+        //- Continuity errors of a volumetric flux
+        virtual ContinuityErrors continuityErrors(int phi, scalar deltaT) = 0;
+
+
     // Matrices, with OpenFOAM fvMatrix semantics
+
+        //- A copy of a matrix, returns the new matrix id
+        virtual int copyMatrix(int id) = 0;
 
         //- target += other
         virtual void matrixAdd(int target, int other) = 0;
