@@ -201,9 +201,12 @@ UEqn = ddt(ρ,U) + div(rhoPhi,U) + MRF + divDevTau(U), with fvModels absent.
 
 - **Q7.** Is the package's compiled `directionMixedFvPatchField<vector>::evaluate`/`snGrad` (in-place transform) correct? Probe it as for T(), on a mesh with inclined patches. Was the Phase 1 BC check against libfiniteVolume's code or against an interposed header instance?
 - **Q8.** LD_DEBUG=bindings for the templates called from libtwoPhaseSolver/libVoFSolver.
-- **Q9.** Confirm damBreak's patch order and sizes and its cell and face counts after blockMesh.
+- **Q9. Answered 2026-10-07** (blockMesh + checkMesh on a copy):
+  - 2268 cells, 4432 internal faces;
+  - patches in order: leftWall 50, rightWall 50, lowerWall 62, atmosphere 46, defaultFaces (empty);
+  - all counts even, so no scalar-epilogue faces.
 - **Q10.** Can the 1e-6/50-step gate hold with multicolour DIC-PCG at relTol 0.05?
 - **Q11.** Is the in-place dev2 bitwise (status: to round-off)?
 - **Q12.** Trace the MULES tolerance/early-exit path (nIter 10, tolerance 1e-2).
 - **Q13.** FMA forms of `I − sqr(nf)` and `neg·symmTensor` in pressureInletOutletVelocity, of the constrainPressure gradient and of prghTotalPressure's (g & Cf).
-- **Q14.** Does gpuFV's adjustDeltaT use OpenFOAM 13's +0.99 rule and deltaTFactor 1.2? (expected step-1 Δt 0.05/42)
+- **Q14. Answered:** gpuFV's `Session::adjustDeltaT` (session/gpuFVSession.C) reads deltaTFactor (default 1.2) and calls OpenFOAM's own `Time::setDeltaT`, so the +0.99 write-time adjustment is OpenFOAM's code. The VoF module must still provide maxAlphaCo and alphaCoNum (spec §2.1).
