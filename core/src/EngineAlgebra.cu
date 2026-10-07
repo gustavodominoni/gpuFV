@@ -12,9 +12,11 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include <cub/cub.cuh>
 
+#include "fv/FvMath.cuh"
 #include "mesh/CellFaces.cuh"
 
 namespace gpufv
@@ -25,9 +27,40 @@ namespace detail
 namespace
 {
 
-// OpenFOAM's small and vSmall
-constexpr scalar small_ = 1e-15;
-constexpr scalar vSmall_ = 1e-300;
+// OpenFOAM 13's small and vSmall (doubleScalar.H: epsilon and min of double)
+constexpr scalar small_ = std::numeric_limits<scalar>::epsilon();
+constexpr scalar vSmall_ = std::numeric_limits<scalar>::min();
+
+
+//- Foam::max and Foam::min of scalars (ternaries: the signed zeros and
+//  NaNs come out as in OpenFOAM, unlike fmax/fmin)
+__device__ inline scalar ofMaxS(const scalar a, const scalar b)
+{
+    return (a > b) ? a : b;
+}
+
+__device__ inline scalar ofMinS(const scalar a, const scalar b)
+{
+    return (a < b) ? a : b;
+}
+
+
+//- calculateK's (gradAlphaf/(mag(gradAlphaf) + deltaN)) & Sf of one face:
+//  tail is the scalar epilogue's form of the contiguous loops (see
+//  EngineImpl::interfaceNormal)
+__device__ inline scalar normalFlux
+(
+    const scalar* v,
+    const scalar* s,
+    const bool tail,
+    const scalar deltaN
+)
+{
+    const scalar ms = tail ? fv::dot(v, v) : fv::dotSeq(v, v);
+    const scalar den = __dadd_rn(::sqrt(ms), deltaN);
+    const scalar n[3] = {v[0]/den, v[1]/den, v[2]/den};
+    return tail ? fv::dot(n, s) : fv::dotSeq(n, s);
+}
 
 
 //- r = op(a, b, c) over n values of each of nc components; scalar
@@ -530,6 +563,466 @@ AdjustPhiResult EngineImpl::adjustPhi(const int phiId, const std::int8_t* fixed)
         std::abs(r.massIn)/r.totalFlux < small_
      && std::abs(r.fixedMassOut)/r.totalFlux < small_
      && std::abs(r.adjustableMassOut)/r.totalFlux < small_;
+    return r;
+}
+
+
+// * * * * * * * * * * * * * * * * * * MULES  * * * * * * * * * * * * * * * //
+
+void EngineImpl::mulesCorrect(const MulesCall& call)
+{
+    requireMesh("mulesCorrect");
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    const char* what = "mulesCorrect";
+
+    Field& psiF = namedField(call.psi, what);
+    const Field& phiBDF = namedField(call.phiBD, what);
+    Field& phiCorrF = namedField(call.phiCorr, what);
+    if
+    (
+        psiF.kind != FieldKind::volScalar
+     || phiBDF.kind != FieldKind::surfaceScalar
+     || phiCorrF.kind != FieldKind::surfaceScalar
+    )
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "mulesCorrect: psi must be a vol scalar, phiBD and phiCorr"
+            " surface scalars"
+        );
+    }
+    if (!(call.deltaT > 0) || call.nLimiterIter < 0)
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "mulesCorrect: deltaT must be positive and nLimiterIter >= 0"
+        );
+    }
+
+    const auto& patches = mesh_->patches();
+    const int nP = int(patches.size());
+    std::vector<std::int8_t> fixes(nP, 0);
+    if (call.fixesValue)
+    {
+        fixes.assign(call.fixesValue, call.fixesValue + nP);
+    }
+    patchFlags_.upload(fixes.data(), nP);
+    const std::int8_t* fx = patchFlags_.data();
+
+    const MeshPtrs m = mesh_->ptrs();
+    const label n = m.nCells;
+    const label nI = m.nInternalFaces;
+    const label nB = m.nBoundaryFaces;
+
+    scalar* psi = psiF.internal.data();
+    const scalar* psiB = psiF.boundary.data();
+    const scalar* bdIn = phiBDF.internal.data();
+    const scalar* bdB = phiBDF.boundary.data();
+    scalar* pcIn = phiCorrF.internal.data();
+    scalar* pcB = phiCorrF.boundary.data();
+
+    // CMULES: rDeltaT = 1.0/deltaT (Euler)
+    const scalar rDeltaT = 1.0/call.deltaT;
+    const scalar psiMax = call.psiMax;
+    const scalar psiMin = call.psiMin;
+    const scalar rootVSmall = std::sqrt(vSmall_);
+    const scalar smallSqr = small_*small_;
+
+    fv::ScratchPool::Handle hCells = scratch_.acquire(6*std::size_t(n));
+    scalar* psiMaxn = hCells.data();
+    scalar* psiMinn = psiMaxn + n;
+    scalar* sumPhip = psiMinn + n;
+    scalar* mSumPhim = sumPhip + n;
+    scalar* lambdam = mSumPhim + n;
+    scalar* lambdap = lambdam + n;
+    fv::ScratchPool::Handle hFaces = scratch_.acquire(std::size_t(nI) + nB);
+    scalar* lambdaIn = hFaces.data();
+    scalar* lambdaB = lambdaIn + nI;
+
+    // limitCorr: lambda = 1; MULES::limiter, local bounds (globalBounds no):
+    // per cell, its faces in ascending order as OpenFOAM's face loops reach
+    // it (internal faces, then the patches in order)
+    parallelFor
+    (
+        n,
+        [=] __device__ (const label c)
+        {
+            scalar pmax = psiMin;
+            scalar pmin = psiMax;
+            scalar sp = 0;
+            scalar ms = 0;
+            forEachCellFace(m, c, [&](const label f)
+            {
+                if (f < nI)
+                {
+                    const bool own = m.owner[f] == c;
+                    const label nb = own ? m.neighbour[f] : m.owner[f];
+                    pmax = ofMaxS(pmax, psi[nb]);
+                    pmin = ofMinS(pmin, psi[nb]);
+                    const scalar pc = pcIn[f];
+                    if (own)
+                    {
+                        if (pc > 0) sp += pc; else ms -= pc;
+                    }
+                    else
+                    {
+                        if (pc > 0) ms += pc; else sp -= pc;
+                    }
+                }
+                else
+                {
+                    const label b = f - nI;
+                    if (fx[m.boundaryFacePatch[b]])
+                    {
+                        pmax = ofMaxS(pmax, psiB[b]);
+                        pmin = ofMinS(pmin, psiB[b]);
+                    }
+                    const scalar pc = pcB[b];
+                    if (pc > 0) sp += pc; else ms -= pc;
+                }
+            });
+
+            // psiMaxn = min(psiMaxn, psiMax); psiMinn = max(psiMinn, psiMin)
+            pmax = ofMinS(pmax, psiMax);
+            pmin = ofMaxS(pmin, psiMin);
+
+            // SuCorr = (V*rDeltaT)*psi; psiMaxn = V*(rDeltaT*psiMaxn) - SuCorr;
+            // psiMinn = SuCorr - V*(rDeltaT*psiMinn): separate field
+            // operations, not fused
+            const scalar V = m.V[c];
+            const scalar SuCorr = __dmul_rn(__dmul_rn(V, rDeltaT), psi[c]);
+            psiMaxn[c] = __dsub_rn(__dmul_rn(V, __dmul_rn(rDeltaT, pmax)), SuCorr);
+            psiMinn[c] = __dsub_rn(SuCorr, __dmul_rn(V, __dmul_rn(rDeltaT, pmin)));
+            sumPhip[c] = sp;
+            mSumPhim[c] = ms;
+        },
+        stream_
+    );
+    parallelFor
+    (
+        nI + nB,
+        [=] __device__ (const label f)
+        {
+            lambdaIn[f] = 1.0;
+        },
+        stream_
+    );
+
+    for (int j = 0; j < call.nLimiterIter; j++)
+    {
+        // lambdam, lambdap; from the second iteration with the sums of the
+        // limited fluxes
+        parallelFor
+        (
+            n,
+            [=] __device__ (const label c)
+            {
+                scalar slp = 0;
+                scalar mslm = 0;
+                if (j > 0)
+                {
+                    forEachCellFace(m, c, [&](const label f)
+                    {
+                        if (f < nI)
+                        {
+                            const scalar q = __dmul_rn(lambdaIn[f], pcIn[f]);
+                            if (m.owner[f] == c)
+                            {
+                                if (q > 0) slp += q; else mslm -= q;
+                            }
+                            else
+                            {
+                                if (q > 0) mslm += q; else slp -= q;
+                            }
+                        }
+                        else
+                        {
+                            const label b = f - nI;
+                            const scalar q = __dmul_rn(lambdaB[b], pcB[b]);
+                            if (q > 0) slp += q; else mslm -= q;
+                        }
+                    });
+                }
+                const scalar numM = j > 0 ? slp + psiMaxn[c] : psiMaxn[c];
+                const scalar numP = j > 0 ? mslm + psiMinn[c] : psiMinn[c];
+                lambdam[c] =
+                    ofMaxS(ofMinS(numM/(mSumPhim[c] + rootVSmall), 1.0), 0.0);
+                lambdap[c] =
+                    ofMaxS(ofMinS(numP/(sumPhip[c] + rootVSmall), 1.0), 0.0);
+            },
+            stream_
+        );
+
+        // Internal faces; boundary faces (non-coupled): outlet faces only
+        parallelFor
+        (
+            nI,
+            [=] __device__ (const label f)
+            {
+                const label own = m.owner[f];
+                const label nei = m.neighbour[f];
+                lambdaIn[f] =
+                    pcIn[f] > 0
+                  ? ofMinS(lambdap[own], lambdam[nei])
+                  : ofMinS(lambdam[own], lambdap[nei]);
+            },
+            stream_
+        );
+        parallelFor
+        (
+            nB,
+            [=] __device__ (const label b)
+            {
+                if (m.boundaryFaceEmpty[b])
+                {
+                    return;
+                }
+                if (bdB[b] + pcB[b] > smallSqr)
+                {
+                    const label c = m.owner[nI + b];
+                    lambdaB[b] = pcB[b] > 0 ? lambdap[c] : lambdam[c];
+                }
+            },
+            stream_
+        );
+    }
+
+    // phiCorr *= lambda; then MULES::correct: psi = (rDeltaT*psi -
+    // surfaceIntegrate(phiCorr))/rDeltaT
+    parallelFor
+    (
+        nI,
+        [=] __device__ (const label f)
+        {
+            pcIn[f] = __dmul_rn(pcIn[f], lambdaIn[f]);
+        },
+        stream_
+    );
+    parallelFor
+    (
+        nB,
+        [=] __device__ (const label b)
+        {
+            if (!m.boundaryFaceEmpty[b])
+            {
+                pcB[b] = __dmul_rn(pcB[b], lambdaB[b]);
+            }
+        },
+        stream_
+    );
+    parallelFor
+    (
+        n,
+        [=] __device__ (const label c)
+        {
+            scalar s = 0;
+            forEachCellFace(m, c, [&](const label f)
+            {
+                if (f < nI)
+                {
+                    if (m.owner[f] == c) s += pcIn[f]; else s -= pcIn[f];
+                }
+                else
+                {
+                    s += pcB[f - nI];
+                }
+            });
+            s = s/m.V[c];
+            psi[c] = __dsub_rn(__dmul_rn(rDeltaT, psi[c]), s)/rDeltaT;
+        },
+        stream_
+    );
+}
+
+
+int EngineImpl::interfaceCompression(const InterfaceCompressionCall& call)
+{
+    requireMesh("interfaceCompression");
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    const char* what = "interfaceCompression";
+
+    const Field& alpha = namedField(call.alpha, what);
+    const Field& phi = namedField(call.phi, what);
+    const Field& nHatf = namedField(call.nHatf, what);
+    if
+    (
+        alpha.kind != FieldKind::volScalar
+     || phi.kind != FieldKind::surfaceScalar
+     || nHatf.kind != FieldKind::surfaceScalar
+    )
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "interfaceCompression: alpha must be a vol scalar, phi and nHatf"
+            " surface scalars"
+        );
+    }
+    const int r = resultField
+    (
+        call.result, FieldKind::surfaceScalar, {&alpha, &phi, &nHatf}
+    );
+    Field& R = field(r);
+
+    // tScheme_().interpolate(vf): the vanLeer face values, into the result
+    fv::InterpScheme vanLeer;
+    vanLeer.kind = fv::InterpKind::vanLeer;
+    interpolateWith(vanLeer, alpha, &phi, surfOut(R));
+
+    // vff = linear<scalar>(mesh()).interpolate(vf)
+    const MeshPtrs m = mesh_->ptrs();
+    const label nI = m.nInternalFaces;
+    const label nB = m.nBoundaryFaces;
+    fv::ScratchPool::Handle hVff = scratch_.acquire(std::size_t(nI) + nB);
+    fv::SurfOut vffOut;
+    vffOut.in = hVff.data();
+    vffOut.bnd = hVff.data() + nI;
+    fv::interpolate(m, m.weights, volIn(alpha), vffOut, stream_, call.fusedLinear);
+
+    // vfc = cAlpha*sign(phi)*vff*(1 - vff)*nHatf/magSf, each product its
+    // own field operation; 0 on the non-coupled boundary faces. Then
+    // (vanLeer + vfc).maxMin(0, 1): max(x, 0), then min(x, 1)
+    const scalar cA = call.cAlpha;
+    const scalar* vff = vffOut.in;
+    const scalar* phiIn = phi.internal.data();
+    const scalar* nIn = nHatf.internal.data();
+    scalar* rIn = R.internal.data();
+    scalar* rB = R.boundary.data();
+    parallelFor
+    (
+        nI,
+        [=] __device__ (const label f)
+        {
+            const scalar v = vff[f];
+            scalar c = __dmul_rn(cA, phiIn[f] >= 0 ? 1.0 : -1.0);
+            c = __dmul_rn(c, v);
+            c = __dmul_rn(c, 1.0 - v);
+            c = __dmul_rn(c, nIn[f]);
+            c = c/m.magSf[f];
+            scalar x = __dadd_rn(rIn[f], c);
+            x = (x > 0.0) ? x : 0.0;
+            x = (x < 1.0) ? x : 1.0;
+            rIn[f] = x;
+        },
+        stream_
+    );
+    parallelFor
+    (
+        nB,
+        [=] __device__ (const label b)
+        {
+            if (m.boundaryFaceEmpty[b])
+            {
+                return;
+            }
+            scalar x = __dadd_rn(rB[b], 0.0);
+            x = (x > 0.0) ? x : 0.0;
+            x = (x < 1.0) ? x : 1.0;
+            rB[b] = x;
+        },
+        stream_
+    );
+    return r;
+}
+
+
+int EngineImpl::interfaceNormal(const InterfaceNormalCall& call)
+{
+    requireMesh("interfaceNormal");
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    const Field& alpha = namedField(call.alpha, "interfaceNormal");
+    if (alpha.kind != FieldKind::volScalar)
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "interfaceNormal: " + alpha.name + " is not a vol scalar"
+        );
+    }
+
+    // gradAlpha = fvc::grad(alpha1, "nHat"); gradAlphaf = fvc::interpolate
+    const std::string gName = "interfaceNormal:grad(" + alpha.name + ')';
+    const std::string gfName = "interfaceNormal:interpolate(" + gName + ')';
+    FvcCall g;
+    g.op = Fvc::grad;
+    g.result = gName.c_str();
+    g.field = call.alpha;
+    g.scheme = "nHat";
+    fvc(g);
+    FvcCall gi;
+    gi.op = Fvc::interpolate;
+    gi.result = gfName.c_str();
+    gi.field = gName.c_str();
+    const int gfId = fvc(gi);
+
+    const int r = resultField
+    (
+        call.nHatf, FieldKind::surfaceScalar, {&alpha, &field(gfId)}
+    );
+    const Field& GF = field(gfId);
+    Field& R = field(r);
+
+    // nHatfv = gradAlphaf/(mag(gradAlphaf) + deltaN); nHatf = nHatfv & Sf.
+    // mag and & are contiguous field loops: the vectorized body fuses left
+    // to right (dotSeq), the scalar epilogue of an odd-sized loop (the last
+    // internal face, the last face of an odd-sized patch) the first product
+    // (dot)
+    const MeshPtrs m = mesh_->ptrs();
+    const label nI = m.nInternalFaces;
+    const label nB = m.nBoundaryFaces;
+    const scalar deltaN = call.deltaN;
+    const scalar* gIn = GF.internal.data();
+    const scalar* gB = GF.boundary.data();
+    scalar* rIn = R.internal.data();
+    scalar* rB = R.boundary.data();
+    const bool oddInternal = nI % 2 == 1;
+
+    parallelFor
+    (
+        nI,
+        [=] __device__ (const label f)
+        {
+            const scalar v[3] = {gIn[f], gIn[nI + f], gIn[2*nI + f]};
+            const scalar s[3] = {m.Sfx[f], m.Sfy[f], m.Sfz[f]};
+            rIn[f] = normalFlux(v, s, oddInternal && f == nI - 1, deltaN);
+        },
+        stream_
+    );
+    parallelFor
+    (
+        nB,
+        [=] __device__ (const label b)
+        {
+            if (m.boundaryFaceEmpty[b])
+            {
+                rB[b] = 0;
+                return;
+            }
+            const scalar v[3] = {gB[b], gB[nB + b], gB[2*nB + b]};
+            const label f = nI + b;
+            const scalar s[3] = {m.Sfx[f], m.Sfy[f], m.Sfz[f]};
+            rB[b] = normalFlux(v, s, m.boundaryFaceTail[b], deltaN);
+        },
+        stream_
+    );
+
+    // K = -fvc::div(nHatf)
+    if (call.K)
+    {
+        const std::string divName = std::string(call.K) + ":div";
+        FvcCall d;
+        d.op = Fvc::div;
+        d.result = divName.c_str();
+        d.field = call.nHatf;
+        fvc(d);
+        FieldOpCall neg;
+        neg.op = FieldOp::negate;
+        neg.result = call.K;
+        neg.a = divName.c_str();
+        fieldOp(neg);
+    }
     return r;
 }
 

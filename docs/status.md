@@ -474,6 +474,28 @@ Decided by the user (2026-10-07):
    - To do: make hidden visibility the default for `apps/gpuFVOracle`, and consider it for `libgpuFVSession`, whose host-side OpenFOAM calls may also interpose the package's code.
 3. Phase 4 speed gate: met (10.3–11.0× vs serial with defaults, 11.7× with `gpuSweeps 1`). Further speed work belongs to Phase 7 (levers listed under the benchmarks).
 
+## Phase 5: two-phase VOF (started 2026-10-07)
+
+Plan: `docs/phase5-plan.md`; alpha-step spec: `docs/phase5-alpha-spec.md`.
+
+**Engine operators of the alpha step (core/src/EngineAlgebra.cu):**
+- `Engine::mulesCorrect` (MulesCall): MULES::limitCorr + MULES::correct for a volume fraction with uniform bounds and the default controls.
+  - Per cell, gathers in ascending face order (OpenFOAM's face loops as they reach a cell).
+  - Ternary min/max.
+  - The unfused field-algebra forms: SuCorr = (V·rΔt)·α; bounds V·(rΔt·ψ) − SuCorr; α = (rΔt·α − ∫phiCorr/V)/rΔt.
+  - The outlet test on non-coupled boundary faces.
+- `Engine::interfaceCompression` (InterfaceCompressionCall): the face values of "interfaceCompression vanLeer cAlpha".
+  - vanLeer through the engine's limited interpolation.
+  - The compression term with one rounded operation per factor, zero on boundary faces.
+  - maxMin(0, 1).
+- `Engine::interfaceNormal` (InterfaceNormalCall): interfaceProperties::calculateK's nHatf and K.
+- `adjustPhi`'s small/vSmall are now OpenFOAM 13's (DBL_EPSILON, DBL_MIN; they were 1e-15, 1e-300).
+
+**Oracle** (`gpuFVOracle`, hidden visibility):
+- **MULES::correct:** bitwise in both cores on twoD, graded and snappy, both backends. The limiter acts: 367 of 565, 1472 of 2584 internal faces limited. The reference is OpenFOAM's limitCorr/correct compiled into the oracle; checking the package's libtwoPhaseSolver instance is Q3.
+- **interfaceCompression:** bitwise against the package's compiled scheme (run-time selected from libinterfaceCompression) on twoD, graded and snappy.
+- **Q1 answered:** the scheme's linear interpolate vff is the fused form. With the unfused form, 26 and 77 faces differ by 1 ulp.
+
 ### Reference case (decision 2026-10-05)
 
 From Phase 3 on, the primary comparison case is the beamWeldFoam tutorial EB_3D_coarse (364,500 cells, same solver settings as LasSim_1), not LasSim_1, whose setup is not a trustworthy reference. This applies to:

@@ -272,6 +272,12 @@ public:
 
         AdjustPhiResult adjustPhi(int phi, const std::int8_t* fixed) override;
 
+        void mulesCorrect(const MulesCall& call) override;
+
+        int interfaceCompression(const InterfaceCompressionCall& call) override;
+
+        int interfaceNormal(const InterfaceNormalCall& call) override;
+
         CourantNumber courantNumber(int phi, scalar deltaT) override;
 
         ContinuityErrors continuityErrors(int phi, scalar deltaT) override;

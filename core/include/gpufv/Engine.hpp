@@ -175,6 +175,20 @@ public:
             const std::int8_t* patchMask
         ) = 0;
 
+        //- OpenFOAM's MULES::correct with the limiter (see MulesCall)
+        virtual void mulesCorrect(const MulesCall& call) = 0;
+
+        //- Face values of the interfaceCompression scheme (see
+        //  InterfaceCompressionCall); returns the result field's id
+        virtual int interfaceCompression
+        (
+            const InterfaceCompressionCall& call
+        ) = 0;
+
+        //- interfaceProperties' nHatf and K (see InterfaceNormalCall);
+        //  returns nHatf's id
+        virtual int interfaceNormal(const InterfaceNormalCall& call) = 0;
+
         //- OpenFOAM's adjustPhi(phi, U, p) for a p that needs a reference:
         //  fixed[patch] != 0 for patches whose U fixes the value and is not
         //  inletOutlet. Throws ErrorCode::invalidState where OpenFOAM

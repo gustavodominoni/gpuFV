@@ -118,6 +118,63 @@ struct FieldOpCall
 };
 
 
+//- MULES::correct(controls, geometricOneField(), psi, phiBD, phiCorr,
+//  psiMax, psiMin) of OpenFOAM 13 (CMULESTemplates.C, MULESlimiter.C) for
+//  a volume fraction without sources, with uniform bounds and the default
+//  MULES controls (globalBounds, extremaCoeff, boundaryExtremaCoeff,
+//  smoothingCoeff and tolerance 0): limits phiCorr in place (internal and
+//  boundary values) and corrects psi's internal values with Euler time
+//  stepping (rDeltaT = 1/deltaT). The caller evaluates psi's boundary
+//  conditions afterwards, as MULES::correct does.
+struct MulesCall
+{
+    const char* psi = nullptr;      //!< vol scalar, corrected in place
+    const char* phiBD = nullptr;    //!< surface scalar, the bounded flux
+    const char* phiCorr = nullptr;  //!< surface scalar, limited in place
+    scalar psiMax = 1;
+    scalar psiMin = 0;
+    int nLimiterIter = 3;           //!< MULES controls nLimiterIter
+    scalar deltaT = 0;
+    //- Per patch: 1 where psi's patch field fixesValue() (its values
+    //  enter the local bounds); null for none
+    const std::int8_t* fixesValue = nullptr;
+};
+
+
+//- The face values of OpenFOAM 13's interfaceCompression interpolation
+//  scheme ("interfaceCompression vanLeer cAlpha", interfaceCompression.C):
+//  vanLeer(alpha) + cAlpha*sign(phi)*vff*(1 - vff)*nHatf/|Sf| with vff the
+//  linear interpolate, the compression term 0 on the (non-coupled) boundary
+//  faces, then bounded to [0, 1] (maxMin(0, 1)). The flux of alphaPredictor
+//  is phi times these values. nHatf is interfaceProperties' registered
+//  nHatf.
+struct InterfaceCompressionCall
+{
+    const char* result = nullptr;  //!< surface scalar
+    const char* alpha = nullptr;   //!< vol scalar
+    const char* phi = nullptr;     //!< surface scalar, the face flux
+    const char* nHatf = nullptr;   //!< surface scalar
+    scalar cAlpha = 1;
+
+    //- The linear interpolate vff in the fused form w*(P - N) + N
+    //  computed as fma (OpenFOAM's compiled interpolate) or not
+    bool fusedLinear = true;
+};
+
+
+//- interfaceProperties::calculateK of OpenFOAM 13 without contact-angle
+//  patches: gradAlpha = fvc::grad(alpha, "nHat"), gradAlphaf =
+//  fvc::interpolate(gradAlpha), nHatfv = gradAlphaf/(mag(gradAlphaf) +
+//  deltaN), nHatf = nHatfv & Sf, K = -fvc::div(nHatf)
+struct InterfaceNormalCall
+{
+    const char* alpha = nullptr;  //!< vol scalar
+    const char* nHatf = nullptr;  //!< result: surface scalar
+    const char* K = nullptr;      //!< result: vol scalar; null: not computed
+    scalar deltaN = 0;            //!< interfaceProperties' deltaN
+};
+
+
 //- adjustPhi's sums over the boundary faces (OpenFOAM's adjustPhi)
 struct AdjustPhiResult
 {

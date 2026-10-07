@@ -42,6 +42,11 @@ Usage
 #include "zeroGradientFvPatchFields.H"
 #include "fixedFluxPressureFvPatchScalarField.H"
 #include "calculatedFvPatchFields.H"
+#include "CMULES.H"
+#include "geometricOneField.H"
+#include "dlLibraryTable.H"
+#include "surfaceInterpolationScheme.H"
+#include "interfaceProperties.H"
 #include "OFstream.H"
 
 #include <chrono>
@@ -2021,6 +2026,246 @@ int main(int argc, char* argv[])
             engine->matrixField(id, gpufv::MatrixField::flux, "gpu:pEqn.flux"),
             pEqn.flux()(), o.fluxOperandScale(pEqn));
         engine->destroyMatrix(id);
+    });
+
+
+    // * * * * * * * * * * * * * * * * * MULES * * * * * * * * * * * * * * //
+
+    Info<< nl << "MULES" << endl;
+
+    // MULES::limitCorr + MULES::correct (CMULES) of a volume fraction with
+    // the bounds 0 and 1, as twoPhaseSolver's alphaSolve calls them: a
+    // fraction in [0, 1] with fixed values on the first non-constraint patch
+    // (they enter the local bounds), a correction flux of both signs, and a
+    // time step that makes the limiter act in the cells with the largest
+    // corrections
+    run(o, "MULES::correct", [&]
+    {
+        wordList types
+        (
+            mesh.boundary().size(), calculatedFvPatchScalarField::typeName
+        );
+        bool fixedSet = false;
+        forAll(mesh.boundary(), patchi)
+        {
+            const word& t = mesh.boundaryMesh()[patchi].type();
+            if (polyPatch::constraintType(t))
+            {
+                types[patchi] = t;
+            }
+            else if (!fixedSet)
+            {
+                types[patchi] = "fixedValue";
+                fixedSet = true;
+            }
+        }
+        volScalarField alphaM
+        (
+            IOobject("alphaM", runTime.name(), mesh),
+            mesh,
+            dimensionedScalar(dimless, 0),
+            types
+        );
+        const volVectorField& C = mesh.C();
+        forAll(alphaM, c)
+        {
+            alphaM[c] =
+                0.5 + 0.5*Foam::sin(37*C[c].x() + 23*C[c].y() + 11*C[c].z());
+        }
+        setPatches(alphaM, [](const vector& x)
+        {
+            return 0.5 + 0.5*Foam::cos(17*x.x() + 5*x.y() + 3*x.z());
+        });
+
+        const surfaceScalarField phiBD("phiBD", phi*fvc::interpolate(alphaM));
+        surfaceScalarField phiCorrM("phiCorrM", 0*phi);
+        const surfaceVectorField& Cf = mesh.Cf();
+        auto pattern = [](const scalar flux, const vector& x)
+        {
+            return 0.3*mag(flux)*Foam::sin(13*x.x() - 7*x.y() + 5*x.z());
+        };
+        forAll(phiCorrM, f)
+        {
+            phiCorrM[f] = pattern(phi[f], Cf[f]);
+        }
+        forAll(phiCorrM.boundaryField(), patchi)
+        {
+            scalarField& pf = phiCorrM.boundaryFieldRef()[patchi];
+            const scalarField& pp = phi.boundaryField()[patchi];
+            const vectorField& pCf = Cf.boundaryField()[patchi];
+            forAll(pf, i)
+            {
+                pf[i] = pattern(pp[i], pCf[i]);
+            }
+        }
+
+        // Time step: a correction Courant number of 2 in the cell with the
+        // largest sum of |phiCorr|
+        const scalarField sumMag(fvc::surfaceSum(mag(phiCorrM))().primitiveField());
+        scalar maxRate = 0;
+        forAll(sumMag, c)
+        {
+            maxRate = max(maxRate, sumMag[c]/mesh.V()[c]);
+        }
+        const scalar dt = 2/max(maxRate, vSmall);
+        const scalar rDeltaT = 1.0/dt;
+
+        volScalarField alphaCpu("alphaCpu", alphaM);
+        surfaceScalarField phiCorrCpu("phiCorrCpu", phiCorrM);
+        const MULES::control controls
+        (
+            dictionary(IStringStream("nLimiterIter 5;")())
+        );
+        MULES::limitCorr
+        (
+            controls, rDeltaT, geometricOneField(), alphaCpu, phiBD,
+            phiCorrCpu, zeroField(), oneField(), zeroField()
+        );
+        MULES::correct
+        (
+            rDeltaT, geometricOneField(), alphaCpu, phiCorrCpu, zeroField()
+        );
+
+        const int alphaId = upload(alphaM);
+        upload(phiBD);
+        const int phiCorrId = upload(phiCorrM);
+        std::vector<std::int8_t> fixes(mesh.boundary().size(), 0);
+        forAll(mesh.boundary(), patchi)
+        {
+            fixes[patchi] = alphaM.boundaryField()[patchi].fixesValue();
+        }
+        gpufv::MulesCall call;
+        call.psi = "alphaM";
+        call.phiBD = "phiBD";
+        call.phiCorr = "phiCorrM";
+        call.nLimiterIter = 5;
+        call.deltaT = dt;
+        call.fixesValue = fixes.data();
+        engine->mulesCorrect(call);
+
+        label limited = 0;
+        forAll(phiCorrCpu, f)
+        {
+            if (phiCorrCpu[f] != phiCorrM[f]) limited++;
+        }
+        Info<< "  (" << limited << " of " << phiCorrCpu.size()
+            << " internal faces limited)" << endl;
+        o.field("MULES limited phiCorr", phiCorrId, phiCorrCpu);
+        o.field("MULES corrected psi", alphaId, alphaCpu.internalField());
+    });
+
+    // The interfaceCompression scheme as the package compiled it (run-time
+    // selected from libinterfaceCompression), with a registered nHatf
+    run(o, "interfaceCompression", [&]
+    {
+        libs.open("libinterfaceCompression.so");
+
+        volScalarField alphaI
+        (
+            IOobject("alphaI", runTime.name(), mesh),
+            mesh,
+            dimensionedScalar(dimless, 0),
+            calculatedFvPatchScalarField::typeName
+        );
+        const volVectorField& C = mesh.C();
+        forAll(alphaI, c)
+        {
+            alphaI[c] =
+                0.5 + 0.55*Foam::sin(29*C[c].x() - 17*C[c].y() + 7*C[c].z());
+        }
+        setPatches(alphaI, [](const vector& x)
+        {
+            return 0.5 + 0.5*Foam::sin(11*x.x() + 3*x.y() - 5*x.z());
+        });
+
+        surfaceScalarField nHatf
+        (
+            IOobject("nHatf", runTime.name(), mesh),
+            mesh,
+            dimensionedScalar(dimArea, 0)
+        );
+        const surfaceVectorField& Cf = mesh.Cf();
+        const surfaceScalarField& magSf = mesh.magSf();
+        forAll(nHatf, f)
+        {
+            nHatf[f] = magSf[f]*Foam::cos(5*Cf[f].x() + 9*Cf[f].y() + Cf[f].z());
+        }
+        forAll(nHatf.boundaryField(), patchi)
+        {
+            scalarField& pf = nHatf.boundaryFieldRef()[patchi];
+            forAll(pf, i)
+            {
+                pf[i] = magSf.boundaryField()[patchi][i]*0.5;
+            }
+        }
+
+        tmp<surfaceInterpolationScheme<scalar>> ic
+        (
+            surfaceInterpolationScheme<scalar>::New
+            (
+                mesh, phi, IStringStream("interfaceCompression vanLeer 1")()
+            )
+        );
+        const surfaceScalarField ref("alphaIf", ic().interpolate(alphaI));
+
+        upload(alphaI);
+        upload(nHatf);
+        gpufv::InterfaceCompressionCall call;
+        call.result = "gpu:alphaIf";
+        call.alpha = "alphaI";
+        call.phi = phi.name().c_str();
+        call.nHatf = "nHatf";
+        call.cAlpha = 1;
+        call.fusedLinear = !std::getenv("GPUFV_IC_UNFUSED");
+        const int id = engine->interfaceCompression(call);
+        o.field("interfaceCompression interpolate", id, ref);
+    });
+
+    // interfaceProperties::calculateK as the package compiled it (the
+    // constructor computes nHatf and K)
+    run(o, "interfaceProperties::calculateK", [&]
+    {
+        volScalarField alphaK
+        (
+            IOobject("alphaK", runTime.name(), mesh),
+            mesh,
+            dimensionedScalar(dimless, 0),
+            calculatedFvPatchScalarField::typeName
+        );
+        const volVectorField& C = mesh.C();
+        forAll(alphaK, c)
+        {
+            alphaK[c] =
+                0.5 + 0.5*Foam::tanh(40*(C[c].x() - 0.3*C[c].y() - 0.4*C[c].z()));
+        }
+        setPatches(alphaK, [](const vector& x)
+        {
+            return 0.5 + 0.5*Foam::tanh(40*(x.x() - 0.3*x.y() - 0.4*x.z()));
+        });
+        volScalarField alphaK2("alphaK2", 1 - alphaK);
+
+        IOdictionary props
+        (
+            IOobject
+            (
+                "oracleInterfaceProperties", runTime.constant(), mesh,
+                IOobject::NO_READ, IOobject::NO_WRITE, false
+            ),
+            dictionary(IStringStream("sigma 0.07;")())
+        );
+        const interfaceProperties ip(props, alphaK, alphaK2, U);
+
+        upload(alphaK);
+        gpufv::InterfaceNormalCall call;
+        call.alpha = "alphaK";
+        call.nHatf = "gpu:nHatf";
+        call.K = "gpu:K";
+        call.deltaN = ip.deltaN().value();
+        const int id = engine->interfaceNormal(call);
+        o.field("calculateK nHatf", id, ip.nHatf());
+        // K_ = -fvc::div(nHatf_) (no public accessor)
+        const volScalarField Kref("Kref", -fvc::div(ip.nHatf()));
+        o.field("calculateK K", engine->findField("gpu:K"), Kref);
     });
 
 
