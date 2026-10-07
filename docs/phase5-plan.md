@@ -13,6 +13,18 @@ below as §/H/Q).
 - Later checks: static droplet (Laplace jump σ/R within 1%), rising bubble
   (Hysing et al. 2009, case 1).
 
+## Progress (2026-10-07)
+
+- **Done and oracle-checked bitwise:** `Engine::mulesCorrect`, `Engine::interfaceCompression`, `Engine::interfaceNormal` (docs/status.md, Phase 5).
+- **Spec of the rest of the VoF step** for damBreakLaminar: `docs/phase5-vof-step-spec.md`. What it changes in this plan:
+  - **MULES:** damBreak uses `MULES { nIter 10; tolerance 1e-2; }`. The limiter's tolerance and early-exit path must be added to `mulesCorrect` (H43, Q12).
+  - **Sub-cycling:** damBreak has nSubCycles 1, so no sub-cycling. EB_3D_coarse has 3.
+  - **Mesh:** damBreak is 5 blocks, so p_rgh goes to AmgX, not GMG (H37).
+  - **Atmosphere p_rgh BC:** **prghTotalPressure**, a new BC type for the GPU (totalPressure's ρ branch minus ρ_b(g·Cf − ghRef)).
+  - **Pressure equation:** negated laplacian; phi = phiHbyA **+** flux; U from reconstruct((phig + flux)/rAUf) (H22, H23).
+  - **relax(1)** under UFinal is not a no-op (H24).
+  - **New in-place candidate (Q7):** directionMixed's `transform(I − valueFraction, gradValue)`. It can only matter on inclined patches (inferred), not on the user's box domains.
+
 ## What exists already
 
 - **Operators:** interpolation upwind, linear, linearUpwind and vanLeer; fvm ddt/div/laplacian/Sp/Su/SuSp; surfaceIntegrate, grad, flux, ddtCorr; field algebra (fieldOp).
