@@ -38,6 +38,8 @@ step "PISO cavity vs foamRun (Phase 4 gate)" \
     bash "$GPUFV_ROOT/tests/run_piso.sh"
 step "VoF damBreak vs foamRun (Phase 5 gate, 80 steps)" \
     bash "$GPUFV_ROOT/tests/run_dambreak.sh" 0.2 1
+step "beamWeldFoam physics vs one EB_3D_coarse step (Phase 6)" \
+    bash "$GPUFV_ROOT/tests/run_beam_check.sh"
 step "Isolation" \
     "$GPUFV_ROOT/scripts/check_isolation.sh"
 

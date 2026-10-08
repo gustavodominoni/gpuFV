@@ -6,15 +6,22 @@ Application
 
 Description
     Checks the engine's beamWeldFoam physics against the fields an
-    unmodified beamWeldFoam run wrote (binary, so exact): for each selected
-    time, the heat source computed on the GPU from the written
-    alpha.phase1 at that time against the written sourceTerm.
+    unmodified beamWeldFoam run wrote (binary, so exact), for each selected
+    time t whose previous time directory is the start of the same step:
+    - sourceTerm (heatSource.C) from alpha.phase1 at t (beamWeldFoam
+      computes it after the alpha step, from the alpha it writes) and the
+      exact time value (uniform/time);
+    - updateProperties' cp, kappa, TSolidus, TLiquidus, LatentHeat, beta
+      and rhok from alpha at t and epsilon1 and Temperature at the previous
+      time.
 
-    beamWeldFoam computes sourceTerm in prePredictor from alpha after the
-    alpha step, which is the alpha it writes at the end of the step.
+    Environment: GPUFV_PROPERTIES_STATE=written reads the previous time's
+    epsilon1; by default epsilon1 is the constructor's (from Temperature
+    and alpha), as in the first step after a (re)start.
+    GPUFV_BEAMCHECK_VERBOSE=1 prints the first differing cells.
 
 Usage
-    gpuFVBeamCheck -case <case> -time <t>
+    gpuFVBeamCheck -case <case> -time <t>     (tests/run_beam_check.sh)
 
 \*---------------------------------------------------------------------------*/
 
@@ -74,6 +81,16 @@ label compare(gpufv::Engine& e, const char* gpuName, const volScalarField& ref)
         maxRef = max(maxRef, mag(ref[celli]));
         if (ref[celli] != g[celli])
         {
+            if (nDiffer < 3 && std::getenv("GPUFV_BEAMCHECK_VERBOSE"))
+            {
+                char buf[160];
+                std::snprintf
+                (
+                    buf, sizeof(buf), "    cell %d: written %.17g gpu %.17g",
+                    int(celli), ref[celli], g[celli]
+                );
+                Info<< buf << endl;
+            }
             nDiffer++;
             maxDiff = max(maxDiff, mag(ref[celli] - g[celli]));
         }
@@ -247,10 +264,8 @@ label checkProperties
     op(e, FieldOp::maxZero, "rhok.m", "rhok.x");
     op(e, FieldOp::oneMinus, "rhok.gpu", "rhok.m");
 
-    // Gated: the fields of alpha alone (bitwise). Reported only: cp, kappa
-    // and rhok, which the written step evaluated with epsilon1 and T from
-    // neither the step's start nor its end (recomputed inside the
-    // thermophysical predictor; docs/phase6 spec)
+    // Bitwise. cp, kappa and rhok need the previous time directory to be
+    // the step's start (tests/run_beam_check.sh builds such a case)
     label failures = 0;
     for
     (
@@ -258,7 +273,8 @@ label checkProperties
         {
             std::pair<const char*, const char*>{"TSolidus.gpu", "TSolidus"},
             {"TLiquidus.gpu", "TLiquidus"}, {"LatentHeat.gpu", "LatentHeat"},
-            {"beta.gpu", "beta"}
+            {"beta.gpu", "beta"}, {"cp.gpu", "cp"}, {"kappa.gpu", "kappa"},
+            {"rhok.gpu", "rhok"}
         }
     )
     {
@@ -268,23 +284,6 @@ label checkProperties
             mesh
         );
         failures += compare(e, p.first, ref);
-    }
-    Info<< "  (report only)" << endl;
-    for
-    (
-        const auto& p :
-        {
-            std::pair<const char*, const char*>{"cp.gpu", "cp"},
-            {"kappa.gpu", "kappa"}, {"rhok.gpu", "rhok"}
-        }
-    )
-    {
-        const volScalarField ref
-        (
-            IOobject(p.second, now.name(), mesh, IOobject::MUST_READ),
-            mesh
-        );
-        compare(e, p.first, ref);
     }
     return failures;
 }
