@@ -127,6 +127,21 @@ Re-measure after each item and append to `benchmarks/results.csv`.
 - **FP32 multigrid** may stall at 1e-12 normalised residuals; the outer FP64 Krylov solver must carry the last digits. Test on the dumped systems first.
 - **Graphs and conditional nodes need CUDA ≥ 12.3.** The toolkit here is 12.4; check the driver's support (552.74).
 
+## 7a. User's answers (2026-10-08, end of day)
+
+1. **Rounding policy:** accepted, as long as the simulation stays usable for real cases. Operationally:
+   - every §5 gate holds;
+   - the 1 ms melt run against the user's CPU run keeps the melt-pool size within one cell and peak T within ~1%;
+   - ε-iteration counts per step keep the same distribution.
+   - A change that fails the melt-metric check is reverted or put behind an option, whatever speed it gains.
+2. **Speed reference:** an 8-rank EB_3D_coarse CPU baseline on 2026-10-09, if it takes about 30 minutes. Proposal: 200 niced steps from the user's 0.058 on 8 ranks (scripts/dump_systems.sh with ranks 8 has the decomposition logic). This is roughly 3–5 minutes at the user's 6-rank speed, plus decomposition, so well inside 30 minutes. Report the s/step.
+3. **Order:** pressure first. One alternative worth considering: do P5's cheap sync removals (the heat-source count, batched log readbacks) in the first hour as well. They are small, low-risk and make the P0 trace cleaner.
+4. **Mixed precision: proposal.** Treat it as an experiment inside P1's offline study, not a commitment:
+   - Run the dumped p_rgh systems with an FP32 multigrid preconditioner inside the FP64 Krylov solver, against all-FP64.
+   - Adopt it for milestone 1 only if it (a) reaches the same 1e-12 normalised residual on every dumped system, (b) saves ≥ 30% of the pressure-solve time, and (c) passes the 1 ms melt-metric check.
+   - Otherwise defer it to after milestone 1.
+   - FP32 in the physics kernels (P6) stays out of milestone 1.
+
 ## 7. Questions for the user (review on 2026-10-09)
 
 1. **Rounding policy for the release build.** Today it mostly reproduces OpenFOAM's rounding, so results match to round-off. Fusing and reordering kernels, and FP32 preconditioning, will move results by round-off amounts and solver paths (as multicolour DILU already does). Is that acceptable if all the gates above hold? (The oracle build stays bitwise for the operators.)
