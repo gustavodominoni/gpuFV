@@ -122,10 +122,10 @@ struct FieldOpCall
 //  psiMax, psiMin) of OpenFOAM 13 (CMULESTemplates.C, MULESlimiter.C) for
 //  a volume fraction without sources, with uniform bounds and the default
 //  MULES controls (globalBounds, extremaCoeff, boundaryExtremaCoeff,
-//  smoothingCoeff and tolerance 0): limits phiCorr in place (internal and
-//  boundary values) and corrects psi's internal values with Euler time
-//  stepping (rDeltaT = 1/deltaT). The caller evaluates psi's boundary
-//  conditions afterwards, as MULES::correct does.
+//  smoothingCoeff) apart from nIter and tolerance: limits phiCorr in place
+//  (internal and boundary values) and corrects psi's internal values with
+//  Euler time stepping (rDeltaT = 1/deltaT). The caller evaluates psi's
+//  boundary conditions afterwards, as MULES::correct does.
 struct MulesCall
 {
     const char* psi = nullptr;      //!< vol scalar, corrected in place
@@ -133,7 +133,12 @@ struct MulesCall
     const char* phiCorr = nullptr;  //!< surface scalar, limited in place
     scalar psiMax = 1;
     scalar psiMin = 0;
-    int nLimiterIter = 3;           //!< MULES controls nLimiterIter
+    int nLimiterIter = 3;           //!< MULES controls nIter
+    //- MULES controls tolerance (0 when nIter is 1, as MULES::control
+    //  sets it): with tolerance > 0 the passes stop once the largest
+    //  |change of lambda|*res falls below it, res = |phiCorr|/(V/deltaT)
+    //  over the faces where res exceeds it (MULESlimiter.C)
+    scalar tolerance = 0;
     scalar deltaT = 0;
     //- Per patch: 1 where psi's patch field fixesValue() (its values
     //  enter the local bounds); null for none

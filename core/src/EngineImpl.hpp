@@ -272,7 +272,7 @@ public:
 
         AdjustPhiResult adjustPhi(int phi, const std::int8_t* fixed) override;
 
-        void mulesCorrect(const MulesCall& call) override;
+        int mulesCorrect(const MulesCall& call) override;
 
         int interfaceCompression(const InterfaceCompressionCall& call) override;
 
@@ -283,6 +283,9 @@ public:
         ContinuityErrors continuityErrors(int phi, scalar deltaT) override;
 
 private:
+
+        //- max(x[0..n)) to the host (synchronises the stream); n > 0
+        scalar deviceMax(const scalar* x, label n);
 
         //- Work memory of the flux helpers
         DeviceBuffer<std::int8_t> patchFlags_;

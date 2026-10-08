@@ -569,7 +569,43 @@ AdjustPhiResult EngineImpl::adjustPhi(const int phiId, const std::int8_t* fixed)
 
 // * * * * * * * * * * * * * * * * * * MULES  * * * * * * * * * * * * * * * //
 
-void EngineImpl::mulesCorrect(const MulesCall& call)
+scalar EngineImpl::deviceMax(const scalar* x, const label n)
+{
+    maxResult_.resize(1);
+    std::size_t tmpBytes = 0;
+    GPUFV_CUDA_CHECK
+    (
+        cub::DeviceReduce::Max
+        (
+            nullptr, tmpBytes, x, maxResult_.data(), n, stream_
+        )
+    );
+    if (maxTemp_.size() < tmpBytes)
+    {
+        maxTemp_.resize(tmpBytes);
+    }
+    GPUFV_CUDA_CHECK
+    (
+        cub::DeviceReduce::Max
+        (
+            maxTemp_.data(), tmpBytes, x, maxResult_.data(), n, stream_
+        )
+    );
+    scalar r = 0;
+    GPUFV_CUDA_CHECK
+    (
+        cudaMemcpyAsync
+        (
+            &r, maxResult_.data(), sizeof(scalar), cudaMemcpyDeviceToHost,
+            stream_
+        )
+    );
+    GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream_));
+    return r;
+}
+
+
+int EngineImpl::mulesCorrect(const MulesCall& call)
 {
     requireMesh("mulesCorrect");
     GPUFV_CUDA_CHECK(cudaSetDevice(device_));
@@ -640,6 +676,14 @@ void EngineImpl::mulesCorrect(const MulesCall& call)
     fv::ScratchPool::Handle hFaces = scratch_.acquire(std::size_t(nI) + nB);
     scalar* lambdaIn = hFaces.data();
     scalar* lambdaB = lambdaIn + nI;
+
+    // The convergence test (tolerance > 0): per face |delta lambda|*res
+    const scalar tol = call.tolerance;
+    fv::ScratchPool::Handle hRes =
+        scratch_.acquire(tol > 0 ? std::size_t(nI) + nB : 1);
+    scalar* dIn = hRes.data();
+    scalar* dB = dIn + nI;
+    int passes = 0;
 
     // limitCorr: lambda = 1; MULES::limiter, local bounds (globalBounds no):
     // per cell, its faces in ascending order as OpenFOAM's face loops reach
@@ -755,7 +799,10 @@ void EngineImpl::mulesCorrect(const MulesCall& call)
             stream_
         );
 
-        // Internal faces; boundary faces (non-coupled): outlet faces only
+        // Internal faces; boundary faces (non-coupled): outlet faces only.
+        // With a tolerance, each face's |lambda - lambda0|*res where
+        // res = |phiCorr|/phiCorrNorm > tol (else 0), phiCorrNorm =
+        // V*rDeltaT and its min over the two cells of an internal face
         parallelFor
         (
             nI,
@@ -763,10 +810,23 @@ void EngineImpl::mulesCorrect(const MulesCall& call)
             {
                 const label own = m.owner[f];
                 const label nei = m.neighbour[f];
-                lambdaIn[f] =
+                const scalar l0 = lambdaIn[f];
+                const scalar l =
                     pcIn[f] > 0
                   ? ofMinS(lambdap[own], lambdam[nei])
                   : ofMinS(lambdam[own], lambdap[nei]);
+                lambdaIn[f] = l;
+                if (tol > 0)
+                {
+                    const scalar res =
+                        ::fabs(pcIn[f])
+                       /ofMinS
+                        (
+                            __dmul_rn(m.V[own], rDeltaT),
+                            __dmul_rn(m.V[nei], rDeltaT)
+                        );
+                    dIn[f] = res > tol ? __dmul_rn(::fabs(l - l0), res) : 0.0;
+                }
             },
             stream_
         );
@@ -775,6 +835,10 @@ void EngineImpl::mulesCorrect(const MulesCall& call)
             nB,
             [=] __device__ (const label b)
             {
+                if (tol > 0)
+                {
+                    dB[b] = 0;
+                }
                 if (m.boundaryFaceEmpty[b])
                 {
                     return;
@@ -782,11 +846,28 @@ void EngineImpl::mulesCorrect(const MulesCall& call)
                 if (bdB[b] + pcB[b] > smallSqr)
                 {
                     const label c = m.owner[nI + b];
-                    lambdaB[b] = pcB[b] > 0 ? lambdap[c] : lambdam[c];
+                    const scalar l0 = lambdaB[b];
+                    const scalar l = pcB[b] > 0 ? lambdap[c] : lambdam[c];
+                    lambdaB[b] = l;
+                    if (tol > 0)
+                    {
+                        const scalar res =
+                            ::fabs(pcB[b])/__dmul_rn(m.V[c], rDeltaT);
+                        if (res > tol)
+                        {
+                            dB[b] = __dmul_rn(::fabs(l - l0), res);
+                        }
+                    }
                 }
             },
             stream_
         );
+
+        passes = j + 1;
+        if (tol > 0 && deviceMax(dIn, nI + nB) < tol)
+        {
+            break;
+        }
     }
 
     // phiCorr *= lambda; then MULES::correct: psi = (rDeltaT*psi -
@@ -834,6 +915,7 @@ void EngineImpl::mulesCorrect(const MulesCall& call)
         },
         stream_
     );
+    return passes;
 }
 
 

@@ -2110,48 +2110,71 @@ int main(int argc, char* argv[])
         const scalar dt = 2/max(maxRate, vSmall);
         const scalar rDeltaT = 1.0/dt;
 
-        volScalarField alphaCpu("alphaCpu", alphaM);
-        surfaceScalarField phiCorrCpu("phiCorrCpu", phiCorrM);
-        const MULES::control controls
-        (
-            dictionary(IStringStream("nLimiterIter 5;")())
-        );
-        MULES::limitCorr
-        (
-            controls, rDeltaT, geometricOneField(), alphaCpu, phiBD,
-            phiCorrCpu, zeroField(), oneField(), zeroField()
-        );
-        MULES::correct
-        (
-            rDeltaT, geometricOneField(), alphaCpu, phiCorrCpu, zeroField()
-        );
-
-        const int alphaId = upload(alphaM);
         upload(phiBD);
-        const int phiCorrId = upload(phiCorrM);
         std::vector<std::int8_t> fixes(mesh.boundary().size(), 0);
         forAll(mesh.boundary(), patchi)
         {
             fixes[patchi] = alphaM.boundaryField()[patchi].fixesValue();
         }
-        gpufv::MulesCall call;
-        call.psi = "alphaM";
-        call.phiBD = "phiBD";
-        call.phiCorr = "phiCorrM";
-        call.nLimiterIter = 5;
-        call.deltaT = dt;
-        call.fixesValue = fixes.data();
-        engine->mulesCorrect(call);
 
-        label limited = 0;
-        forAll(phiCorrCpu, f)
+        // The limiter with a fixed number of passes (nLimiterIter), and with
+        // the MULES sub-dictionary's tolerance and early exit (damBreak's
+        // controls)
+        auto check = [&]
+        (
+            const word& tag,
+            const char* controlsDict,
+            const int nIter,
+            const scalar tol
+        )
         {
-            if (phiCorrCpu[f] != phiCorrM[f]) limited++;
-        }
-        Info<< "  (" << limited << " of " << phiCorrCpu.size()
-            << " internal faces limited)" << endl;
-        o.field("MULES limited phiCorr", phiCorrId, phiCorrCpu);
-        o.field("MULES corrected psi", alphaId, alphaCpu.internalField());
+            volScalarField alphaCpu("alphaCpu" + tag, alphaM);
+            surfaceScalarField phiCorrCpu("phiCorrCpu" + tag, phiCorrM);
+            IStringStream controlsStream(controlsDict);
+            const dictionary controlsDictionary(controlsStream);
+            const MULES::control controls(controlsDictionary);
+            MULES::limitCorr
+            (
+                controls, rDeltaT, geometricOneField(), alphaCpu, phiBD,
+                phiCorrCpu, zeroField(), oneField(), zeroField()
+            );
+            MULES::correct
+            (
+                rDeltaT, geometricOneField(), alphaCpu, phiCorrCpu, zeroField()
+            );
+
+            volScalarField alphaG("alphaG" + tag, alphaM);
+            surfaceScalarField phiCorrG("phiCorrG" + tag, phiCorrM);
+            const int alphaId = upload(alphaG);
+            const int phiCorrId = upload(phiCorrG);
+            gpufv::MulesCall call;
+            call.psi = alphaG.name().c_str();
+            call.phiBD = "phiBD";
+            call.phiCorr = phiCorrG.name().c_str();
+            call.nLimiterIter = nIter;
+            call.tolerance = tol;
+            call.deltaT = dt;
+            call.fixesValue = fixes.data();
+            const int passes = engine->mulesCorrect(call);
+
+            label limited = 0;
+            forAll(phiCorrCpu, f)
+            {
+                if (phiCorrCpu[f] != phiCorrM[f]) limited++;
+            }
+            Info<< "  (" << controlsDict << ": " << limited << " of "
+                << phiCorrCpu.size() << " internal faces limited, "
+                << passes << " GPU passes)" << endl;
+            o.field("MULES" + tag + " limited phiCorr", phiCorrId, phiCorrCpu);
+            o.field
+            (
+                "MULES" + tag + " corrected psi", alphaId,
+                alphaCpu.internalField()
+            );
+        };
+        check("", "nLimiterIter 5;", 5, 0);
+        check(" tol", "MULES { nIter 10; tolerance 1e-2; }", 10, 1e-2);
+        check(" tol-4", "MULES { nIter 10; tolerance 1e-4; }", 10, 1e-4);
     });
 
     // The interfaceCompression scheme as the package compiled it (run-time

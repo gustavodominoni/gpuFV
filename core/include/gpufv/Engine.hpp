@@ -175,8 +175,9 @@ public:
             const std::int8_t* patchMask
         ) = 0;
 
-        //- OpenFOAM's MULES::correct with the limiter (see MulesCall)
-        virtual void mulesCorrect(const MulesCall& call) = 0;
+        //- OpenFOAM's MULES::correct with the limiter (see MulesCall);
+        //  returns the number of limiter passes run
+        virtual int mulesCorrect(const MulesCall& call) = 0;
 
         //- Face values of the interfaceCompression scheme (see
         //  InterfaceCompressionCall); returns the result field's id
