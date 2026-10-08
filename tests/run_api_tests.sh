@@ -3,13 +3,13 @@
 # check that the fields written by a pass-through GPU run are identical to
 # what OpenFOAM itself writes after reading the same input.
 #
-#   tests/run_api_tests.sh [case]   (default: LasSim_1_45x45x180)
+#   tests/run_api_tests.sh [case]   (default: EB_3D_coarse)
 set -euo pipefail
 
 GPUFV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$GPUFV_ROOT/etc/env.sh"
 
-case_name="${1:-LasSim_1_45x45x180}"
+case_name="${1:-EB_3D_coarse}"
 work="$GPUFV_ROOT/build/tests/work"
 rm -rf "$work"
 mkdir -p "$work"

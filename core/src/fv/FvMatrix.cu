@@ -219,11 +219,12 @@ void relaxN
 
             D[c] = d;
 
-            // S += (D - D0)*psi
+            // S += (D - D0)*psi: the product is a separate field in
+            // OpenFOAM, so it is rounded before the sum (no FMA)
             const scalar dD = d - D0;
             for (int j = 0; j < N; j++)
             {
-                S[j*nC + c] += dD*psi[j*nC + c];
+                S[j*nC + c] += __dmul_rn(dD, psi[j*nC + c]);
             }
         },
         stream
@@ -704,7 +705,8 @@ void FvMatrix::addSource
             nCmpt_*nC,
             [=] __device__ (const label i)
             {
-                S[i] = S[i] - m.V[i % nC]*su[i];
+                // V*su is a separate field in OpenFOAM: no FMA
+                S[i] = S[i] - __dmul_rn(m.V[i % nC], su[i]);
             },
             stream
         );
@@ -717,7 +719,7 @@ void FvMatrix::addSource
             nCmpt_*nC,
             [=] __device__ (const label i)
             {
-                S[i] = S[i] + m.V[i % nC]*su[i];
+                S[i] = S[i] + __dmul_rn(m.V[i % nC], su[i]);
             },
             stream
         );

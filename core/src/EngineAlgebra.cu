@@ -378,6 +378,55 @@ int EngineImpl::fieldOp(const FieldOpCall& call)
             return r;
         }
 
+        case FieldOp::mag:
+        {
+            if (a.nCmpt != 3)
+            {
+                throw Error
+                (
+                    ErrorCode::invalidArgument,
+                    "fieldOp mag: " + a.name + " is not a vector field"
+                );
+            }
+            const int r = resultField
+            (
+                call.result,
+                a.isVol() ? FieldKind::volScalar : FieldKind::surfaceScalar,
+                {&a}
+            );
+            Field& R = field(r);
+            for (int loc = 0; loc < 2; loc++)
+            {
+                const label n = loc == 0 ? a.nInternal : a.nBoundary;
+                if (n == 0)
+                {
+                    continue;
+                }
+                const scalar* v = loc == 0 ? a.internal.data() : a.boundary.data();
+                scalar* m = loc == 0 ? R.internal.data() : R.boundary.data();
+                parallelFor
+                (
+                    n,
+                    [=] __device__ (const label i)
+                    {
+                        const scalar x = v[i];
+                        const scalar y = v[std::size_t(n) + i];
+                        const scalar z = v[std::size_t(2)*n + i];
+                        m[i] = ::sqrt
+                        (
+                            __dadd_rn
+                            (
+                                __dadd_rn(__dmul_rn(x, x), __dmul_rn(y, y)),
+                                __dmul_rn(z, z)
+                            )
+                        );
+                    },
+                    stream_
+                );
+            }
+            return r;
+        }
+
         case FieldOp::dotInterpolate:
         {
             if (a.kind != FieldKind::volVector && a.kind != FieldKind::volTensor)

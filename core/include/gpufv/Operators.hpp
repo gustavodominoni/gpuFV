@@ -108,7 +108,9 @@ enum class FieldOp : std::int32_t
     oneMinus,          //!< 1 - a, a scalar
     divide,            //!< a/b, b scalar
     clamp01,           //!< min(max(a, 0), 1), a scalar
-    maxZero            //!< max(a, 0), a scalar
+    maxZero,           //!< max(a, 0), a scalar
+    mag                //!< mag(a) = sqrt((x*x + y*y) + z*z), a vector,
+                       //   every operation rounded (no FMA)
 };
 
 struct FieldOpCall
@@ -258,6 +260,51 @@ struct BeamThermoCall
     scalar small = 0;       //!< OpenFOAM's small (DBL_EPSILON)
     bool latentLinearisation = true;
     bool evaporationLinearisation = true;
+};
+
+//- beamWeldFoam's pointwise momentum fields (updateProperties.C's mask,
+//  momentumPredictor.C), every operation rounded on its own, internal and
+//  boundary values unless stated:
+//    epsilon1mask = (epsilonAverage <= maskThreshold) ? 0 : epsilon
+//                   (internal; boundary values 0)
+//    DC           = (DarcyLarge*sqr(1 - mask))/((mask*(mask*mask)) + DarcySmall)
+//    magGradAlpha = mag(gradAlpha)
+//    nHatM        = gradAlpha/(magGradAlpha + deltaN)   (per component)
+//    Marangoni    = (dsigmadT*(gradT - nHatM*(nHatM & gradT)))*magGradAlpha
+//    pVap         = ((min(max(r, 0), 1)*pVapFactor)*p0)*exp(X)
+//  with r = (T - TvapLow)/TSmooth, X = LM*((T - Tvap)/((R*T)*Tvap)) and
+//  a & b = ((ax*bx) + (ay*by)) + (az*bz). epsilonAverage is
+//  fvc::average(epsilon) (Fvc::averageVol). The damper is 1 (damperSwitch
+//  off). Result fields are created on first use.
+struct BeamMomentumCall
+{
+    // Inputs
+    const char* epsilon = nullptr;         //!< vol scalar
+    const char* epsilonAverage = nullptr;  //!< vol scalar
+    const char* gradAlpha = nullptr;       //!< vol vector
+    const char* gradT = nullptr;           //!< vol vector (previous step's)
+    const char* T = nullptr;               //!< vol scalar
+
+    // Outputs
+    const char* mask = "epsilon1mask";
+    const char* DC = "DC";
+    const char* magGradAlpha = "magGradAlpha";
+    const char* Marangoni = "Marangoni";   //!< vol vector
+    const char* pVap = "pVap";
+
+    // Constants
+    scalar maskThreshold = 0.95;
+    scalar DarcyLarge = 1e6;
+    scalar DarcySmall = 1e-12;
+    scalar deltaN = 0;
+    scalar dsigmadT = 0;
+    scalar TvapLow = 0;       //!< Tvap - TSmooth/2.0
+    scalar TSmooth = 50;
+    scalar Tvap = 0;
+    scalar R = 8.314;
+    scalar LM = 0;            //!< LatentHeatVap*Mm
+    scalar pVapFactor = 0.54;
+    scalar p0 = 0;
 };
 
 //- beamWeldFoam's epsilon update at the end of an epsilon-corrector

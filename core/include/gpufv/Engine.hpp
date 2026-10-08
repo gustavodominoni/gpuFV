@@ -221,6 +221,9 @@ public:
         //  BeamThermoCall)
         virtual void beamThermoSources(const BeamThermoCall& call) = 0;
 
+        //- beamWeldFoam's momentum-equation fields (see BeamMomentumCall)
+        virtual void beamMomentumSources(const BeamMomentumCall& call) = 0;
+
         //- beamWeldFoam's epsilon update; returns the residual (see
         //  BeamEpsilonCall; synchronises the stream)
         virtual scalar beamEpsilonUpdate(const BeamEpsilonCall& call) = 0;

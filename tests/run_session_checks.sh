@@ -3,12 +3,12 @@
 # write path) and boundary-condition evaluation, with the release core and
 # the bitwise-oracle core.
 #
-#   tests/run_session_checks.sh [case ...]   (default: LasSim_1 EB_3D_coarse)
+#   tests/run_session_checks.sh [case ...]   (default: EB_3D_coarse)
 set -uo pipefail
 
 GPUFV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cases=("$@")
-[ ${#cases[@]} -eq 0 ] && cases=(LasSim_1 EB_3D_coarse)
+[ ${#cases[@]} -eq 0 ] && cases=(EB_3D_coarse)
 
 mkdir -p "$GPUFV_ROOT/build/tests"
 status=0

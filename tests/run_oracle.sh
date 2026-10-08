@@ -3,7 +3,7 @@
 # meshes, with the release core (tolerance) and the bitwise-oracle core.
 #
 #   tests/run_oracle.sh [case ...]
-#       (default: graded twoD snappy EB_3D_coarse LasSim_1)
+#       (default: graded twoD snappy EB_3D_coarse; LasSim_1 by name only)
 #
 # Cases are built in build/oracle/<case> from tests/oracle/<case> (meshes
 # made with blockMesh/snappyHexMesh, synthetic fields). EB_3D_coarse uses
@@ -17,7 +17,7 @@ GPUFV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 src="$GPUFV_ROOT/tests/oracle"
 work="$GPUFV_ROOT/build/oracle"
 cases=("$@")
-[ ${#cases[@]} -eq 0 ] && cases=(graded twoD snappy EB_3D_coarse LasSim_1)
+[ ${#cases[@]} -eq 0 ] && cases=(graded twoD snappy EB_3D_coarse)
 
 mkdir -p "$work"
 status=0

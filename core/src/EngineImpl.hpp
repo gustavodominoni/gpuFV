@@ -292,6 +292,8 @@ public:
 
         void beamThermoSources(const BeamThermoCall& call) override;
 
+        void beamMomentumSources(const BeamMomentumCall& call) override;
+
         scalar beamEpsilonUpdate(const BeamEpsilonCall& call) override;
 
         CourantNumber courantNumber(int phi, scalar deltaT) override;

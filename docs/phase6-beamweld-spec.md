@@ -10,6 +10,22 @@ Traced on 2026-10-08 by the read-only source agent (openfoam-reader) from the be
   - sourceTerm is within 1 ulp (2e-17 relative; CUDA exp vs glibc, H51/Q16), with the same 5907 nonzero cells.
 - **H48 confirmed:** on the user's 0.059 restart, the written fields 5 steps later cannot reproduce cp/kappa/rhok from the written epsilon1, because the constructor replaced it.
 - The heat source (H59) currently uses CUDA exp on the device (1 ulp), not the host route.
+- **thermophysicalPredictor checked on step 61** (gpuFVBeamCheck, in run_beam_check):
+  - an OpenFOAM replica of the first-iteration TEqn, built in the check from the same fields with OpenFOAM's operators, reproduces beamWeldFoam's written Temperature **bitwise** after its own PBiCGStab DILU solve. §7 is therefore complete for a step without phase change or evaporation;
+  - the engine's TEqn (relaxed, iteration 1) is **bitwise** equal to it: diag, upper, lower, source, and the internal and boundary coefficients of every patch;
+  - ViscousDissipation, TRHS, Qv and epsilon1 are bitwise; T is within 1.6e-10 and gradT within 1.6e-9 relative at tolerance 1e-12, and within 9.7e-13 and 9.4e-12 at 1e-16 (H64: the multicolour DILU path converges at a half step where OpenFOAM's does not);
+  - on this step ε stays 0, no cell is near the solidus (max T 330 K) and Qv = 0, so the latent and evaporation linearisations are exercised only with zero coefficients.
+- **Melting step checked** (`reference/EB_3D_coarse_melt`, from `scripts/melt_pair.sh`): a serial restart of beamWeldFoam from the user's t = 0.059, writing every step with writePrecision 17. The check uses the second step after the restart, 0.05900015791 → 0.05900031722 (max T 3730 K, 6 ε iterations, evaporation active):
+  - the check's CPU replica runs the whole ε-corrector loop with OpenFOAM's operators and reproduces beamWeldFoam's written Temperature and epsilon1 **bitwise**. §7 is complete, including the latent and evaporation linearisations;
+  - the engine's first relaxed TEqn is bitwise in diag, upper, lower and every boundary coefficient. 6 source values differ by 1 ulp (Qv's CUDA exp, H51);
+  - the engine takes the same 6 ε iterations, and its residual matches to 7 digits;
+  - with both linear solvers at 1e-16, engine T = replica T to 6.5e-12 relative and ε to 7.9e-15;
+  - at the case's tolerance (1e-12), engine T differs from the written T by 5.5e-8 relative. That is beamWeldFoam's own noise floor: the replica solved to 1e-16 moves 3.6e-8 from the written T. The latent linearisation makes the normFactor large (4.8e8), so a 1e-13 normalised residual allows ~1e-4 K;
+  - momentum sources: DC and pVap are bitwise (pVap includes exp). Marangoni agrees to 3.5e-16 relative (1–2 ulp; `&` or mag in OpenFOAM's FMA library, the open part of Q15).
+- **Gates** (run_beam_check): the matrix must be bitwise, with the source allowed 1e-15; the ε iteration counts must be equal; engine against replica at 1e-16, T 1e-10; against the written fields, solver noise floor bounds (T 2e-7, gradT 1e-6, TRHS 1e-7, Qv 1e-5).
+- **H66.** `uniform/time`'s `deltaT` and `deltaT0` are written with writePrecision digits (10 here), unlike `value`. Step 61's exact Δt is 1.2·Δt(step 60) (adjustDeltaT at Co ≈ 0, writeControl timeStep), with Δt(step 60) taken from the dump's full-precision `system` file. run_beam_check passes it as `GPUFV_DELTAT`.
+- **H67.** The normalised residual's normFactor uses gAverage(ψ), which OpenFOAM sums sequentially. For TEqn the terms |Aψ − sumA·avg| are differences of numbers about the size of the ddt diagonal times T, so the engine's tree-summed average moves the initial residual by about 2.6e-7 relative (0.04183630463 vs 0.04183631544) on a bitwise-identical matrix. Matching would need OpenFOAM's sequential order for the sum of ψ.
+- **Engine fix (2026-10-08):** fvMatrix relax `S += (D − D0)·ψ` and the source updates `S ± V·su` were contracted into FMAs in the release build. OpenFOAM computes those products as separate fields, so the products are now rounded first (`__dmul_rn`).
 
 **Path prefixes**
 - `BWF\` = `\\wsl.localhost\Ubuntu-26.04\home\gustavodominoni\OpenFOAM\gustavodominoni-13\beamWeldFoam\applications\solvers\beamWeldFoam\`
@@ -294,8 +310,8 @@ Unchanged from Phase 5: rAU/rAUf, HbyA, phiHbyA with ddtCorr, no adjustPhi, cons
 
 - **Q15. Answered:** no FMA in libbeamWeldFoam.so (see Status). Remaining: `LD_DEBUG=bindings` for weak instances of `mag`, `&`, `&&` on GeometricField\<vector/tensor\>.
 - **Q16.** glibc exp vs CUDA exp on the pVap/Qv argument range (X ≈ −280…0) and the beam's; port glibc's e_exp (FMA variant) if they differ. Oracle: BeamProfile in written directories.
-- **Q17. Partly answered** (see Status). Remaining with the step 60/61 pair: DC, Marangoni, pVap, ViscousDissipation, TRHS, Qv, T, ε, gradT.
-- **Q18.** In the melting regime, ε iterations per step on the GPU vs OpenFOAM (6 at t = 0.059); does multicolour DILU flip phaseChange flags or the count?
+- **Q17. Mostly answered** (see Status). ViscousDissipation, TRHS, Qv, T, ε, gradT, DC, Marangoni and pVap are done on a heating step and a melting step. Remaining: the momentum matrix (UEqn with Sp(DC) and the Marangoni source), and the pressure corrector (phig with rhok, p).
+- **Q18. Answered for one melting step:** 6 ε iterations on both. A difference in count stays possible near the 1e-9 exit (the residual here is 4.69e-10).
 - **Q19.** Confirm gpuFV's totalPressure takes the tangentialVelocity branch (signed zeros only).
 - **Q20.** Confirm the step-1 ε₀ rule (H58) with a dump of `epsilon1_0` or ddte1 at the first write.
 - **Q21.** The user's reference run is on 6 ranks (not bitwise against serial); Phase 6 validation needs a serial OpenFOAM reference in the melting regime (user's go-ahead).

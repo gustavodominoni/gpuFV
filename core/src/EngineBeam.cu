@@ -319,6 +319,153 @@ void EngineImpl::beamThermoSources(const BeamThermoCall& call)
 }
 
 
+void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
+{
+    requireMesh("beamMomentumSources");
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    const char* what = "beamMomentumSources";
+    const Field& eps = namedField(call.epsilon, what);
+    const Field& epsAvg = namedField(call.epsilonAverage, what);
+    const Field& gA = namedField(call.gradAlpha, what);
+    const Field& gT = namedField(call.gradT, what);
+    const Field& T = namedField(call.T, what);
+    for (const Field* f : {&eps, &epsAvg, &T})
+    {
+        if (f->kind != FieldKind::volScalar)
+        {
+            throw Error
+            (
+                ErrorCode::invalidArgument,
+                std::string(what) + ": " + f->name + " is not a vol scalar"
+            );
+        }
+    }
+    for (const Field* f : {&gA, &gT})
+    {
+        if (f->kind != FieldKind::volVector)
+        {
+            throw Error
+            (
+                ErrorCode::invalidArgument,
+                std::string(what) + ": " + f->name + " is not a vol vector"
+            );
+        }
+    }
+    const std::initializer_list<const Field*> in = {&eps, &epsAvg, &gA, &gT, &T};
+    Field& mask = field(resultField(call.mask, FieldKind::volScalar, in));
+    Field& DC = field(resultField(call.DC, FieldKind::volScalar, in));
+    Field& mga = field(resultField(call.magGradAlpha, FieldKind::volScalar, in));
+    Field& Ma = field(resultField(call.Marangoni, FieldKind::volVector, in));
+    Field& pVap = field(resultField(call.pVap, FieldKind::volScalar, in));
+
+    const BeamMomentumCall k = call;
+
+    for (int loc = 0; loc < 2; loc++)
+    {
+        const bool internal = (loc == 0);
+        const label n = internal ? T.nInternal : T.nBoundary;
+        if (n == 0)
+        {
+            continue;
+        }
+        auto in1 = [&](const Field& f)
+        {
+            return internal ? f.internal.data() : f.boundary.data();
+        };
+        auto out = [&](Field& f)
+        {
+            return internal ? f.internal.data() : f.boundary.data();
+        };
+        const scalar* e = in1(eps);
+        const scalar* ea = in1(epsAvg);
+        const scalar* ga = in1(gA);
+        const scalar* gt = in1(gT);
+        const scalar* t = in1(T);
+        scalar* m = out(mask);
+        scalar* dc = out(DC);
+        scalar* mg = out(mga);
+        scalar* ma = out(Ma);
+        scalar* pv = out(pVap);
+        parallelFor
+        (
+            n,
+            [=] __device__ (const label i)
+            {
+                // Mask: the internal loop of updateProperties.C; the
+                // boundary values stay 0
+                const scalar mi =
+                    internal ? ((ea[i] <= k.maskThreshold) ? 0.0 : e[i]) : 0.0;
+                m[i] = mi;
+
+                // DC = (large*sqr(1 - m))/(pow3(m) + small)
+                const scalar om = __dsub_rn(1.0, mi);
+                dc[i] =
+                    __ddiv_rn
+                    (
+                        __dmul_rn(k.DarcyLarge, __dmul_rn(om, om)),
+                        __dadd_rn(__dmul_rn(mi, __dmul_rn(mi, mi)), k.DarcySmall)
+                    );
+
+                // magGradAlpha, nHatM
+                const scalar a[3] = {ga[i], ga[std::size_t(n) + i], ga[std::size_t(2)*n + i]};
+                const scalar g[3] = {gt[i], gt[std::size_t(n) + i], gt[std::size_t(2)*n + i]};
+                const scalar mag =
+                    ::sqrt
+                    (
+                        __dadd_rn
+                        (
+                            __dadd_rn(__dmul_rn(a[0], a[0]), __dmul_rn(a[1], a[1])),
+                            __dmul_rn(a[2], a[2])
+                        )
+                    );
+                mg[i] = mag;
+                const scalar den = __dadd_rn(mag, k.deltaN);
+                scalar nh[3];
+                for (int j = 0; j < 3; j++)
+                {
+                    nh[j] = __ddiv_rn(a[j], den);
+                }
+
+                // Marangoni = (dsigmadT*(gradT - nHatM*(nHatM & gradT)))*mag
+                const scalar d =
+                    __dadd_rn
+                    (
+                        __dadd_rn(__dmul_rn(nh[0], g[0]), __dmul_rn(nh[1], g[1])),
+                        __dmul_rn(nh[2], g[2])
+                    );
+                for (int j = 0; j < 3; j++)
+                {
+                    const scalar tang = __dsub_rn(g[j], __dmul_rn(nh[j], d));
+                    ma[std::size_t(j)*n + i] =
+                        __dmul_rn(__dmul_rn(k.dsigmadT, tang), mag);
+                }
+
+                // pVap = ((clamp(r)*0.54)*p0)*exp(X)
+                const scalar Ti = t[i];
+                const scalar r = __ddiv_rn(__dsub_rn(Ti, k.TvapLow), k.TSmooth);
+                const scalar X =
+                    __dmul_rn
+                    (
+                        k.LM,
+                        __ddiv_rn
+                        (
+                            __dsub_rn(Ti, k.Tvap),
+                            __dmul_rn(__dmul_rn(k.R, Ti), k.Tvap)
+                        )
+                    );
+                pv[i] =
+                    __dmul_rn
+                    (
+                        __dmul_rn(__dmul_rn(mn(mx(r, 0.0), 1.0), k.pVapFactor), k.p0),
+                        ::exp(X)
+                    );
+            },
+            stream_
+        );
+    }
+}
+
+
 scalar EngineImpl::beamEpsilonUpdate(const BeamEpsilonCall& call)
 {
     requireMesh("beamEpsilonUpdate");
