@@ -38,6 +38,8 @@ Description
 #include "uniformDimensionedFields.H"
 #include "pressureReference.H"
 #include "inletOutletFvPatchFields.H"
+#include "zeroGradientFvPatchFields.H"
+#include "fixedValueFvPatchFields.H"
 #include "fvc.H"
 
 #include "gpufv/Error.hpp"
@@ -318,6 +320,9 @@ protected:
         void alphaSolve(scalar deltaT);
 
         void correctPressure(bool finalPiso);
+
+        //- fv::correctPhi at construction (pcorr)
+        void correctPhi();
 
 
     // Hooks of derived solvers (beamWeldFoam), at the points where they
@@ -746,16 +751,30 @@ void incompressibleVoFSolver::initialize()
     {
         const volScalarField& p_rgh =
             mesh_.lookupObject<volScalarField>("p_rgh");
-        volScalarField* p = new volScalarField
-        (
-            IOobject
+        // p read with the other fields (a restart from a time that has it),
+        // or a new output field
+        const volScalarField* p =
+            mesh_.foundObject<volScalarField>("p")
+          ? &mesh_.lookupObject<volScalarField>("p")
+          : nullptr;
+        if (p)
+        {
+            p_ = id("p");
+        }
+        else
+        {
+            volScalarField* pNew = new volScalarField
             (
-                "p", runTime_.name(), mesh_,
-                IOobject::NO_READ, IOobject::AUTO_WRITE
-            ),
-            p_rgh
-        );
-        p_ = session_.addOutputField(p);
+                IOobject
+                (
+                    "p", runTime_.name(), mesh_,
+                    IOobject::NO_READ, IOobject::AUTO_WRITE
+                ),
+                p_rgh
+            );
+            p_ = session_.addOutputField(pNew);
+            p = pNew;
+        }
         op(FieldOp::multiply, "rho*gh", "rho", "gh");
         op(FieldOp::add, "p.new", "p_rgh", "rho*gh");
         assign(p_, "p.new");
@@ -778,7 +797,64 @@ void incompressibleVoFSolver::initialize()
         engine_.addField(fieldUpload(one).view());
     }
 
+    correctPhi();
+
     correctCoNum();
+}
+
+
+void incompressibleVoFSolver::correctPhi()
+{
+    using gpufv::Fvc;
+    using gpufv::Fvm;
+    using gpufv::FieldOp;
+
+    // fv::correctPhi (CorrectPhi.C) at construction, rAU = 1 (H21; it
+    // cleans the written phi on restarts): pcorr zeroGradient, fixedValue 0
+    // where p_rgh fixes the value; laplacian(1, pcorr) == div(phi);
+    // phi -= pcorrEqn.flux(). correctUphiBCs is a no-op on a static mesh.
+    const volScalarField& p_rgh = mesh_.lookupObject<volScalarField>("p_rgh");
+    wordList types
+    (
+        p_rgh.boundaryField().size(),
+        zeroGradientFvPatchScalarField::typeName
+    );
+    forAll(p_rgh.boundaryField(), patchi)
+    {
+        if (p_rgh.boundaryField()[patchi].fixesValue())
+        {
+            types[patchi] = fixedValueFvPatchScalarField::typeName;
+        }
+    }
+    const volScalarField pcorr
+    (
+        IOobject("pcorr", runTime_.name(), mesh_),
+        mesh_,
+        dimensionedScalar(p_rgh.dimensions(), 0),
+        types
+    );
+    engine_.addField(fieldUpload(pcorr).view());
+    engine_.setFluxRequired("pcorr");
+
+    if (pcorr.needReference())
+    {
+        engine_.adjustPhi(phi_, UFixedForAdjust_.data());
+    }
+
+    const int eqn = fvm(Fvm::laplacian, "pcorr");
+    fvc(Fvc::div, "div(phi)", "phi");
+    engine_.matrixAddSource(eqn, "div(phi)", -1);
+    if (pcorr.needReference())
+    {
+        engine_.matrixSetReference(eqn, refCell_, 0);
+    }
+    const gpufv::SolveResult r = engine_.solve(eqn, "pcorr");
+    printSolverPerformance(Info, r);
+
+    engine_.matrixField(eqn, gpufv::MatrixField::flux, "pcorrEqn.flux()");
+    engine_.destroyMatrix(eqn);
+    op(FieldOp::subtract, "phi.new", "phi", "pcorrEqn.flux()");
+    assign(phi_, "phi.new");
 }
 
 

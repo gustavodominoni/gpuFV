@@ -527,6 +527,11 @@ Plan: `docs/phase5-plan.md`; alpha-step spec: `docs/phase5-alpha-spec.md`.
 **Rising bubble** (`benchmarks/risingBubble/run_bubble.sh`; Hysing et al. 2009 case 1, h = 1/40, a closed box, tight solvers; commit 7076490 added closed domains: pressureReference, adjustPhi, the p/p_rgh re-referencing):
 - At t = 0.5 (261 steps): every field within 1.4e-8 of foamRun; centroid y 0.5523122649 and rise velocity 0.1907614944 on both, identical to all 10 printed digits.
 - OpenFOAM alone to t = 3 (this resolution): centroid y 1.0635 (Hysing 1.0813, −1.6%), largest rise velocity about 0.236 near t = 1 (Hysing 0.2417 at t = 0.921).
+- **GPU to t = 3 (2026-10-08, user-approved):**
+  - 1511 steps on both.
+  - Centroid y 1.0634986629, rise velocity 0.1847421017 and gas area 0.1975 are identical to foamRun in every printed digit.
+  - All fields agree within 3.2e-9 relative.
+  - Timing: GPU 178 s (0.113 s/step), foamRun 17.5 s. This 3,200-cell 2-D mesh is far below the GPU's useful size.
 
 **EB_3D_coarse's boundary conditions** (slip, pressureInletOutletVelocity, fixedFluxPressure, totalPressure, zeroGradient, fixedGradient) are all supported by the VoF path.
 
