@@ -93,6 +93,7 @@ python3 "$GPUFV_ROOT/tests/compare_fields.py" "$work/of/$t" "$work/gpu/$t" \
 python3 "$GPUFV_ROOT/tests/compare_fields.py" "$work/of/$t" "$work/gpu/$t" \
     cp kappa rhok TSolidus TLiquidus LatentHeat beta sourceTerm DC pVap \
     Marangoni Qv TRHS ViscousDissipation gradT rho \
+    ddte1 nneps1 Num_divU BeamProfile \
     --tolerance 1e300 --field-scale \
     --label "beamWeldFoam fields (report only) at t = $t" || true
 exit $status

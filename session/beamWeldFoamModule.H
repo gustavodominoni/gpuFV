@@ -27,10 +27,11 @@ Description
 
     Status (2026-10-08): one step from a melting restart of EB_3D_coarse
     equals foamRun's with tight solvers (U 1.5e-8, T 5.8e-10, p_rgh 2e-11;
-    tests/run_beam_step.sh TIGHT=1). Missing fields (start from t = 0) are
-    created. Not supported: damperSwitch, the write-time diagnostics
-    (nneps1, BeamProfile, Num_divU, ddte1 are neither computed nor
-    written), the epsilon1 mean residual in the log, parallel runs.
+    tests/run_beam_step.sh TIGHT=1); 60 steps from t = 0 equal foamRun's
+    (tests/run_beam_from0.sh). Missing fields (start from t = 0) are
+    created. Diagnostics: ddte1 every step, nneps1, Num_divU and BeamProfile
+    at write times. Not supported: damperSwitch, writeDiagnostics off, the
+    epsilon1 mean residual in the log, parallel runs.
 
 \*---------------------------------------------------------------------------*/
 
@@ -143,6 +144,19 @@ class beamWeldFoamSolver
         op(FieldOp::maxZero, "rhok.m", "rhok.x");
         op(FieldOp::oneMinus, "rhok", "rhok.m");
 
+        // Write time only (writeDiagnostics): nneps1 =
+        // grad(epsilon1)/(mag(grad(epsilon1)) + deltaN)
+        if (runTime_.writeTime())
+        {
+            fvc(Fvc::grad, "grad(epsilon1)", "epsilon1");
+            op(FieldOp::mag, "mag(grad(epsilon1))", "grad(epsilon1)");
+            op(FieldOp::scale, "gpuFV:deltaN", "gpuFV:one", nullptr, nullptr, deltaN_);
+            op(FieldOp::add, "mag(grad(epsilon1))+deltaN", "mag(grad(epsilon1))",
+                "gpuFV:deltaN");
+            op(FieldOp::divide, "nneps1", "grad(epsilon1)",
+                "mag(grad(epsilon1))+deltaN");
+        }
+
         // The mask, DC, magGradAlpha, Marangoni, pVap
         {
             gpufv::FvcCall c;
@@ -196,6 +210,8 @@ class beamWeldFoamSolver
         c.zc = HS_velocity_*t + HS_lg_;
         c.a = HS_a_;
         c.YR = Y_R_;
+        // BeamProfile at write times (writeDiagnostics)
+        c.profile = runTime_.writeTime() ? "BeamProfile" : nullptr;
         engine_.beamHeatSource(c);
     }
 
@@ -256,6 +272,10 @@ public:
         {
             unsupported("MELTING damperSwitch");
         }
+        if (!melting.lookupOrDefault<bool>("writeDiagnostics", true))
+        {
+            unsupported("MELTING writeDiagnostics no");
+        }
         minTCorr_ = melting.lookupOrDefault<label>("minTempCorrector", 1);
         maxTCorr_ = melting.lookupOrDefault<label>("maxTempCorrector", 100);
         epsilonTol_ = melting.lookupOrDefault<scalar>("epsilonTolerance", 1e-9);
@@ -314,7 +334,8 @@ public:
             {
                 "epsilon1", "cp", "kappa", "TSolidus", "TLiquidus",
                 "LatentHeat", "beta", "rhok", "DC", "pVap", "Qv", "TRHS",
-                "ViscousDissipation", "sourceTerm"
+                "ViscousDissipation", "sourceTerm", "ddte1", "Num_divU",
+                "BeamProfile"
             }
         )
         {
@@ -335,7 +356,7 @@ public:
                 );
             }
         }
-        for (const char* f : {"gradT", "Marangoni"})
+        for (const char* f : {"gradT", "Marangoni", "nneps1"})
         {
             if (engine_.findField(f) < 0)
             {
@@ -452,6 +473,17 @@ public:
     }
 
     void thermophysicalPredictor() override;
+
+    void pressureCorrector() override
+    {
+        incompressibleVoFSolver::pressureCorrector();
+
+        // Write time only (writeDiagnostics): Num_divU = fvc::div(phi)
+        if (runTime_.writeTime())
+        {
+            fvc(gpufv::Fvc::div, "Num_divU", "phi");
+        }
+    }
 };
 
 
@@ -603,6 +635,15 @@ void beamWeldFoamSolver::thermophysicalPredictor()
 
     Info<< "Correcting epsilon1: " << iter << " iterations, max residual = "
         << residual << endl;
+
+    // ddte1 = fvc::ddt(epsilon1) (diagnostic, every step)
+    {
+        gpufv::FvcCall c;
+        c.op = Fvc::ddt;
+        c.result = "ddte1";
+        c.field = "epsilon1";
+        engine_.fvc(c);
+    }
 
     fvc(Fvc::grad, "gradT", "Temperature");
     mark("beam: thermophysicalPredictor");

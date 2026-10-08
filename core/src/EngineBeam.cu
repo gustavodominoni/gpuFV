@@ -34,6 +34,35 @@ __device__ inline scalar posf(const scalar s)
     return (s > 0) ? 1.0 : 0.0;
 }
 
+//- The per-step scalars of beamIntensity (heatSource.C)
+struct BeamParams
+{
+    scalar Q, focY, xc, zc, a, YR, pi;
+};
+
+//- beamIntensity(x, y, z, t), every operation rounded:
+//  (2.0*Qnow/(sqr(w)*pi))*exp(-2.0*(sqr((x - xc)/w) + sqr((z - zc)/w))),
+//  w = HS_a*sqrt(1.0 + sqr((y - focnow)/Y_R))
+__device__ inline scalar beamIntensity
+(
+    const BeamParams& b,
+    const scalar x,
+    const scalar y,
+    const scalar z
+)
+{
+    const scalar q = __ddiv_rn(__dsub_rn(y, b.focY), b.YR);
+    const scalar w =
+        __dmul_rn(b.a, __dsqrt_rn(__dadd_rn(1.0, __dmul_rn(q, q))));
+    const scalar pre =
+        __ddiv_rn(__dmul_rn(2.0, b.Q), __dmul_rn(__dmul_rn(w, w), b.pi));
+    const scalar u = __ddiv_rn(__dsub_rn(x, b.xc), w);
+    const scalar v = __ddiv_rn(__dsub_rn(z, b.zc), w);
+    const scalar arg =
+        __dmul_rn(-2.0, __dadd_rn(__dmul_rn(u, u), __dmul_rn(v, v)));
+    return __dmul_rn(pre, ::exp(arg));
+}
+
 //- Pointers of one location (internal or boundary values)
 struct ThermoPtrs
 {
@@ -599,6 +628,15 @@ label EngineImpl::beamHeatSource(const BeamHeatSourceCall& call)
     // constant::mathematical::pi
     const scalar pi = 3.14159265358979323846;
 
+    BeamParams bp;
+    bp.Q = Q;
+    bp.focY = focY;
+    bp.xc = xc;
+    bp.zc = zc;
+    bp.a = ha;
+    bp.YR = YR;
+    bp.pi = pi;
+
     parallelFor
     (
         nCols,
@@ -619,30 +657,34 @@ label EngineImpl::beamHeatSource(const BeamHeatSourceCall& call)
                 return;
             }
 
-            const scalar x = m.Cx[hit];
-            const scalar y = m.Cy[hit];
-            const scalar z = m.Cz[hit];
-
-            // w = HS_a*sqrt(1.0 + sqr((y - focnow)/Y_R))
-            const scalar q = __ddiv_rn(__dsub_rn(y, focY), YR);
-            const scalar w =
-                __dmul_rn(ha, __dsqrt_rn(__dadd_rn(1.0, __dmul_rn(q, q))));
-
-            // (2.0*Qnow/(sqr(w)*pi))
-            //  *exp(-2.0*(sqr((x - xc)/w) + sqr((z - zc)/w)))
-            const scalar pre =
-                __ddiv_rn(__dmul_rn(2.0, Q), __dmul_rn(__dmul_rn(w, w), pi));
-            const scalar u = __ddiv_rn(__dsub_rn(x, xc), w);
-            const scalar v = __ddiv_rn(__dsub_rn(z, zc), w);
-            const scalar arg =
-                __dmul_rn(-2.0, __dadd_rn(__dmul_rn(u, u), __dmul_rn(v, v)));
-
             // .../yDim_
-            s[hit] = __ddiv_rn(__dmul_rn(pre, ::exp(arg)), yd[hit]);
+            s[hit] =
+                __ddiv_rn
+                (
+                    beamIntensity(bp, m.Cx[hit], m.Cy[hit], m.Cz[hit]), yd[hit]
+                );
             atomicAdd(reinterpret_cast<int*>(count), 1);
         },
         stream_
     );
+
+    // BeamProfile: the intensity at every cell centre (internal values;
+    // boundary values: calculated patches keep theirs)
+    if (call.profile)
+    {
+        Field& P =
+            field(resultField(call.profile, FieldKind::volScalar, {&alpha, &yDim}));
+        scalar* p = P.internal.data();
+        parallelFor
+        (
+            n,
+            [=] __device__ (const label c)
+            {
+                p[c] = beamIntensity(bp, m.Cx[c], m.Cy[c], m.Cz[c]);
+            },
+            stream_
+        );
+    }
 
     label hostCount = 0;
     GPUFV_CUDA_CHECK

@@ -205,6 +205,10 @@ struct BeamHeatSourceCall
     scalar zc = 0;                 //!< HS_velocity*t + HS_lg
     scalar a = 0;                  //!< HS_a, the beam radius at focus
     scalar YR = 0;                 //!< Y_R, the Rayleigh length
+
+    //- If set: also the BeamProfile diagnostic, beamIntensity at every
+    //  cell centre (internal values), into this vol scalar
+    const char* profile = nullptr;
 };
 
 
