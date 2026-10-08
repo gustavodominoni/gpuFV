@@ -142,6 +142,14 @@ Re-measure after each item and append to `benchmarks/results.csv`.
    - Otherwise defer it to after milestone 1.
    - FP32 in the physics kernels (P6) stays out of milestone 1.
 
+**8-rank CPU baseline, measured 2026-10-08 (user-approved):**
+- Run: `START_TIME=0.058 scripts/dump_systems.sh <user case> reference/EB_3D_coarse_p8_058 200 "" 8`, niced, on this laptop under WSL.
+- 64 steps from 0.058 (to the next multiple of 200 in the time index) in 82 s.
+- **1.24 s/step** (ExecutionTime; ClockTime 1.25). ε iterations: 6 in 63 steps, 7 in 1.
+- Slower than the user's 6-rank 0.92 s/step: niced at 19, and the WSL core and memory limits on this laptop mean 8 ranks don't scale here.
+- **The GPU's 0.234 s/step is about 5.3× this 8-rank number.**
+- Milestones in these terms: 0.08 s/step is about 15×, and 0.05 s/step is about 25×. That is the original plan's "15–25× over 8 ranks".
+
 ## 7. Questions for the user (review on 2026-10-09)
 
 1. **Rounding policy for the release build.** Today it mostly reproduces OpenFOAM's rounding, so results match to round-off. Fusing and reordering kernels, and FP32 preconditioning, will move results by round-off amounts and solver paths (as multicolour DILU already does). Is that acceptable if all the gates above hold? (The oracle build stays bitwise for the operators.)
