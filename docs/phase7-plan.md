@@ -160,6 +160,17 @@ Re-measure after each item and append to `benchmarks/results.csv`.
   - the 6.5 ms "p_rgh assembly" per corrector is not hierarchy setup. It is H(U), HbyA, flux, ddtCorr, snGrad(ρ·rhok), phig, constrainPressure and the Laplacian build; break it down with event timers.
   - Reusing the levels across the 3 correctors is a small extra item (measure the level build first).
 
+**Nsight Systems installed (2026-10-08):**
+- The user installed `nsight-systems-2024.2.3` with apt from NVIDIA's ubuntu2404 repository (the oldest available, CUDA 12.5 era): `/usr/local/bin/nsys`.
+- Test: `build/nsystest.sh`, 5 melting steps, report `build/nsys/test.nsys-rep`.
+- CUDA **API** tracing works. GPU **kernel** activity is not captured ("does not contain CUDA kernel data"), likely WSL/driver 552.74. Kernel times will come from CUDA-event timers (P0).
+- First API numbers (5 steps plus setup):
+  - 33,140 `cudaLaunchKernel`, avg 9.3 µs: several thousand launches per step, ~50 ms/step of launch overhead;
+  - 2,290 `cudaMemcpyAsync`, 1.07 s total = 57% of API time (small device-to-host readbacks that the host waits on);
+  - 1,024 `cudaMemcpy`, 0.18 s;
+  - 1,372 `cudaMalloc` (check none are inside the time loop).
+- **Consequence for the plan:** launch and sync overhead (P5) is probably as large as the pressure solve. Proposal: P0 counts launches and readbacks per stage; then do P5 (fewer readbacks, fused kernels, graphs) alongside P1, not after.
+
 ## 7. Questions for the user (review on 2026-10-09)
 
 1. **Rounding policy for the release build.** Today it mostly reproduces OpenFOAM's rounding, so results match to round-off. Fusing and reordering kernels, and FP32 preconditioning, will move results by round-off amounts and solver paths (as multicolour DILU already does). Is that acceptable if all the gates above hold? (The oracle build stays bitwise for the operators.)
