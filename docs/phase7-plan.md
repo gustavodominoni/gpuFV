@@ -149,6 +149,7 @@ Re-measure after each item and append to `benchmarks/results.csv`.
 - Slower than the user's 6-rank 0.92 s/step: niced at 19, and the WSL core and memory limits on this laptop mean 8 ranks don't scale here.
 - **The GPU's 0.234 s/step is about 5.3× this 8-rank number.**
 - Milestones in these terms: 0.08 s/step is about 15×, and 0.05 s/step is about 25×. That is the original plan's "15–25× over 8 ranks".
+- **The fair reference is 6 ranks.** The Core Ultra 9 185H has 6 performance cores, so ranks 7–8 run on efficiency cores and slow every rank (confirmed with the user). The user's 6-rank 0.92 s/step is the laptop's best CPU configuration: the GPU is 3.9× today, milestone 1 would be about 11.5× and milestone 2 about 18×.
 
 ## 7. Questions for the user (review on 2026-10-09)
 
