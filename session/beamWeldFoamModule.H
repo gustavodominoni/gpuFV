@@ -1,0 +1,564 @@
+/*---------------------------------------------------------------------------*\
+    gpuFV session layer
+
+Description
+    GPU port of beamWeldFoam (the OpenFOAM-13 module refactored from
+    beamWeldFoam, docs/phase6-beamweld-spec.md) as a solver derived from the
+    incompressibleVoF port. Included by incompressibleVoFModule.C inside its
+    anonymous namespace.
+
+        prePredictor            incompressibleVoF's, then gradAlpha1,
+                                updateProperties (cp, kappa, TSolidus,
+                                TLiquidus, LatentHeat, beta, rhok, the
+                                epsilon1 mask, masked gh and ghf) and the beam
+                                heat source; DC, Marangoni and pVap from the
+                                step's start (as momentumPredictor computes
+                                them)
+        momentumPredictor       incompressibleVoF's + Sp(DC, U) - Marangoni
+        thermophysicalPredictor TEqnConst and the epsilon-corrector loop,
+                                gradT
+        pressureCorrector       incompressibleVoF's with phig =
+                                (stf + interpolate(pVap)*snGrad(alpha1)
+                                - ghf*snGrad(rho*rhok))*rAUf*magSf and
+                                p = p_rgh + (rho*gh)*rhok
+
+    Each piece is checked against beamWeldFoam on a heating and a melting
+    step of EB_3D_coarse (apps/gpuFVBeamCheck, tests/run_beam_check.sh).
+
+    Status (2026-10-08): first version, not run yet. Not supported: starting
+    from a time without epsilon1 and gradT (a time written by beamWeldFoam is
+    needed), damperSwitch, the write-time diagnostics (nneps1, BeamProfile,
+    Num_divU, ddte1 keep their read values), the epsilon1 mean residual in
+    the log, parallel runs.
+
+\*---------------------------------------------------------------------------*/
+
+class beamWeldFoamSolver
+:
+    public incompressibleVoFSolver
+{
+    // Thermal properties of a phase (physicalProperties.<phase>)
+    struct thermalProps
+    {
+        scalar cp = 0, cpSolid = 0, kappa = 0, kappaSolid = 0;
+        scalar Tsolidus = 0, Tliquidus = 0, LatentHeat = 0, beta = 0;
+    };
+
+    thermalProps th1_, th2_;
+
+    // phaseProperties
+    scalar dsigmadT_ = 0, p0_ = 0, Tvap_ = 0, Mm_ = 0, LHV_ = 0;
+    const scalar R_ = 8.314;
+    const scalar TSmooth_ = 50;
+
+    // MELTING
+    label minTCorr_ = 1, maxTCorr_ = 100;
+    scalar epsilonTol_ = 1e-9, epsilonRel_ = 1;
+    bool latentLin_ = true, evapLin_ = true;
+    scalar HS_a_ = 0, HS_bg_ = 0, HS_velocity_ = 0, HS_lg_ = 0, HS_Q_ = 0;
+    scalar cutoff_ = 0, amplitude_ = 0, frequency_ = 0, Y_R_ = 0, focY_ = 0;
+    scalar focShiftVel_ = 0, QRampRate_ = 0, tshift_ = 0;
+
+    // Engine fields
+    int T_ = -1, eps_ = -1, T0_ = -1, eps0_ = -1;
+    int TEqnConst_ = -1;
+    label beamTimeIndex_ = -1;
+
+
+    static thermalProps readThermal(const fvMesh& mesh, const word& phase)
+    {
+        IOdictionary d
+        (
+            IOobject
+            (
+                IOobject::groupName("physicalProperties", phase),
+                mesh.time().constant(), mesh,
+                IOobject::MUST_READ, IOobject::NO_WRITE, false
+            )
+        );
+        thermalProps p;
+        p.cp = d.lookup<scalar>("cp");
+        p.cpSolid = d.lookupOrDefault<scalar>("cpsolid", p.cp);
+        p.kappa = d.lookup<scalar>("kappa");
+        p.kappaSolid = d.lookupOrDefault<scalar>("kappasolid", p.kappa);
+        p.Tsolidus = d.lookup<scalar>("Tsolidus");
+        p.Tliquidus = d.lookup<scalar>("Tliquidus");
+        p.LatentHeat = d.lookup<scalar>("LatentHeat");
+        p.beta = d.lookup<scalar>("beta");
+        return p;
+    }
+
+    //- r = A1*v1 + A2*v2, as (A1*v1) + (A2*v2)
+    void mix
+    (
+        const char* r, const char* A1, const char* A2,
+        const scalar v1, const scalar v2
+    )
+    {
+        using gpufv::FieldOp;
+        const std::string a = std::string(r) + ".1", b = std::string(r) + ".2";
+        op(FieldOp::scale, a.c_str(), A1, nullptr, nullptr, v1);
+        op(FieldOp::scale, b.c_str(), A2, nullptr, nullptr, v2);
+        op(FieldOp::add, r, a.c_str(), b.c_str());
+    }
+
+    //- updateProperties.C: properties from alpha^{n+1}, epsilon1^n and
+    //  T^n; the epsilon1 mask and the masked gh, ghf. Then momentumPredictor's
+    //  pointwise fields (DC, Marangoni, pVap: from the same epsilon1^n, T^n
+    //  and the previous step's gradT)
+    void updateProperties()
+    {
+        using gpufv::FieldOp;
+        using gpufv::Fvc;
+        const char* a1 = alpha1Name_.c_str();
+        const char* a2 = alpha2Name_.c_str();
+
+        // cp = (eps*(a1 cp1 + a2 cp2)) + ((1 - eps)*(a1 cp1s + a2 cp2s))
+        auto blend = [&]
+        (
+            const char* r,
+            const scalar l1, const scalar l2, const scalar s1, const scalar s2
+        )
+        {
+            const std::string n(r);
+            mix((n + ".l").c_str(), a1, a2, l1, l2);
+            op(FieldOp::multiply, (n + ".el").c_str(), "epsilon1", (n + ".l").c_str());
+            op(FieldOp::oneMinus, (n + ".1-eps").c_str(), "epsilon1");
+            mix((n + ".s").c_str(), a1, a2, s1, s2);
+            op(FieldOp::multiply, (n + ".es").c_str(), (n + ".1-eps").c_str(), (n + ".s").c_str());
+            op(FieldOp::add, r, (n + ".el").c_str(), (n + ".es").c_str());
+        };
+        blend("cp", th1_.cp, th2_.cp, th1_.cpSolid, th2_.cpSolid);
+        blend("kappa", th1_.kappa, th2_.kappa, th1_.kappaSolid, th2_.kappaSolid);
+        mix("TSolidus", a1, a2, th1_.Tsolidus, th2_.Tsolidus);
+        mix("TLiquidus", a1, a2, th1_.Tliquidus, th2_.Tliquidus);
+        mix("LatentHeat", a1, a2, th1_.LatentHeat, th2_.LatentHeat);
+        mix("beta", a1, a2, th1_.beta, th2_.beta);
+
+        // rhok = 1.0 - max(((eps*beta)*(T - TSolidus)), 0)
+        op(FieldOp::multiply, "rhok.eb", "epsilon1", "beta");
+        op(FieldOp::subtract, "rhok.dT", "Temperature", "TSolidus");
+        op(FieldOp::multiply, "rhok.x", "rhok.eb", "rhok.dT");
+        op(FieldOp::maxZero, "rhok.m", "rhok.x");
+        op(FieldOp::oneMinus, "rhok", "rhok.m");
+
+        // The mask, DC, magGradAlpha, Marangoni, pVap
+        {
+            gpufv::FvcCall c;
+            c.op = Fvc::averageVol;
+            c.result = "average(epsilon1)";
+            c.field = "epsilon1";
+            engine_.fvc(c);
+        }
+        gpufv::BeamMomentumCall m;
+        m.epsilon = "epsilon1";
+        m.epsilonAverage = "average(epsilon1)";
+        m.gradAlpha = "gradAlpha1";
+        m.gradT = "gradT";
+        m.T = "Temperature";
+        m.deltaN = deltaN_;
+        m.dsigmadT = dsigmadT_;
+        m.TvapLow = Tvap_ - (TSmooth_/2.0);
+        m.TSmooth = TSmooth_;
+        m.Tvap = Tvap_;
+        m.R = R_;
+        m.LM = LHV_*Mm_;
+        m.p0 = p0_;
+        engine_.beamMomentumSources(m);
+
+        // gh = mask*(g & C); ghf = interpolate(mask)*(g & Cf)
+        op(FieldOp::multiply, "gh", "epsilon1mask", "gpuFV:g&C");
+        fvc(Fvc::interpolate, "interpolate(epsilon1mask)", "epsilon1mask");
+        op(FieldOp::multiply, "ghf", "interpolate(epsilon1mask)", "gpuFV:g&Cf");
+    }
+
+    //- heatSource.C's updateHeatSource at the current (new) time
+    void updateHeatSource()
+    {
+        using constant::mathematical::pi;
+        const scalar t = runTime_.value();
+        scalar focnow = focY_;
+        scalar Qnow = HS_Q_;
+        if (t > tshift_)
+        {
+            focnow = focY_ - focShiftVel_*(t - tshift_);
+            Qnow = max(HS_Q_ - QRampRate_*(t - tshift_), scalar(0));
+        }
+        gpufv::BeamHeatSourceCall c;
+        c.result = "sourceTerm";
+        c.alpha = alpha1Name_.c_str();
+        c.yDim = "yDim";
+        c.cutoff = cutoff_;
+        c.Q = Qnow;
+        c.focY = focnow;
+        c.xc = HS_bg_ + amplitude_*Foam::cos(2.0*pi*frequency_*t);
+        c.zc = HS_velocity_*t + HS_lg_;
+        c.a = HS_a_;
+        c.YR = Y_R_;
+        engine_.beamHeatSource(c);
+    }
+
+
+    // Hooks
+
+        void surfaceTensionForce() override
+        {
+            // (stf + interpolate(pVap)*snGrad(alpha1))*interpolate(damper),
+            // damper 1
+            incompressibleVoFSolver::surfaceTensionForce();
+            using gpufv::FieldOp;
+            fvc(gpufv::Fvc::interpolate, "interpolate(pVap)", "pVap");
+            op(FieldOp::multiply, "interpolate(pVap)*snGrad(alpha1)",
+                "interpolate(pVap)", "snGrad(alpha1)");
+            op(FieldOp::add, "surfaceTensionForce.beam", "surfaceTensionForce",
+                "interpolate(pVap)*snGrad(alpha1)");
+            engine_.assignField
+            (
+                id("surfaceTensionForce"), id("surfaceTensionForce.beam")
+            );
+        }
+
+        void buoyancyFlux() override
+        {
+            // ghf*snGrad(rho*rhok)
+            op(gpufv::FieldOp::multiply, "(rho*rhok)", "rho", "rhok");
+            fvc(gpufv::Fvc::snGrad, "snGrad((rho*rhok))", "(rho*rhok)");
+            op(gpufv::FieldOp::multiply, "phig.buoyancy", "ghf",
+                "snGrad((rho*rhok))");
+        }
+
+        void momentumSources() override
+        {
+            // + Sp(DC, U) - Marangoni*damper (damper 1)
+            const int m = fvm(gpufv::Fvm::Sp, "U", "DC");
+            engine_.matrixAdd(UEqn_, m);
+            engine_.destroyMatrix(m);
+            engine_.matrixAddSource(UEqn_, "Marangoni", -1);
+        }
+
+        const char* pressureGh() override
+        {
+            // (rho*gh)*rhok
+            op(gpufv::FieldOp::multiply, "rho*gh*rhok", "rho*gh", "rhok");
+            return "rho*gh*rhok";
+        }
+
+
+public:
+
+    explicit beamWeldFoamSolver(Session& session)
+    :
+        incompressibleVoFSolver(session)
+    {
+        const dictionary& melting = mesh_.solution().dict().subDict("MELTING");
+        if (melting.lookupOrDefault<bool>("damperSwitch", false))
+        {
+            unsupported("MELTING damperSwitch");
+        }
+        minTCorr_ = melting.lookupOrDefault<label>("minTempCorrector", 1);
+        maxTCorr_ = melting.lookupOrDefault<label>("maxTempCorrector", 100);
+        epsilonTol_ = melting.lookupOrDefault<scalar>("epsilonTolerance", 1e-9);
+        epsilonRel_ = melting.lookupOrDefault<scalar>("epsilonRelaxation", 1);
+        latentLin_ =
+            melting.lookupOrDefault<bool>("latentHeatLinearisation", true);
+        evapLin_ =
+            melting.lookupOrDefault<bool>("evaporationLinearisation", true);
+        if (!latentLin_)
+        {
+            unsupported("MELTING latentHeatLinearisation no");
+        }
+        HS_a_ = melting.lookup<scalar>("HS_a");
+        HS_bg_ = melting.lookup<scalar>("HS_bg");
+        HS_velocity_ = melting.lookup<scalar>("HS_velocity");
+        HS_lg_ = melting.lookup<scalar>("HS_lg");
+        HS_Q_ = melting.lookup<scalar>("HS_Q");
+        cutoff_ = melting.lookup<scalar>("HS_deposition_cutoff");
+        amplitude_ = melting.lookup<scalar>("Oscillation_Amplitude");
+        frequency_ = melting.lookup<scalar>("Oscillation_Frequency");
+        Y_R_ = melting.lookup<scalar>("Y_R");
+        focY_ = melting.lookup<scalar>("focY");
+        focShiftVel_ = melting.lookup<scalar>("foc_shift_vel");
+        QRampRate_ = melting.lookup<scalar>("Q_ramp_rate");
+        tshift_ = melting.lookup<scalar>("tshift");
+
+        th1_ = readThermal(mesh_, phase1_.name);
+        th2_ = readThermal(mesh_, phase2_.name);
+
+        IOdictionary pp
+        (
+            IOobject
+            (
+                "phaseProperties", runTime_.constant(), mesh_,
+                IOobject::MUST_READ, IOobject::NO_WRITE, false
+            )
+        );
+        dsigmadT_ = pp.lookup<scalar>("dsigmadT");
+        p0_ = pp.lookup<scalar>("p0");
+        Tvap_ = pp.lookup<scalar>("Tvap");
+        Mm_ = pp.lookup<scalar>("Mm");
+        LHV_ = pp.lookup<scalar>("LatentHeatVap");
+
+        for (const char* f : {"Temperature", "epsilon1", "gradT"})
+        {
+            if (engine_.findField(f) < 0)
+            {
+                unsupported
+                (
+                    std::string("starting without ") + f
+                  + " (start from a time written by beamWeldFoam)"
+                );
+            }
+        }
+    }
+
+    word name() const override
+    {
+        return "beamWeldFoam";
+    }
+
+    void initialize() override
+    {
+        using gpufv::FieldOp;
+
+        incompressibleVoFSolver::initialize();
+
+        T_ = id("Temperature");
+        eps_ = id("epsilon1");
+        {
+            const volScalarField& T =
+                mesh_.lookupObject<volScalarField>("Temperature");
+            const volScalarField T0("Temperature_0", T);
+            T0_ = engine_.addField(fieldUpload(T0).view());
+            engine_.setOldTime(T_, T0_);
+            const volScalarField& eps =
+                mesh_.lookupObject<volScalarField>("epsilon1");
+            const volScalarField eps0("epsilon1_0", eps);
+            eps0_ = engine_.addField(fieldUpload(eps0).view());
+            engine_.setOldTime(eps_, eps0_);
+        }
+
+        // (g & C) and (g & Cf): the base's gh and ghf before masking
+        op(FieldOp::scale, "gpuFV:g&C", "gh", nullptr, nullptr, 1);
+        op(FieldOp::scale, "gpuFV:g&Cf", "ghf", nullptr, nullptr, 1);
+
+        // Heat-source columns and yDim (calcCellGeometry)
+        engine_.buildColumns(gpufv::Axis::y, 1e-7);
+        {
+            volScalarField yDim
+            (
+                IOobject("yDim", runTime_.name(), mesh_),
+                mesh_,
+                dimensionedScalar(dimLength, 0)
+            );
+            const faceList& ff = mesh_.faces();
+            const pointField& pp = mesh_.points();
+            forAll(mesh_.C(), celli)
+            {
+                const labelList pLabels(mesh_.cells()[celli].labels(ff));
+                pointField pLocal(pLabels.size(), Zero);
+                forAll(pLabels, pointi)
+                {
+                    pLocal[pointi] = pp[pLabels[pointi]];
+                }
+                yDim[celli] =
+                    Foam::max(pLocal & vector(0, 1, 0))
+                  - Foam::min(pLocal & vector(0, 1, 0));
+            }
+            engine_.addField(fieldUpload(yDim).view());
+        }
+
+        // The constructor's epsilon1 = max(min((T - TSolidus)/(TLiquidus -
+        // TSolidus), 1), 0) with the starting alpha (H48)
+        const char* a1 = alpha1Name_.c_str();
+        const char* a2 = alpha2Name_.c_str();
+        mix("TSolidus", a1, a2, th1_.Tsolidus, th2_.Tsolidus);
+        mix("TLiquidus", a1, a2, th1_.Tliquidus, th2_.Tliquidus);
+        op(FieldOp::subtract, "eps.num", "Temperature", "TSolidus");
+        op(FieldOp::subtract, "eps.den", "TLiquidus", "TSolidus");
+        op(FieldOp::divide, "eps.q", "eps.num", "eps.den");
+        op(FieldOp::clamp01, "eps.new", "eps.q");
+        assign(eps_, "eps.new");
+
+        // gradAlpha1, updateProperties; p = p_rgh + rho*gh (masked gh,
+        // without rhok)
+        fvc(gpufv::Fvc::grad, "gradAlpha1", a1);
+        updateProperties();
+        op(FieldOp::multiply, "rho*gh", "rho", "gh");
+        op(FieldOp::add, "p.new", "p_rgh", "rho*gh");
+        assign(p_, "p.new");
+    }
+
+    void prePredictor() override
+    {
+        // Old-time values of T and epsilon1 at the first access of a step
+        if (runTime_.timeIndex() != beamTimeIndex_)
+        {
+            beamTimeIndex_ = runTime_.timeIndex();
+            engine_.assignField(T0_, T_);
+            engine_.assignField(eps0_, eps_);
+        }
+
+        incompressibleVoFSolver::prePredictor();
+
+        fvc(gpufv::Fvc::grad, "gradAlpha1", alpha1Name_.c_str());
+        updateProperties();
+        updateHeatSource();
+        mark("beam: properties, heat source");
+    }
+
+    void thermophysicalPredictor() override;
+};
+
+
+void beamWeldFoamSolver::thermophysicalPredictor()
+{
+    using gpufv::Fvc;
+    using gpufv::Fvm;
+    using gpufv::FieldOp;
+    using constant::mathematical::pi;
+
+    const char* a1 = alpha1Name_.c_str();
+
+    // rhoCp (a temporary: its old time is itself), rhophicp
+    op(FieldOp::multiply, "rhoCp", "rho", "cp");
+    fvc(Fvc::interpolate, "interpolate(cp)", "cp");
+    op(FieldOp::multiply, "rhophicp", "interpolate(cp)", "rhoPhi");
+
+    // mu = ((la*rho1)*nu1) + (((1 - la)*rho2)*nu2)
+    op(FieldOp::clamp01, "limitedAlpha1", a1);
+    op(FieldOp::scale, "mu.1a", "limitedAlpha1", nullptr, nullptr, phase1_.rho);
+    op(FieldOp::scale, "mu.1", "mu.1a", nullptr, nullptr, phase1_.nu);
+    op(FieldOp::oneMinus, "mu.2l", "limitedAlpha1");
+    op(FieldOp::scale, "mu.2a", "mu.2l", nullptr, nullptr, phase2_.rho);
+    op(FieldOp::scale, "mu.2", "mu.2a", nullptr, nullptr, phase2_.nu);
+    op(FieldOp::add, "mu", "mu.1", "mu.2");
+
+    // Viscous dissipation from U^n and phi^n
+    fvc(Fvc::grad, "gradU", "U");
+    fvc(Fvc::div, "div(phi)", "phi");
+    engine_.beamViscousDissipation("ViscousDissipation", "mu", "gradU", "div(phi)");
+
+    // TEqnConst
+    TEqnConst_ = fvm(Fvm::ddt, "Temperature", "rhoCp");
+    {
+        const int m = fvm
+        (
+            Fvm::div, "Temperature", nullptr, "rhophicp",
+            "div((interpolate(cp)*rhoPhi),Temperature)"
+        );
+        engine_.matrixAdd(TEqnConst_, m);
+        engine_.destroyMatrix(m);
+    }
+    fvc(Fvc::div, "div(rhophicp)", "rhophicp");
+    {
+        const int m = fvm(Fvm::Sp, "Temperature", "div(rhophicp)");
+        engine_.matrixSubtract(TEqnConst_, m);
+        engine_.destroyMatrix(m);
+    }
+    {
+        const int m = fvm(Fvm::laplacian, "Temperature", "kappa");
+        engine_.matrixSubtract(TEqnConst_, m);
+        engine_.destroyMatrix(m);
+    }
+    engine_.matrixAddSource(TEqnConst_, "ViscousDissipation", -1);
+    engine_.matrixAddSource(TEqnConst_, "sourceTerm", -1);
+
+    gpufv::BeamThermoCall tc;
+    tc.T = "Temperature";
+    tc.epsilon = "epsilon1";
+    tc.TSolidus = "TSolidus";
+    tc.TLiquidus = "TLiquidus";
+    tc.LatentHeat = "LatentHeat";
+    tc.rho = "rho";
+    tc.magGradAlpha = "magGradAlpha";
+    tc.Qv = "Qv";
+    tc.deltaT = runTime_.deltaTValue();
+    tc.TvapLow = Tvap_ - (TSmooth_/2.0);
+    tc.TSmooth = TSmooth_;
+    tc.Tvap = Tvap_;
+    tc.R = R_;
+    tc.LM = LHV_*Mm_;
+    tc.A = ((0.82*LHV_)*Mm_)*p0_;
+    tc.K = ((2.0*pi)*Mm_)*R_;
+    tc.small = small;
+    tc.latentLinearisation = latentLin_;
+    tc.evaporationLinearisation = evapLin_;
+
+    gpufv::BeamEpsilonCall ec;
+    ec.epsilon = "epsilon1";
+    ec.T = "Temperature";
+    ec.Tcorr = tc.Tcorr;
+    ec.phaseChange = tc.phaseChange;
+    ec.TSolidus = "TSolidus";
+    ec.TLiquidus = "TLiquidus";
+    ec.relax = epsilonRel_;
+    ec.small = small;
+
+    const scalar relax = equationRelaxationFactor("Temperature");
+
+    label iter = 0;
+    scalar residual = 1;
+    do
+    {
+        iter++;
+
+        // TRHS = LatentHeat*(ddt(rho, epsilon1) + div(rhoPhi, epsilon1))
+        {
+            gpufv::FvcCall c;
+            c.op = Fvc::ddt;
+            c.result = "ddt(rho,epsilon1)";
+            c.field = "epsilon1";
+            c.coeff = "rho";
+            engine_.fvc(c);
+        }
+        fvc(Fvc::divFlux, "div(rhoPhi,epsilon1)", "epsilon1", "rhoPhi");
+        op(FieldOp::add, "TRHS.sum", "ddt(rho,epsilon1)", "div(rhoPhi,epsilon1)");
+        op(FieldOp::multiply, "TRHS", "LatentHeat", "TRHS.sum");
+
+        engine_.beamThermoSources(tc);
+
+        // TEqn = TEqnConst == (source - Qv*magGradAlpha - TRHS) (H57)
+        const int TEqn = engine_.copyMatrix(TEqnConst_);
+        {
+            const int rhs = fvm(Fvm::Su, "Temperature", tc.sink);
+            const int m = fvm(Fvm::Su, "Temperature", "TRHS");
+            engine_.matrixAdd(rhs, m);
+            engine_.destroyMatrix(m);
+            engine_.matrixAdd(TEqn, rhs);
+            engine_.destroyMatrix(rhs);
+        }
+        {
+            const int m = fvm(Fvm::Sp, "Temperature", tc.lc);
+            engine_.matrixAddSource(m, tc.lcTcorr, -1);
+            engine_.matrixAdd(TEqn, m);
+            engine_.destroyMatrix(m);
+        }
+        if (evapLin_)
+        {
+            const int m = fvm(Fvm::Sp, "Temperature", tc.ec);
+            engine_.matrixAddSource(m, tc.ecT, -1);
+            engine_.matrixAdd(TEqn, m);
+            engine_.destroyMatrix(m);
+        }
+        if (relax > 0)
+        {
+            engine_.matrixRelax(TEqn, relax);
+        }
+
+        const gpufv::SolveResult r = engine_.solve(TEqn, "TemperatureFinal");
+        engine_.destroyMatrix(TEqn);
+        printSolverPerformance(Info, r);
+
+        residual = engine_.beamEpsilonUpdate(ec);
+    }
+    while ((iter < minTCorr_ || residual > epsilonTol_) && iter <= maxTCorr_);
+
+    engine_.destroyMatrix(TEqnConst_);
+    TEqnConst_ = -1;
+
+    Info<< "Correcting epsilon1: " << iter << " iterations, max residual = "
+        << residual << endl;
+
+    fvc(Fvc::grad, "gradT", "Temperature");
+    mark("beam: thermophysicalPredictor");
+}

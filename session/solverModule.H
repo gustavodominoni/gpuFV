@@ -88,6 +88,9 @@ autoPtr<solverModule> newIncompressibleFluid(Session& session);
 //- OpenFOAM-13's incompressibleVoF (laminar), incompressibleVoFModule.C
 autoPtr<solverModule> newIncompressibleVoF(Session& session);
 
+//- beamWeldFoam (OpenFOAM-13 module), beamWeldFoamModule.H
+autoPtr<solverModule> newBeamWeldFoam(Session& session);
+
 } // namespace gpuFV
 } // namespace Foam
 

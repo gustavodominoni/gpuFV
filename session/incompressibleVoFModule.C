@@ -1188,12 +1188,22 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     mark("p_rgh: phi, U, p");
 }
 
+
+// beamWeldFoam, derived from this solver
+#include "beamWeldFoamModule.H"
+
 } // namespace
 
 
 autoPtr<solverModule> newIncompressibleVoF(Session& session)
 {
     return autoPtr<solverModule>(new incompressibleVoFSolver(session));
+}
+
+
+autoPtr<solverModule> newBeamWeldFoam(Session& session)
+{
+    return autoPtr<solverModule>(new beamWeldFoamSolver(session));
 }
 
 } // namespace gpuFV

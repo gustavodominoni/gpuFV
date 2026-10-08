@@ -59,12 +59,16 @@ autoPtr<solverModule> newSolverModule(const word& name, Session& session)
     {
         return newIncompressibleVoF(session);
     }
+    if (name == "beamWeldFoam")
+    {
+        return newBeamWeldFoam(session);
+    }
 
     throw gpufv::Error
     (
         gpufv::ErrorCode::unsupported,
         "GPU solver '" + name + "' is not available yet. Available: none"
-        " incompressibleFluid incompressibleVoF"
+        " incompressibleFluid incompressibleVoF beamWeldFoam"
     );
 }
 
