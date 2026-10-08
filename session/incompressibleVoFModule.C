@@ -1,0 +1,994 @@
+/*---------------------------------------------------------------------------*\
+    gpuFV session layer
+
+Description
+    GPU port of OpenFOAM-13's incompressibleVoF solver module (laminar,
+    two immiscible incompressible phases, static mesh), following
+    docs/phase5-alpha-spec.md and docs/phase5-vof-step-spec.md:
+
+        prePredictor        alphaPredictor (MULESCorr: implicit upwind
+                            predictor, nCorrectors x [interfaceCompression
+                            flux, MULES::correct], the second and later ones
+                            half-relaxed), mixture.correct(), rhoPhi
+        momentumPredictor   UEqn = ddt(rho, U) + div(rhoPhi, U)
+                            + divDevTau(rho, U), relaxed; no solve unless
+                            momentumPredictor
+        pressureCorrector   rAU, rAUf; nCorrectors x [HbyA, phiHbyA with
+                            ddtCorr, phig (surface tension and buoyancy),
+                            constrainPressure, the p_rgh equation, phi, U
+                            from reconstruct, continuity errors,
+                            p = p_rgh + rho*gh]
+
+    Status (2026-10-08): first version. Not supported yet (refused when
+    found): alpha sub-cycling (nSubCycles > 1), MULESCorr no,
+    alphaApplyPrevCorr, nOuterCorrectors > 1, non-orthogonal correctors,
+    p_rgh needing a reference, contact angles, turbulence, fvModels,
+    fvConstraints, MRF, dynamic meshes, non-Euler time schemes.
+
+\*---------------------------------------------------------------------------*/
+
+#include "solverModule.H"
+#include "gpuFVSession.H"
+
+#include "IOdictionary.H"
+#include "OSspecific.H"
+#include "uniformDimensionedFields.H"
+#include "fvc.H"
+
+#include "gpufv/Error.hpp"
+
+#include "fieldAdapter.H"
+#include "schemesAdapter.H"
+#include "solverLog.H"
+
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+namespace Foam
+{
+namespace gpuFV
+{
+
+namespace
+{
+
+[[noreturn]] void unsupported(const std::string& what)
+{
+    throw gpufv::Error
+    (
+        gpufv::ErrorCode::unsupported,
+        "incompressibleVoF on the GPU: " + what + " is not supported yet"
+    );
+}
+
+
+//- One phase's constant properties (physicalProperties.<phase>)
+struct phaseProps
+{
+    word name;
+    scalar rho = 0;
+    scalar nu = 0;
+};
+
+
+class incompressibleVoFSolver
+:
+    public solverModule
+{
+    Session& session_;
+    gpufv::Engine& engine_;
+    Time& runTime_;
+    fvMesh& mesh_;
+
+    // Controls
+
+        label nCorrPiso_ = 1;
+        bool momentumPredictor_ = false;
+        bool emulatePackageTranspose_ = false;
+        scalar maxCo_ = vGreat;
+        scalar maxAlphaCo_ = vGreat;
+        scalar maxDeltaT_ = vGreat;
+
+        label nAlphaCorr_ = 1;
+        label mulesIter_ = 3;
+        scalar mulesTol_ = 0;
+        scalar cAlpha_ = 1;
+
+    // Phases and interface
+
+        phaseProps phase1_;
+        phaseProps phase2_;
+        scalar sigma_ = 0;
+        scalar deltaN_ = 0;
+
+        word alpha1Name_;
+        word alpha2Name_;
+        word alpha1Final_;
+
+    // Per-patch flags
+
+        std::vector<std::int8_t> UAssignable_;
+        std::vector<std::int8_t> UNotAssignable_;
+        std::vector<std::int8_t> alphaFixesValue_;
+
+    // Engine fields
+
+        int U_ = -1;
+        int p_rgh_ = -1;
+        int p_ = -1;
+        int phi_ = -1;
+        int alpha1_ = -1;
+        int alpha2_ = -1;
+        int alphaPhi1_ = -1;
+        int rho_ = -1;
+        int U0_ = -1;
+        int phi0_ = -1;
+        int alpha10_ = -1;
+        int rho0_ = -1;
+
+    // State
+
+        int UEqn_ = -1;
+        label oldTimeIndex_ = -1;
+        bool rho0Set_ = false;
+        scalar CoNum_ = 0;
+        scalar alphaCoNum_ = 0;
+        scalar cumulativeContErr_ = 0;
+
+
+    // Private member functions
+
+        int fvc(gpufv::Fvc op, const char* result, const char* field,
+            const char* flux = nullptr, const char* scheme = nullptr)
+        {
+            gpufv::FvcCall c;
+            c.op = op;
+            c.result = result;
+            c.field = field;
+            c.flux = flux;
+            c.scheme = scheme;
+            return engine_.fvc(c);
+        }
+
+        int fvm(gpufv::Fvm op, const char* field, const char* coeff = nullptr,
+            const char* flux = nullptr, const char* scheme = nullptr)
+        {
+            gpufv::FvmCall c;
+            c.op = op;
+            c.field = field;
+            c.coeff = coeff;
+            c.flux = flux;
+            c.scheme = scheme;
+            return engine_.fvm(c);
+        }
+
+        int op(gpufv::FieldOp o, const char* result, const char* a,
+            const char* b = nullptr, const char* c = nullptr, scalar s = 1)
+        {
+            gpufv::FieldOpCall call;
+            call.op = o;
+            call.result = result;
+            call.a = a;
+            call.b = b;
+            call.c = c;
+            call.s = s;
+            return engine_.fieldOp(call);
+        }
+
+        //- target = source (internal and boundary values)
+        void assign(int target, const char* source)
+        {
+            engine_.assignField(target, engine_.findField(source));
+        }
+
+        int id(const char* name) const
+        {
+            const int i = engine_.findField(name);
+            if (i < 0)
+            {
+                throw gpufv::Error
+                (
+                    gpufv::ErrorCode::notFound,
+                    std::string("incompressibleVoF: no engine field ") + name
+                );
+            }
+            return i;
+        }
+
+        //- fvMatrix::relaxationFactor() for a final iteration
+        scalar equationRelaxationFactor(const word& name) const
+        {
+            const solution& s = mesh_.solution();
+            if (s.relaxEquation(name + "Final"))
+            {
+                return s.equationRelaxationFactor(name + "Final");
+            }
+            if (s.relaxEquation(name))
+            {
+                return s.equationRelaxationFactor(name);
+            }
+            return 0;
+        }
+
+        static phaseProps readPhase(const fvMesh& mesh, const word& phase)
+        {
+            IOdictionary dict
+            (
+                IOobject
+                (
+                    IOobject::groupName("physicalProperties", phase),
+                    mesh.time().constant(), mesh,
+                    IOobject::MUST_READ, IOobject::NO_WRITE, false
+                )
+            );
+            const word vm = dict.lookupOrDefault<word>("viscosityModel", "constant");
+            if (vm != "constant")
+            {
+                unsupported("viscosityModel " + vm + " (phase " + phase + ")");
+            }
+            phaseProps p;
+            p.name = phase;
+            p.rho = dimensionedScalar("rho", dimDensity, dict).value();
+            p.nu = dimensionedScalar("nu", dimKinematicViscosity, dict).value();
+            return p;
+        }
+
+        //- twoPhaseVoFSolver::correctCoNum: CoNum on the device, alphaCoNum
+        //  on the host (pos0(alpha1 - 0.01)*pos0(0.99 - alpha1) weights)
+        void correctCoNum();
+
+        //- interfaceProperties::correct (calculateK)
+        void correctInterface()
+        {
+            gpufv::InterfaceNormalCall c;
+            c.alpha = alpha1Name_.c_str();
+            c.nHatf = "nHatf";
+            c.K = "interfaceProperties:K";
+            c.deltaN = deltaN_;
+            engine_.interfaceNormal(c);
+        }
+
+        //- incompressibleTwoPhaseVoFMixture::correct()
+        void correctMixture();
+
+        void alphaPredictor();
+
+        void correctPressure(bool finalPiso);
+
+
+public:
+
+    explicit incompressibleVoFSolver(Session& session);
+
+    word name() const override
+    {
+        return "incompressibleVoF";
+    }
+
+    void initialize() override;
+
+    //- VoFSolver::maxDeltaT
+    scalar maxDeltaT() const override
+    {
+        scalar deltaT = maxDeltaT_;
+        if (maxCo_ < vGreat && CoNum_ > small)
+        {
+            deltaT = min(deltaT, maxCo_/CoNum_*runTime_.deltaTValue());
+        }
+        if (maxAlphaCo_ < vGreat && alphaCoNum_ > small)
+        {
+            deltaT =
+                min(deltaT, maxAlphaCo_/alphaCoNum_*runTime_.deltaTValue());
+        }
+        return deltaT;
+    }
+
+    void preSolve() override
+    {
+        correctCoNum();
+    }
+
+    void prePredictor() override;
+
+    void momentumPredictor() override;
+
+    void pressureCorrector() override
+    {
+        // setrAU; rAUf = interpolate(rAU), once per step
+        engine_.matrixField(UEqn_, gpufv::MatrixField::A, "A(U)");
+        op(gpufv::FieldOp::reciprocal, "rAU", "A(U)");
+        fvc(gpufv::Fvc::interpolate, "rAUf", "rAU");
+
+        // The surface-tension force: interpolate(sigma*K)*snGrad(alpha1)
+        op(gpufv::FieldOp::scale, "sigmaK", "interfaceProperties:K",
+            nullptr, nullptr, sigma_);
+        fvc(gpufv::Fvc::interpolate, "interpolate(sigmaK)", "sigmaK");
+        fvc(gpufv::Fvc::snGrad, "snGrad(alpha1)", alpha1Name_.c_str());
+        op(gpufv::FieldOp::multiply, "surfaceTensionForce",
+            "interpolate(sigmaK)", "snGrad(alpha1)");
+
+        for (label corr = 1; corr <= nCorrPiso_; corr++)
+        {
+            correctPressure(corr == nCorrPiso_);
+        }
+        engine_.destroyMatrix(UEqn_);
+        UEqn_ = -1;
+    }
+
+    nlohmann::json stepInfo() const override
+    {
+        return
+        {
+            {"courant_max", CoNum_},
+            {"alpha_courant_max", alphaCoNum_},
+            {"cumulative_continuity_error", cumulativeContErr_}
+        };
+    }
+};
+
+
+incompressibleVoFSolver::incompressibleVoFSolver(Session& session)
+:
+    session_(session),
+    engine_(session.engine()),
+    runTime_(session.runTime()),
+    mesh_(session.mesh())
+{
+    const dictionary& pimple = mesh_.solution().dict().subDict("PIMPLE");
+    nCorrPiso_ = pimple.lookupOrDefault<label>("nCorrectors", 1);
+    momentumPredictor_ =
+        pimple.lookupOrDefault<bool>("momentumPredictor", true);
+    if (pimple.lookupOrDefault<label>("nOuterCorrectors", 1) != 1)
+    {
+        unsupported("nOuterCorrectors other than 1");
+    }
+    if (pimple.lookupOrDefault<label>("nNonOrthogonalCorrectors", 0) != 0)
+    {
+        unsupported("non-orthogonal correctors");
+    }
+    if (momentumPredictor_)
+    {
+        unsupported("momentumPredictor yes");
+    }
+
+    emulatePackageTranspose_ =
+        mesh_.solution().dict().subOrEmptyDict("GPU")
+       .lookupOrDefault<bool>("emulatePackageTranspose", false);
+
+    const dictionary& cd = runTime_.controlDict();
+    maxCo_ = cd.lookupOrDefault<scalar>("maxCo", vGreat);
+    maxAlphaCo_ = cd.lookupOrDefault<scalar>("maxAlphaCo", vGreat);
+    maxDeltaT_ =
+        cd.found("maxDeltaT") ? cd.lookup<scalar>("maxDeltaT") : vGreat;
+
+    const fileName constant = runTime_.path()/runTime_.constant();
+    const fileName system = runTime_.path()/runTime_.system();
+    if (isFile(constant/"fvModels") || isFile(system/"fvModels"))
+    {
+        unsupported("fvModels");
+    }
+    if (isFile(constant/"fvConstraints") || isFile(system/"fvConstraints"))
+    {
+        unsupported("fvConstraints");
+    }
+    if (isFile(constant/"MRFProperties"))
+    {
+        unsupported("MRF");
+    }
+    if (isFile(constant/"dynamicMeshDict"))
+    {
+        unsupported("dynamic meshes");
+    }
+
+    // Phases, surface tension
+    {
+        IOdictionary phaseProperties
+        (
+            IOobject
+            (
+                "phaseProperties", runTime_.constant(), mesh_,
+                IOobject::MUST_READ, IOobject::NO_WRITE, false
+            )
+        );
+        const wordList phases(phaseProperties.lookup("phases"));
+        if (phases.size() != 2)
+        {
+            unsupported("a number of phases other than 2");
+        }
+        phase1_ = readPhase(mesh_, phases[0]);
+        phase2_ = readPhase(mesh_, phases[1]);
+        sigma_ = phaseProperties.lookup<scalar>("sigma");
+        alpha1Name_ = IOobject::groupName("alpha", phases[0]);
+        alpha2Name_ = IOobject::groupName("alpha", phases[1]);
+        alpha1Final_ = alpha1Name_ + "Final";
+    }
+
+    // Laminar Stokes
+    {
+        IOdictionary transport
+        (
+            IOobject
+            (
+                "momentumTransport", runTime_.constant(), mesh_,
+                IOobject::MUST_READ, IOobject::NO_WRITE, false
+            )
+        );
+        const word type = transport.lookup<word>("simulationType");
+        if (type != "laminar")
+        {
+            unsupported("momentumTransport simulationType " + type);
+        }
+        const word model =
+            transport.subOrEmptyDict("laminar")
+           .lookupOrDefault<word>("model", "Stokes");
+        if (model != "Stokes")
+        {
+            unsupported("laminar model " + model);
+        }
+    }
+
+    // Alpha controls (twoPhaseSolver::read)
+    {
+        const dictionary& ac = mesh_.solution().solverDict(alpha1Name_);
+        const word sub =
+            ac.found("nAlphaSubCycles") ? "nAlphaSubCycles" : "nSubCycles";
+        if (ac.lookupOrDefault<scalar>(sub, 1) != 1)
+        {
+            unsupported("alpha sub-cycling");
+        }
+        nAlphaCorr_ = ac.lookupOrDefaultBackwardsCompatible<label>
+        (
+            {"nCorrectors", "nAlphaCorr"}, 1
+        );
+        if (!ac.lookupOrDefault<Switch>("MULESCorr", false))
+        {
+            unsupported("MULESCorr no");
+        }
+        if (ac.lookupOrDefault<Switch>("alphaApplyPrevCorr", false))
+        {
+            unsupported("alphaApplyPrevCorr");
+        }
+        // MULES::control::read
+        const dictionary& mc = ac.optionalSubDict("MULES");
+        if (ac.found("MULES"))
+        {
+            mulesIter_ = mc.lookupOrDefault<label>("nIter", 3);
+            mulesTol_ =
+                mulesIter_ == 1 ? 0 : mc.lookupOrDefault<scalar>("tolerance", 0);
+        }
+        else
+        {
+            mulesIter_ = mc.lookupOrDefault<label>("nLimiterIter", 3);
+            mulesTol_ =
+                mulesIter_ == 1
+              ? 0 : mc.lookupOrDefault<scalar>("MULEStolerance", 0);
+        }
+        if
+        (
+            mc.lookupOrDefault<Switch>("globalBounds", false)
+         || mc.lookupOrDefault<scalar>("extremaCoeff", 0) != 0
+         || mc.lookupOrDefault<scalar>("boundaryExtremaCoeff", 0) != 0
+         || mc.lookupOrDefault<scalar>("smoothingCoeff", 0) != 0
+        )
+        {
+            unsupported("MULES globalBounds or extrema/smoothing coefficients");
+        }
+    }
+
+    // div(phi,alpha): Gauss interfaceCompression vanLeer cAlpha
+    {
+        ITstream& is =
+            mesh_.schemes().div("div(phi," + alpha1Name_ + ')');
+        wordList tokens;
+        scalar last = -1;
+        forAll(is, i)
+        {
+            if (is[i].isWord())
+            {
+                tokens.append(is[i].wordToken());
+            }
+            else if (is[i].isNumber())
+            {
+                last = is[i].number();
+            }
+        }
+        if
+        (
+            tokens.size() != 3 || tokens[0] != "Gauss"
+         || tokens[1] != "interfaceCompression" || tokens[2] != "vanLeer"
+         || last < 0
+        )
+        {
+            unsupported
+            (
+                "div(phi," + alpha1Name_ + ") other than Gauss"
+                " interfaceCompression vanLeer <cAlpha>"
+            );
+        }
+        cAlpha_ = last;
+    }
+
+    const word ddtDefault(mesh_.schemes().ddt("default"));
+    if (ddtDefault != "Euler")
+    {
+        unsupported("ddt scheme " + ddtDefault);
+    }
+
+    // interfaceProperties' deltaN
+    deltaN_ = 1e-8/Foam::pow(average(mesh_.V()).value(), 1.0/3.0);
+
+    const volVectorField& U = mesh_.lookupObject<volVectorField>("U");
+    forAll(U.boundaryField(), patchi)
+    {
+        const fvPatchVectorField& Up = U.boundaryField()[patchi];
+        UAssignable_.push_back(Up.assignable() ? 1 : 0);
+        UNotAssignable_.push_back(Up.assignable() ? 0 : 1);
+    }
+    const volScalarField& alpha1 =
+        mesh_.lookupObject<volScalarField>(alpha1Name_);
+    forAll(alpha1.boundaryField(), patchi)
+    {
+        alphaFixesValue_.push_back
+        (
+            alpha1.boundaryField()[patchi].fixesValue() ? 1 : 0
+        );
+    }
+
+    const volScalarField& p_rgh = mesh_.lookupObject<volScalarField>("p_rgh");
+    if (p_rgh.needReference())
+    {
+        unsupported("p_rgh needing a reference (closed domains)");
+    }
+}
+
+
+void incompressibleVoFSolver::initialize()
+{
+    using gpufv::FieldOp;
+    using gpufv::Fvc;
+
+    U_ = id("U");
+    p_rgh_ = id("p_rgh");
+    alpha1_ = id(alpha1Name_.c_str());
+    phi_ = session_.ensureFlux("U");
+
+    const surfaceScalarField& phi =
+        mesh_.lookupObject<surfaceScalarField>("phi");
+    const volVectorField& U = mesh_.lookupObject<volVectorField>("U");
+    const volScalarField& alpha1 =
+        mesh_.lookupObject<volScalarField>(alpha1Name_);
+
+    // Schemes: the case's, plus the alpha predictor's hard-wired upwind
+    uploadSchemes
+    (
+        engine_, mesh_,
+        {
+            gpufv::SchemeEntry
+            {"divSchemes", "gpuFV:alphaUpwind", "Gauss upwind", false}
+        }
+    );
+    uploadSolvers(engine_, mesh_);
+    engine_.setFluxRequired("p_rgh");
+    engine_.setFluxRequired(alpha1Name_.c_str());
+
+    // Old-time fields
+    {
+        const volVectorField U0("U_0", U);
+        U0_ = engine_.addField(fieldUpload(U0).view());
+        engine_.setOldTime(U_, U0_);
+        const surfaceScalarField phi0("phi_0", phi);
+        phi0_ = engine_.addField(fieldUpload(phi0).view());
+        engine_.setOldTime(phi_, phi0_);
+        const volScalarField alpha10(alpha1Name_ + "_0", alpha1);
+        alpha10_ = engine_.addField(fieldUpload(alpha10).view());
+        engine_.setOldTime(alpha1_, alpha10_);
+    }
+
+    // Buoyancy: gh = (g & C) - ghRef, ghf = (g & Cf) - ghRef (on the host,
+    // with OpenFOAM's operators); magSf
+    {
+        const uniformDimensionedVectorField g
+        (
+            IOobject
+            (
+                "g", runTime_.constant(), mesh_,
+                IOobject::MUST_READ, IOobject::NO_WRITE, false
+            )
+        );
+        IOobject hRefIo
+        (
+            "hRef", runTime_.constant(), mesh_,
+            IOobject::READ_IF_PRESENT, IOobject::NO_WRITE, false
+        );
+        const dimensionedScalar hRef
+        (
+            hRefIo.headerOk()
+          ? dimensionedScalar(uniformDimensionedScalarField(hRefIo))
+          : dimensionedScalar("hRef", dimLength, 0)
+        );
+        const dimensionedScalar ghRef(-mag(g)*hRef);
+        const volScalarField gh("gh", (g & mesh_.C()) - ghRef);
+        const surfaceScalarField ghf("ghf", (g & mesh_.Cf()) - ghRef);
+        engine_.addField(fieldUpload(gh).view());
+        engine_.addField(fieldUpload(ghf).view());
+        const surfaceScalarField magSf("magSf", mesh_.magSf());
+        engine_.addField(fieldUpload(magSf).view());
+    }
+
+    // alpha2 = 1 - alpha1; the mixture; rho_0; the interface
+    alpha2_ = op(FieldOp::oneMinus, alpha2Name_.c_str(), alpha1Name_.c_str());
+    correctMixture();
+    rho_ = id("rho");
+    {
+        // A host copy only to create the engine field rho_0
+        const volScalarField rho0
+        (
+            IOobject("rho_0", runTime_.name(), mesh_),
+            mesh_,
+            dimensionedScalar(dimDensity, 0)
+        );
+        rho0_ = engine_.addField(fieldUpload(rho0).view());
+        engine_.setOldTime(rho_, rho0_);
+    }
+    correctInterface();
+
+    // alphaPhi1 (overwritten by the first alpha predictor)
+    alphaPhi1_ = op(FieldOp::scale, "alphaPhi1", "phi", nullptr, nullptr, 0);
+
+    // p = p_rgh + rho*gh, written with the other fields
+    {
+        const volScalarField& p_rgh =
+            mesh_.lookupObject<volScalarField>("p_rgh");
+        volScalarField* p = new volScalarField
+        (
+            IOobject
+            (
+                "p", runTime_.name(), mesh_,
+                IOobject::NO_READ, IOobject::AUTO_WRITE
+            ),
+            p_rgh
+        );
+        p_ = session_.addOutputField(p);
+        op(FieldOp::multiply, "rho*gh", "rho", "gh");
+        op(FieldOp::add, "p.new", "p_rgh", "rho*gh");
+        assign(p_, "p.new");
+    }
+
+    correctCoNum();
+}
+
+
+void incompressibleVoFSolver::correctMixture()
+{
+    using gpufv::FieldOp;
+
+    const char* a1 = alpha1Name_.c_str();
+    const char* a2 = alpha2Name_.c_str();
+    const scalar r1 = phase1_.rho;
+    const scalar r2 = phase2_.rho;
+
+    // rho = alpha1*rho1 + alpha2*rho2
+    op(FieldOp::scale, "alpha1*rho1", a1, nullptr, nullptr, r1);
+    op(FieldOp::scale, "alpha2*rho2", a2, nullptr, nullptr, r2);
+    const int rhoNew = op(FieldOp::add, "rho.new", "alpha1*rho1", "alpha2*rho2");
+    if (rho_ < 0)
+    {
+        // The first evaluation creates rho
+        op(FieldOp::scale, "rho", "rho.new");
+    }
+    else
+    {
+        engine_.assignField(rho_, rhoNew);
+    }
+
+    // nu = (la*rho1*nu1 + (1 - la)*rho2*nu2)/(la*rho1 + (1 - la)*rho2),
+    // la = min(max(alpha1, 0), 1)
+    op(FieldOp::clamp01, "limitedAlpha1", a1);
+    op(FieldOp::oneMinus, "1-limitedAlpha1", "limitedAlpha1");
+    op(FieldOp::scale, "la*rho1", "limitedAlpha1", nullptr, nullptr, r1);
+    op(FieldOp::scale, "la*rho1*nu1", "la*rho1", nullptr, nullptr, phase1_.nu);
+    op(FieldOp::scale, "(1-la)*rho2", "1-limitedAlpha1", nullptr, nullptr, r2);
+    op(FieldOp::scale, "(1-la)*rho2*nu2", "(1-la)*rho2", nullptr, nullptr,
+        phase2_.nu);
+    op(FieldOp::add, "nu.num", "la*rho1*nu1", "(1-la)*rho2*nu2");
+    op(FieldOp::add, "nu.den", "la*rho1", "(1-la)*rho2");
+    op(FieldOp::divide, "nu", "nu.num", "nu.den");
+}
+
+
+void incompressibleVoFSolver::correctCoNum()
+{
+    const gpufv::CourantNumber co =
+        engine_.courantNumber(phi_, runTime_.deltaTValue());
+    CoNum_ = co.max;
+    Info<< "Courant Number mean: " << co.mean
+        << " max: " << co.max << endl;
+
+    // alphaCoNum on the host
+    surfaceScalarField& phi = mesh_.lookupObjectRef<surfaceScalarField>("phi");
+    volScalarField& alpha1 = mesh_.lookupObjectRef<volScalarField>(alpha1Name_);
+    downloadInto(engine_, phi_, phi);
+    downloadInto(engine_, alpha1_, alpha1);
+
+    const scalarField sumPhi
+    (
+        fvc::surfaceSum(mag(phi))().primitiveField()
+    );
+    const scalarField nearInterface
+    (
+        pos0(alpha1.primitiveField() - 0.01)
+       *pos0(0.99 - alpha1.primitiveField())
+    );
+    const scalarField& V = mesh_.V();
+    alphaCoNum_ =
+        0.5*gMax(nearInterface*sumPhi/V)*runTime_.deltaTValue();
+    const scalar meanAlphaCoNum =
+        0.5*(gSum(nearInterface*sumPhi)/gSum(V))*runTime_.deltaTValue();
+    Info<< "Interface Courant Number mean: " << meanAlphaCoNum
+        << " max: " << alphaCoNum_ << endl;
+}
+
+
+void incompressibleVoFSolver::prePredictor()
+{
+    using gpufv::FieldOp;
+
+    // First access after the time increment: old-time values and Δt
+    const bool newStep = runTime_.timeIndex() != oldTimeIndex_;
+    if (newStep)
+    {
+        oldTimeIndex_ = runTime_.timeIndex();
+        engine_.assignField(U0_, U_);
+        engine_.assignField(phi0_, phi_);
+        engine_.assignField(alpha10_, alpha1_);
+        engine_.setDeltaT(runTime_.deltaTValue(), runTime_.deltaT0Value());
+        // rho's old time exists from the second step on (the assignment
+        // in mixture.correct() stores it); in the first step it is created
+        // after the alpha step, as a copy of the current rho
+        if (rho0Set_)
+        {
+            engine_.assignField(rho0_, rho_);
+        }
+    }
+
+    alphaPredictor();
+    correctMixture();
+    if (!rho0Set_)
+    {
+        engine_.assignField(rho0_, rho_);
+        rho0Set_ = true;
+    }
+
+    // rhoPhi = alphaPhi1*rho1 + alphaPhi2*rho2
+    op(FieldOp::scale, "alphaPhi1*rho1", "alphaPhi1", nullptr, nullptr,
+        phase1_.rho);
+    op(FieldOp::scale, "alphaPhi2*rho2", "alphaPhi2", nullptr, nullptr,
+        phase2_.rho);
+    op(FieldOp::add, "rhoPhi", "alphaPhi1*rho1", "alphaPhi2*rho2");
+}
+
+
+void incompressibleVoFSolver::alphaPredictor()
+{
+    using gpufv::FieldOp;
+    using gpufv::Fvm;
+
+    const char* a1 = alpha1Name_.c_str();
+    const char* a2 = alpha2Name_.c_str();
+
+    // MULESCorr: implicit upwind predictor, Euler + Gauss upwind
+    {
+        const int eqn = fvm(Fvm::ddt, a1);
+        const int div = fvm(Fvm::div, a1, nullptr, "phi", "gpuFV:alphaUpwind");
+        engine_.matrixAdd(eqn, div);
+        engine_.destroyMatrix(div);
+        const gpufv::SolveResult r = engine_.solve(eqn, alpha1Final_.c_str());
+        printSolverPerformance(Info, r);
+        engine_.matrixField(eqn, gpufv::MatrixField::flux, "alphaPhi1UD");
+        engine_.destroyMatrix(eqn);
+        assign(alphaPhi1_, "alphaPhi1UD");
+    }
+    op(FieldOp::oneMinus, a2, a1);
+    op(FieldOp::subtract, "alphaPhi2", "phi", "alphaPhi1");
+    correctInterface();
+
+    for (label aCorr = 0; aCorr < nAlphaCorr_; aCorr++)
+    {
+        // alphaPhi = phi*interfaceCompression interpolate(alpha1)
+        gpufv::InterfaceCompressionCall ic;
+        ic.result = "alpha1f";
+        ic.alpha = a1;
+        ic.phi = "phi";
+        ic.nHatf = "nHatf";
+        ic.cAlpha = cAlpha_;
+        engine_.interfaceCompression(ic);
+        op(FieldOp::multiply, "alphaPhi1Un", "phi", "alpha1f");
+
+        op(FieldOp::subtract, "alphaPhi1Corr", "alphaPhi1Un", "alphaPhi1");
+        op(FieldOp::scale, "alpha10", a1);
+
+        gpufv::MulesCall mc;
+        mc.psi = a1;
+        mc.phiBD = "alphaPhi1Un";
+        mc.phiCorr = "alphaPhi1Corr";
+        mc.nLimiterIter = int(mulesIter_);
+        mc.tolerance = mulesTol_;
+        mc.deltaT = runTime_.deltaTValue();
+        mc.fixesValue = alphaFixesValue_.data();
+        Info<< "MULES: Correcting " << alpha1Name_ << endl;
+        engine_.mulesCorrect(mc);
+        engine_.evaluateBoundaries(alpha1_);
+
+        if (aCorr == 0)
+        {
+            op(FieldOp::add, "alphaPhi1.new", "alphaPhi1", "alphaPhi1Corr");
+        }
+        else
+        {
+            // alpha1 = 0.5*alpha1 + 0.5*alpha10: the boundary values come
+            // out as the evaluated conditions (inletOutlet's assignment
+            // blends with refValue on inflow faces)
+            op(FieldOp::scale, "0.5*alpha1", a1, nullptr, nullptr, 0.5);
+            op(FieldOp::scale, "0.5*alpha10", "alpha10", nullptr, nullptr, 0.5);
+            op(FieldOp::add, "alpha1.relaxed", "0.5*alpha1", "0.5*alpha10");
+            engine_.assignValues
+            (
+                alpha1_, id("alpha1.relaxed"), true, nullptr
+            );
+            engine_.evaluateBoundaries(alpha1_);
+
+            op(FieldOp::scale, "0.5*alphaPhi1Corr", "alphaPhi1Corr", nullptr,
+                nullptr, 0.5);
+            op(FieldOp::add, "alphaPhi1.new", "alphaPhi1", "0.5*alphaPhi1Corr");
+        }
+        assign(alphaPhi1_, "alphaPhi1.new");
+
+        op(FieldOp::oneMinus, a2, a1);
+        op(FieldOp::subtract, "alphaPhi2", "phi", "alphaPhi1");
+        correctInterface();
+    }
+}
+
+
+void incompressibleVoFSolver::momentumPredictor()
+{
+    using gpufv::Fvc;
+    using gpufv::Fvm;
+    using gpufv::FieldOp;
+
+    // fvm::ddt(rho, U) + fvm::div(rhoPhi, U)
+    UEqn_ = fvm(Fvm::ddt, "U", "rho");
+    {
+        const int div = fvm(Fvm::div, "U", nullptr, "rhoPhi");
+        engine_.matrixAdd(UEqn_, div);
+        engine_.destroyMatrix(div);
+    }
+
+    // + divDevTau(U): laminar Stokes with rho, alphaRhoNuEff_f =
+    // interpolate(rho*nu)
+    {
+        op(FieldOp::multiply, "rho*nuEff", "rho", "nu");
+        fvc(Fvc::interpolate, "alphaRhoNuEff_f", "rho*nuEff");
+        op(FieldOp::negate, "-alphaRhoNuEff_f", "alphaRhoNuEff_f");
+
+        fvc(Fvc::grad, "grad(U)", "U");
+        op
+        (
+            emulatePackageTranspose_
+          ? FieldOp::dev2TransposeCompat
+          : FieldOp::dev2Transpose,
+            "dev2(T(grad(U)))",
+            "grad(U)"
+        );
+        op(FieldOp::dotInterpolate, "dotInterpolate(Sf,dev2(T(grad(U))))",
+            "dev2(T(grad(U)))");
+        op(FieldOp::multiply, "devTauCorrFlux", "-alphaRhoNuEff_f",
+            "dotInterpolate(Sf,dev2(T(grad(U))))");
+        fvc(Fvc::div, "div(devTauCorrFlux)", "devTauCorrFlux");
+
+        const int tau = fvm(Fvm::Su, "U", "div(devTauCorrFlux)");
+        const int lap = fvm(Fvm::laplacian, "U", "alphaRhoNuEff_f");
+        engine_.matrixSubtract(tau, lap);
+        engine_.destroyMatrix(lap);
+        engine_.matrixAdd(UEqn_, tau);
+        engine_.destroyMatrix(tau);
+    }
+
+    const scalar alpha = equationRelaxationFactor("U");
+    if (alpha > 0)
+    {
+        engine_.matrixRelax(UEqn_, alpha);
+    }
+}
+
+
+void incompressibleVoFSolver::correctPressure(const bool finalPiso)
+{
+    using gpufv::Fvc;
+    using gpufv::Fvm;
+    using gpufv::FieldOp;
+    using gpufv::MatrixField;
+
+    // HbyA = constrainHbyA(rAU*UEqn.H(), U, p_rgh)
+    engine_.matrixField(UEqn_, MatrixField::H, "H(U)");
+    op(FieldOp::multiply, "HbyA", "rAU", "H(U)");
+    engine_.assignValues(id("HbyA"), U_, false, UNotAssignable_.data());
+
+    // phiHbyA = flux(HbyA) + interpolate(rho*rAU)*ddtCorr(U, phi)
+    fvc(Fvc::flux, "flux(HbyA)", "HbyA");
+    op(FieldOp::multiply, "rho*rAU", "rho", "rAU");
+    fvc(Fvc::interpolate, "interpolate(rho*rAU)", "rho*rAU");
+    fvc(Fvc::ddtCorr, "ddtCorr(U,phi)", "U", "phi");
+    op(FieldOp::multiply, "rhorAUf*ddtCorr", "interpolate(rho*rAU)",
+        "ddtCorr(U,phi)");
+    op(FieldOp::add, "phiHbyA.0", "flux(HbyA)", "rhorAUf*ddtCorr");
+
+    // phig = (surfaceTensionForce - ghf*snGrad(rho))*rAUf*magSf
+    fvc(Fvc::snGrad, "snGrad(rho)", "rho");
+    op(FieldOp::multiply, "ghf*snGrad(rho)", "ghf", "snGrad(rho)");
+    op(FieldOp::subtract, "phig.1", "surfaceTensionForce", "ghf*snGrad(rho)");
+    op(FieldOp::multiply, "phig.2", "rAUf", "phig.1");
+    op(FieldOp::multiply, "phig", "magSf", "phig.2");
+
+    // phiHbyA += phig
+    const int phiHbyA = op(FieldOp::add, "phiHbyA", "phiHbyA.0", "phig");
+
+    // constrainPressure(p_rgh, U, phiHbyA, rAUf)
+    engine_.constrainPressure(p_rgh_, U_, phiHbyA, id("rAUf"));
+
+    // fvc::div(phiHbyA) - fvm::laplacian(rAUf, p_rgh)
+    const int pEqn = fvm(Fvm::laplacian, "p_rgh", "rAUf");
+    engine_.matrixNegate(pEqn);
+    fvc(Fvc::div, "div(phiHbyA)", "phiHbyA");
+    engine_.matrixAddSource(pEqn, "div(phiHbyA)", 1);
+
+    const gpufv::SolveResult r =
+        engine_.solve(pEqn, finalPiso ? "p_rghFinal" : "p_rgh");
+    printSolverPerformance(Info, r);
+
+    // phi = phiHbyA + p_rghEqn.flux()
+    engine_.matrixField(pEqn, MatrixField::flux, "p_rghEqn.flux()");
+    engine_.destroyMatrix(pEqn);
+    op(FieldOp::add, "phi.new", "phiHbyA", "p_rghEqn.flux()");
+    assign(phi_, "phi.new");
+
+    // U = HbyA + rAU*reconstruct((phig + p_rghEqn.flux())/rAUf)
+    op(FieldOp::add, "phig+flux", "phig", "p_rghEqn.flux()");
+    op(FieldOp::divide, "(phig+flux)/rAUf", "phig+flux", "rAUf");
+    fvc(Fvc::reconstruct, "reconstruct", "(phig+flux)/rAUf");
+    op(FieldOp::multiply, "rAU*reconstruct", "rAU", "reconstruct");
+    op(FieldOp::add, "U.new", "HbyA", "rAU*reconstruct");
+    engine_.assignValues(U_, id("U.new"), true, UAssignable_.data());
+    engine_.evaluateBoundaries(U_);
+
+    // Continuity errors
+    {
+        const gpufv::ContinuityErrors ce =
+            engine_.continuityErrors(phi_, runTime_.deltaTValue());
+        Info<< "time step continuity errors : sum local = " << ce.sumLocal
+            << ", global = " << ce.global;
+        if (finalPiso)
+        {
+            cumulativeContErr_ += ce.global;
+            Info<< ", cumulative = " << cumulativeContErr_;
+        }
+        Info<< endl;
+    }
+
+    // p == p_rgh + rho*gh
+    op(FieldOp::multiply, "rho*gh", "rho", "gh");
+    op(FieldOp::add, "p.new", "p_rgh", "rho*gh");
+    assign(p_, "p.new");
+}
+
+} // namespace
+
+
+autoPtr<solverModule> newIncompressibleVoF(Session& session)
+{
+    return autoPtr<solverModule>(new incompressibleVoFSolver(session));
+}
+
+} // namespace gpuFV
+} // namespace Foam

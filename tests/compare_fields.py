@@ -2,11 +2,15 @@
 """Compare OpenFOAM fields (ASCII) of two time directories.
 
     compare_fields.py <dirA> <dirB> <field>... [--tolerance t] [--label text]
+                      [--field-scale]
 
 For each field: the largest difference of the internal values relative to
 the largest magnitude in dirA, and the same for the boundary values listed
-as nonuniform "value" entries. Exits 1 if any relative difference exceeds
-the tolerance or a field is missing.
+as nonuniform "value" entries. With --field-scale a patch's differences are
+relative to the larger of its own and the internal values' magnitudes (so
+patches whose values are all near zero, e.g. 1e-60, are measured against
+the field's scale). Exits 1 if any relative difference exceeds the
+tolerance or a field is missing.
 """
 
 import re
@@ -69,6 +73,9 @@ def main():
         k = args.index("--label")
         label = args[k + 1]
         del args[k:k + 2]
+    field_scale = "--field-scale" in args
+    if field_scale:
+        args.remove("--field-scale")
     a_dir, b_dir, fields = args[0], args[1], args[2:]
 
     ok = True
@@ -87,6 +94,9 @@ def main():
                 ok = False
                 continue
             ref = max((abs(x) for v in a[key] for x in v), default=0.0)
+            if field_scale and key != "internal" and "internal" in a:
+                ref = max(ref, max((abs(x) for v in a["internal"] for x in v),
+                                   default=0.0))
             diff = max((abs(x - y) for va, vb in zip(a[key], b[key])
                         for x, y in zip(va, vb)), default=0.0)
             rel = diff/ref if ref > 0 else diff

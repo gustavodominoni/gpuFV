@@ -200,6 +200,17 @@ public:
             const std::int8_t* fixed
         ) = 0;
 
+        //- OpenFOAM's constrainPressure(p, U, phiHbyA, rAUf) without MRF:
+        //  on p's fixedFluxPressure patches, gradient = (phiHbyA_b -
+        //  (Sf & U_b))/(magSf*rAUf_b)
+        virtual void constrainPressure
+        (
+            int p,
+            int U,
+            int phiHbyA,
+            int rAUf
+        ) = 0;
+
         //- Courant numbers of a volumetric flux
         virtual CourantNumber courantNumber(int phi, scalar deltaT) = 0;
 

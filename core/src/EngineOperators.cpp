@@ -486,6 +486,7 @@ bool EngineImpl::needReference(const Field& psi) const
             case BcKind::inletOutlet:
             case BcKind::pressureInletOutletVelocity:
             case BcKind::totalPressure:
+            case BcKind::prghTotalPressure:
                 return false;
             default:
                 break;

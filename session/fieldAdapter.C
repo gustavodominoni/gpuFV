@@ -8,6 +8,8 @@
 #include "directionMixedFvPatchFields.H"
 #include "pressureInletOutletVelocityFvPatchVectorField.H"
 #include "symmetryPlanePolyPatch.H"
+#include "uniformDimensionedFields.H"
+#include "Time.H"
 
 #include <type_traits>
 
@@ -42,7 +44,8 @@ gpufv::BcType bcTypeFromName
         {"inletOutlet", BcType::inletOutlet},
         {"pressureInletOutletVelocity", BcType::pressureInletOutletVelocity},
         {"fixedFluxPressure", BcType::fixedFluxPressure},
-        {"totalPressure", BcType::totalPressure}
+        {"totalPressure", BcType::totalPressure},
+        {"prghTotalPressure", BcType::prghTotalPressure}
     };
 
     std::string supported;
@@ -131,6 +134,48 @@ dictionary writtenDict(const fvPatchField<Type>& pf)
     pf.write(os);
     IStringStream is(os.str());
     return dictionary(is);
+}
+
+
+//- The registered uniform field, or else read from constant/ (optional
+//  ones default to zero, as OpenFOAM's readhRef)
+template<class Type>
+dimensioned<Type> uniformField
+(
+    const objectRegistry& db,
+    const word& name,
+    const dimensionSet& dims,
+    const bool optional
+)
+{
+    typedef UniformDimensionedField<Type> fieldType;
+    if (db.foundObject<fieldType>(name))
+    {
+        return db.lookupObject<fieldType>(name);
+    }
+    const Time& time = db.time();
+    IOobject io
+    (
+        name, time.constant(), time,
+        optional ? IOobject::READ_IF_PRESENT : IOobject::MUST_READ,
+        IOobject::NO_WRITE, false
+    );
+    if (optional && !io.headerOk())
+    {
+        return dimensioned<Type>(name, dims, Zero);
+    }
+    io.readOpt() = IOobject::MUST_READ;
+    return fieldType(io);
+}
+
+dimensionedVector gravity(const objectRegistry& db)
+{
+    return uniformField<vector>(db, "g", dimAcceleration, false);
+}
+
+dimensionedScalar hRef(const objectRegistry& db)
+{
+    return uniformField<scalar>(db, "hRef", dimLength, true);
 }
 
 } // namespace
@@ -241,6 +286,7 @@ void fieldUpload::buildPatches(const VolField<Type>& field)
             }
 
             case gpufv::BcType::totalPressure:
+            case gpufv::BcType::prghTotalPressure:
             {
                 if constexpr (std::is_same<Type, scalar>::value)
                 {
@@ -250,6 +296,19 @@ void fieldUpload::buildPatches(const VolField<Type>& field)
                     addWord(patchi, "phi", d.lookupOrDefault<word>("phi", "phi"));
                     addWord(patchi, "rho", d.lookupOrDefault<word>("rho", "rho"));
                     addWord(patchi, "psi", d.lookupOrDefault<word>("psi", "none"));
+
+                    if (pv.type == gpufv::BcType::prghTotalPressure)
+                    {
+                        // PrghPressure::updateCoeffs: (g & Cf) - ghRef,
+                        // ghRef = -mag(g)*hRef
+                        const vector g = gravity(field.db()).value();
+                        const scalar ghRef = -mag(g)*hRef(field.db()).value();
+                        addCoeff
+                        (
+                            patchi, "ghf",
+                            scalarField((g & pf.patch().Cf()) - ghRef)
+                        );
+                    }
                 }
                 break;
             }

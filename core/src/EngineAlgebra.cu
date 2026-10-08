@@ -67,7 +67,8 @@ __device__ inline scalar normalFlux
 //  operands (aScalar, bScalar) have one component
 enum class Elementwise
 {
-    negate, scale, reciprocal, add, subtract, multiply, subtractMultiply
+    negate, scale, reciprocal, add, subtract, multiply, subtractMultiply,
+    oneMinus, divide, clamp01
 };
 
 
@@ -132,6 +133,33 @@ void elementwise
                 [=] __device__ (const label t)
                 {
                     r[t] = a[t] - __dmul_rn(b[t % n], c[t]);
+                },
+                stream
+            );
+            break;
+
+        case Elementwise::oneMinus:
+            parallelFor(n*nc, [=] __device__ (const label t) { r[t] = 1.0 - a[t]; }, stream);
+            break;
+
+        case Elementwise::divide:
+            // a with nc components, b scalar
+            parallelFor
+            (
+                n*nc,
+                [=] __device__ (const label t) { r[t] = a[t]/b[t % n]; },
+                stream
+            );
+            break;
+
+        case Elementwise::clamp01:
+            // min(max(a, 0), 1) with Foam's ternaries
+            parallelFor
+            (
+                n*nc,
+                [=] __device__ (const label t)
+                {
+                    r[t] = ofMinS(ofMaxS(a[t], 0.0), 1.0);
                 },
                 stream
             );
@@ -291,6 +319,23 @@ int EngineImpl::fieldOp(const FieldOpCall& call)
             sameLocation(a, *b);
             sameType(a, *c);
             ew = Elementwise::subtractMultiply;
+            break;
+
+        case FieldOp::oneMinus:
+            scalarOperand(a);
+            ew = Elementwise::oneMinus;
+            break;
+
+        case FieldOp::divide:
+            need(b, "b");
+            scalarOperand(*b);
+            sameLocation(a, *b);
+            ew = Elementwise::divide;
+            break;
+
+        case FieldOp::clamp01:
+            scalarOperand(a);
+            ew = Elementwise::clamp01;
             break;
 
         case FieldOp::dev2Transpose:
@@ -568,6 +613,86 @@ AdjustPhiResult EngineImpl::adjustPhi(const int phiId, const std::int8_t* fixed)
 
 
 // * * * * * * * * * * * * * * * * * * MULES  * * * * * * * * * * * * * * * //
+
+void EngineImpl::constrainPressure
+(
+    const int pId,
+    const int UId,
+    const int phiHbyAId,
+    const int rAUfId
+)
+{
+    requireMesh("constrainPressure");
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+
+    Field& p = field(pId);
+    const Field& U = field(UId);
+    const Field& phiHbyA = field(phiHbyAId);
+    const Field& rAUf = field(rAUfId);
+    if
+    (
+        p.kind != FieldKind::volScalar || U.kind != FieldKind::volVector
+     || phiHbyA.kind != FieldKind::surfaceScalar
+     || rAUf.kind != FieldKind::surfaceScalar
+    )
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "constrainPressure: needs a vol scalar p, a vol vector U and"
+            " surface scalars phiHbyA and rAUf"
+        );
+    }
+
+    const std::vector<PatchBc>& pbcs = p.bcs->patches();
+    std::vector<std::int8_t> ffp(pbcs.size(), 0);
+    bool any = false;
+    for (std::size_t i = 0; i < pbcs.size(); i++)
+    {
+        if (pbcs[i].type == BcType::fixedFluxPressure)
+        {
+            ffp[i] = 1;
+            any = true;
+        }
+    }
+    if (!any)
+    {
+        return;
+    }
+    patchFlags_.upload(ffp.data(), ffp.size());
+    const std::int8_t* fx = patchFlags_.data();
+
+    const MeshPtrs m = mesh_->ptrs();
+    const label nI = m.nInternalFaces;
+    const label nB = m.nBoundaryFaces;
+    scalar* grad = p.bcs->refGradDevice();
+    const scalar* Ub = U.boundary.data();
+    const scalar* phb = phiHbyA.boundary.data();
+    const scalar* rb = rAUf.boundary.data();
+
+    // snGrad = (phiHbyA_b - (Sf_b & U_b))/(magSf_b*rAUf_b), per-patch field
+    // loops (the dot's form follows the boundary face's loop position)
+    parallelFor
+    (
+        nB,
+        [=] __device__ (const label b)
+        {
+            if (m.boundaryFaceEmpty[b] || !fx[m.boundaryFacePatch[b]])
+            {
+                return;
+            }
+            const label f = nI + b;
+            const scalar s[3] = {m.Sfx[f], m.Sfy[f], m.Sfz[f]};
+            const scalar u[3] = {Ub[b], Ub[nB + b], Ub[2*nB + b]};
+            const scalar SfU =
+                m.boundaryFaceTail[b] ? fv::dot(s, u) : fv::dotSeq(s, u);
+            grad[b] =
+                __dsub_rn(phb[b], SfU)/__dmul_rn(m.magSf[f], rb[b]);
+        },
+        stream_
+    );
+}
+
 
 scalar EngineImpl::deviceMax(const scalar* x, const label n)
 {

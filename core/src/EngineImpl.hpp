@@ -278,6 +278,8 @@ public:
 
         int interfaceNormal(const InterfaceNormalCall& call) override;
 
+        void constrainPressure(int p, int U, int phiHbyA, int rAUf) override;
+
         CourantNumber courantNumber(int phi, scalar deltaT) override;
 
         ContinuityErrors continuityErrors(int phi, scalar deltaT) override;

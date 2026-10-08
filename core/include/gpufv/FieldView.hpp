@@ -61,7 +61,9 @@ enum class BcType : std::int32_t
     pressureInletOutletVelocity,
     fixedFluxPressure,
     totalPressure,
-    symmetry
+    symmetry,
+    prghTotalPressure   //!< totalPressure (rho branch) - rho*ghf; needs the
+                        //   per-face coefficient "ghf" = (g & Cf) - ghRef
 };
 
 //- Name of a boundary condition type (the OpenFOAM type name)

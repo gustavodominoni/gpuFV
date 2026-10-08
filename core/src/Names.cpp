@@ -42,6 +42,7 @@ const char* bcTypeName(const BcType type) noexcept
         case BcType::fixedFluxPressure: return "fixedFluxPressure";
         case BcType::totalPressure: return "totalPressure";
         case BcType::symmetry: return "symmetry";
+        case BcType::prghTotalPressure: return "prghTotalPressure";
     }
     return "unknown";
 }

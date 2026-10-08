@@ -239,6 +239,11 @@ public:
         //  incompressible default, linearInterpolate(U) & Sf, computed by
         //  OpenFOAM, uploaded and written with the other fields.
         int ensureFlux(const word& UName);
+
+        //- Take a field a solver module creates (e.g. p of the VoF
+        //  solvers), upload it and copy it back at write times; returns
+        //  its engine id
+        int addOutputField(volScalarField* field);
 };
 
 //- Name of a state, for events and JSON

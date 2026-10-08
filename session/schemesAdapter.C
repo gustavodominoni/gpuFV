@@ -11,7 +11,12 @@ namespace Foam
 namespace gpuFV
 {
 
-void uploadSchemes(gpufv::Engine& engine, const fvMesh& mesh)
+void uploadSchemes
+(
+    gpufv::Engine& engine,
+    const fvMesh& mesh,
+    const std::vector<gpufv::SchemeEntry>& extra
+)
 {
     const dictionary& dict = mesh.schemes().dict();
 
@@ -82,6 +87,7 @@ void uploadSchemes(gpufv::Engine& engine, const fvMesh& mesh)
         }
     }
 
+    entries.insert(entries.end(), extra.begin(), extra.end());
     engine.setSchemes(entries.data(), int(entries.size()));
 }
 

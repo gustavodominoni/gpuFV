@@ -57,7 +57,7 @@ __device__ void evaluateFace(const BcEvalArgs& a, const label b)
     const label c = a.owner[f];
     const BcKind kind = static_cast<BcKind>(a.kind[b]);
 
-    if (a.updateOnly && kind != BcKind::totalPressure)
+    if (a.updateOnly && !isTotalPressureKind(kind))
     {
         return;
     }
@@ -225,6 +225,7 @@ __device__ void evaluateFace(const BcEvalArgs& a, const label b)
         }
 
         case BcKind::totalPressure:
+        case BcKind::prghTotalPressure:
         {
             const scalar ng = neg(a.deps.phiBoundary[b]);
             const scalar ux = a.deps.UBoundary[b];
@@ -254,6 +255,15 @@ __device__ void evaluateFace(const BcEvalArgs& a, const label b)
             }
 
             const scalar p0 = a.refValue[b];
+            if (kind == BcKind::prghTotalPressure)
+            {
+                // PrghPressure::updateCoeffs: operator==(*this
+                // - rhop*((g & Cf) - ghRef)), separate field operations
+                const scalar rhop = a.deps.rhoBoundary[b];
+                const scalar pt = __dadd_rn(p0, __dmul_rn(rhop, K0mKp));
+                a.boundary[b] = __dsub_rn(pt, __dmul_rn(rhop, a.refGrad[b]));
+                return;
+            }
             a.boundary[b] =
                 a.kinematicPressure
               ? p0 + K0mKp

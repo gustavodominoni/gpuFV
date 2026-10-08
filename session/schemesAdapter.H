@@ -18,13 +18,22 @@ Description
 
 #include "gpufv/Engine.hpp"
 
+#include <vector>
+
 namespace Foam
 {
 namespace gpuFV
 {
 
-//- Give the engine the scheme entries of mesh.schemes()
-void uploadSchemes(gpufv::Engine& engine, const fvMesh& mesh);
+//- Give the engine the scheme entries of mesh.schemes(), plus extra
+//  entries a solver hard-wires (looked up through a call's scheme
+//  override), e.g. {"divSchemes", "gpuFV:alphaUpwind", "Gauss upwind"}
+void uploadSchemes
+(
+    gpufv::Engine& engine,
+    const fvMesh& mesh,
+    const std::vector<gpufv::SchemeEntry>& extra = {}
+);
 
 //- Mark the fields OpenFOAM considers fluxRequired (fvSchemes and solver
 //  settings) as such in the engine

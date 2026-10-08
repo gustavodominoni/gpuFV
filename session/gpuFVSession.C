@@ -455,6 +455,20 @@ void Session::readFields()
 }
 
 
+int Session::addOutputField(volScalarField* field)
+{
+    scalarFields_.append(field);
+    FieldEntry e;
+    e.name = field->name();
+    e.kind = gpufv::FieldKind::volScalar;
+    e.vs = field;
+    e.write = (field->writeOpt() == IOobject::AUTO_WRITE);
+    e.id = engine_->addField(fieldUpload(*field).view());
+    fields_.push_back(e);
+    return e.id;
+}
+
+
 int Session::ensureFlux(const word& UName)
 {
     if (!phi_)

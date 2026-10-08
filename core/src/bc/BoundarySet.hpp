@@ -32,9 +32,17 @@ enum class BcKind : std::int8_t
     pressureInletOutletVelocity,  //!< directionMixed, vf = neg(phi)(I - nn)
     totalPressure,                //!< p0 + rho*K or p0 + K
     empty,                        //!< faces of empty patches: unused
-    symmetryPlane                 //!< symmetry about the patch-average normal
+    symmetryPlane,                //!< symmetry about the patch-average normal
                                   //   (stored in refValue)
+    prghTotalPressure             //!< totalPressure's rho branch - rho*ghf
+                                  //   (ghf stored in refGrad)
 };
+
+//- True for the kinds whose updateCoeffs() assigns the value
+__host__ __device__ inline bool isTotalPressureKind(const BcKind k)
+{
+    return k == BcKind::totalPressure || k == BcKind::prghTotalPressure;
+}
 
 
 //- Device pointers of a boundary set, passed by value to kernels
@@ -167,6 +175,13 @@ public:
     const std::string& rhoName() const
     {
         return rhoName_;
+    }
+
+    //- Device refGrad values [nCmpt*nBoundary] (the gradient of
+    //  fixedGradient-type conditions), for constrainPressure
+    scalar* refGradDevice()
+    {
+        return refGrad_.data();
     }
 
     const scalar* patchHasTvDevice() const

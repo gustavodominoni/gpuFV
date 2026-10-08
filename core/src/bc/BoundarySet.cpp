@@ -345,7 +345,9 @@ BoundarySet::BoundarySet
             }
 
             case BcType::totalPressure:
+            case BcType::prghTotalPressure:
             {
+                const bool prgh = pv.type == BcType::prghTotalPressure;
                 if (nCmpt != 1)
                 {
                     fail
@@ -376,9 +378,24 @@ BoundarySet::BoundarySet
                         "totalPressure needs pressure dimensions"
                     );
                 }
-                setKind(BcKind::totalPressure);
+                if (prgh && dimensions_ != Dimensions::pressure)
+                {
+                    fail
+                    (
+                        patchi, ErrorCode::unsupported,
+                        "prghTotalPressure needs dimensions of pressure"
+                    );
+                }
+                setKind
+                (
+                    prgh ? BcKind::prghTotalPressure : BcKind::totalPressure
+                );
                 setNames(pv, bc);
                 copyCoeff(patchi, pv, "p0", refValue, 1, true);
+                if (prgh)
+                {
+                    copyCoeff(patchi, pv, "ghf", refGrad, 1, true);
+                }
                 needsPhi_ = true;
                 needsU_ = true;
                 needsRho_ = (dimensions_ == Dimensions::pressure);
@@ -413,7 +430,7 @@ BoundarySet::BoundarySet
                 const bool uses =
                     bc.kind == BcKind::inletOutlet
                  || bc.kind == BcKind::pressureInletOutletVelocity
-                 || bc.kind == BcKind::totalPressure;
+                 || isTotalPressureKind(bc.kind);
                 if (!uses)
                 {
                     continue;
