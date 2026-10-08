@@ -68,7 +68,7 @@ __device__ inline scalar normalFlux
 enum class Elementwise
 {
     negate, scale, reciprocal, add, subtract, multiply, subtractMultiply,
-    oneMinus, divide, clamp01
+    oneMinus, divide, clamp01, maxZero
 };
 
 
@@ -161,6 +161,15 @@ void elementwise
                 {
                     r[t] = ofMinS(ofMaxS(a[t], 0.0), 1.0);
                 },
+                stream
+            );
+            break;
+
+        case Elementwise::maxZero:
+            parallelFor
+            (
+                n*nc,
+                [=] __device__ (const label t) { r[t] = ofMaxS(a[t], 0.0); },
                 stream
             );
             break;
@@ -336,6 +345,11 @@ int EngineImpl::fieldOp(const FieldOpCall& call)
         case FieldOp::clamp01:
             scalarOperand(a);
             ew = Elementwise::clamp01;
+            break;
+
+        case FieldOp::maxZero:
+            scalarOperand(a);
+            ew = Elementwise::maxZero;
             break;
 
         case FieldOp::dev2Transpose:

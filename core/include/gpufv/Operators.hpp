@@ -107,7 +107,8 @@ enum class FieldOp : std::int32_t
                        //   and the boundary values are transposed correctly
     oneMinus,          //!< 1 - a, a scalar
     divide,            //!< a/b, b scalar
-    clamp01            //!< min(max(a, 0), 1), a scalar
+    clamp01,           //!< min(max(a, 0), 1), a scalar
+    maxZero            //!< max(a, 0), a scalar
 };
 
 struct FieldOpCall

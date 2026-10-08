@@ -24,6 +24,9 @@ Usage
 #include "volFields.H"
 #include "timeSelector.H"
 #include "IFstream.H"
+#include "IOdictionary.H"
+
+#include <utility>
 #include "mathematicalConstants.H"
 
 #include "gpufv/Engine.hpp"
@@ -33,9 +36,232 @@ Usage
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 using namespace Foam;
+
+namespace
+{
+
+int op
+(
+    gpufv::Engine& e, gpufv::FieldOp o, const char* r, const char* a,
+    const char* b = nullptr, scalar s = 1
+)
+{
+    gpufv::FieldOpCall c;
+    c.op = o;
+    c.result = r;
+    c.a = a;
+    c.b = b;
+    c.s = s;
+    return e.fieldOp(c);
+}
+
+
+//- Compare an engine field's internal values with a written field
+label compare(gpufv::Engine& e, const char* gpuName, const volScalarField& ref)
+{
+    std::vector<scalar> g(ref.size());
+    gpufv::FieldOutView out;
+    out.internal = g.data();
+    e.downloadField(e.findField(gpuName), out);
+    label nDiffer = 0;
+    scalar maxRef = 0, maxDiff = 0;
+    forAll(ref, celli)
+    {
+        maxRef = max(maxRef, mag(ref[celli]));
+        if (ref[celli] != g[celli])
+        {
+            nDiffer++;
+            maxDiff = max(maxDiff, mag(ref[celli] - g[celli]));
+        }
+    }
+    Info<< "  " << ref.name() << ": " << nDiffer << " of " << ref.size()
+        << " cells differ, max|diff| " << maxDiff << " (rel "
+        << maxDiff/max(maxRef, vSmall) << ")" << endl;
+    return nDiffer ? 1 : 0;
+}
+
+
+//- updateProperties' fields that a written step can reproduce: those of
+//  alpha (after the alpha step, i.e. as written at the step's end) and of
+//  epsilon1 and Temperature at the step's start (the previous time
+//  directory), evaluated with the engine's field algebra in
+//  updateProperties.C's operation order
+label checkProperties
+(
+    Time& runTime,
+    const fvMesh& mesh,
+    gpufv::Engine& e,
+    const instant& now
+)
+{
+    using gpufv::FieldOp;
+
+    // The previous time directory
+    const instantList times = runTime.times();
+    label prev = -1;
+    forAll(times, i)
+    {
+        if (times[i].value() < now.value() && times[i].name() != "constant")
+        {
+            prev = i;
+        }
+    }
+    if (prev < 0)
+    {
+        Info<< "  (no previous time: properties not checked)" << endl;
+        return 0;
+    }
+    // GPUFV_PROPERTIES_STATE=end: epsilon1 and Temperature as written at
+    // the step's end instead of its start
+    const char* stateEnv = std::getenv("GPUFV_PROPERTIES_STATE");
+    const word t0 =
+        stateEnv && word(stateEnv) == "end" ? now.name() : times[prev].name();
+    Info<< "updateProperties: alpha at " << now.name() << ", epsilon1 and"
+        << " Temperature at " << t0 << endl;
+
+    auto upload = [&](const word& file, const word& time, const char* as)
+    {
+        const volScalarField f
+        (
+            IOobject(file, time, mesh, IOobject::MUST_READ),
+            mesh
+        );
+        const volScalarField g(as, f);
+        if (e.findField(as) < 0)
+        {
+            e.addField(gpuFV::fieldUpload(g).view());
+        }
+        else
+        {
+            const volScalarField tmp(word(as) + ".in", f);
+            const int id = e.findField((word(as) + ".in").c_str());
+            const int src =
+                id < 0 ? e.addField(gpuFV::fieldUpload(tmp).view()) : id;
+            e.assignField(e.findField(as), src);
+        }
+    };
+    upload("epsilon1", t0, "eps");
+    upload("Temperature", t0, "T");
+
+    auto readPhase = [&](const word& phase)
+    {
+        return IOdictionary
+        (
+            IOobject
+            (
+                "physicalProperties." + phase, runTime.constant(), mesh,
+                IOobject::MUST_READ, IOobject::NO_WRITE, false
+            )
+        );
+    };
+    const IOdictionary d1(readPhase("phase1"));
+    const IOdictionary d2(readPhase("phase2"));
+    auto prop = [](const dictionary& d, const word& key)
+    {
+        return d.lookup<scalar>(key);
+    };
+    auto propOr = [](const dictionary& d, const word& key, const word& def)
+    {
+        return d.lookupOrDefault<scalar>(key, d.lookup<scalar>(def));
+    };
+
+    // alpha2 = 1 - alpha1
+    op(e, FieldOp::oneMinus, "a2", "alpha.phase1");
+    const char* a1 = "alpha.phase1";
+
+    // x = alpha1*v1 + alpha2*v2
+    auto mix = [&](const char* r, const scalar v1, const scalar v2)
+    {
+        op(e, FieldOp::scale, "mix.1", a1, nullptr, v1);
+        op(e, FieldOp::scale, "mix.2", "a2", nullptr, v2);
+        op(e, FieldOp::add, r, "mix.1", "mix.2");
+    };
+
+    // cp = eps*(a1 cp1 + a2 cp2) + (1 - eps)*(a1 cp1s + a2 cp2s), and kappa
+    auto blend = [&]
+    (
+        const char* r,
+        const scalar l1, const scalar l2, const scalar s1, const scalar s2
+    )
+    {
+        mix("blend.l", l1, l2);
+        op(e, FieldOp::multiply, "blend.el", "eps", "blend.l");
+        op(e, FieldOp::oneMinus, "blend.1-eps", "eps");
+        mix("blend.s", s1, s2);
+        op(e, FieldOp::multiply, "blend.es", "blend.1-eps", "blend.s");
+        op(e, FieldOp::add, r, "blend.el", "blend.es");
+    };
+
+    blend
+    (
+        "cp.gpu", prop(d1, "cp"), prop(d2, "cp"),
+        propOr(d1, "cpsolid", "cp"), propOr(d2, "cpsolid", "cp")
+    );
+    blend
+    (
+        "kappa.gpu", prop(d1, "kappa"), prop(d2, "kappa"),
+        propOr(d1, "kappasolid", "kappa"), propOr(d2, "kappasolid", "kappa")
+    );
+    mix("TSolidus.gpu", prop(d1, "Tsolidus"), prop(d2, "Tsolidus"));
+    mix("TLiquidus.gpu", prop(d1, "Tliquidus"), prop(d2, "Tliquidus"));
+    mix("LatentHeat.gpu", prop(d1, "LatentHeat"), prop(d2, "LatentHeat"));
+    mix("beta.gpu", prop(d1, "beta"), prop(d2, "beta"));
+
+    // rhok = 1.0 - max(epsilon1*beta*(T - TSolidus), 0)
+    op(e, FieldOp::multiply, "rhok.eb", "eps", "beta.gpu");
+    op(e, FieldOp::subtract, "rhok.dT", "T", "TSolidus.gpu");
+    op(e, FieldOp::multiply, "rhok.x", "rhok.eb", "rhok.dT");
+    op(e, FieldOp::maxZero, "rhok.m", "rhok.x");
+    op(e, FieldOp::oneMinus, "rhok.gpu", "rhok.m");
+
+    // Gated: the fields of alpha alone (bitwise). Reported only: cp, kappa
+    // and rhok, which the written step evaluated with epsilon1 and T from
+    // neither the step's start nor its end (recomputed inside the
+    // thermophysical predictor; docs/phase6 spec)
+    label failures = 0;
+    for
+    (
+        const auto& p :
+        {
+            std::pair<const char*, const char*>{"TSolidus.gpu", "TSolidus"},
+            {"TLiquidus.gpu", "TLiquidus"}, {"LatentHeat.gpu", "LatentHeat"},
+            {"beta.gpu", "beta"}
+        }
+    )
+    {
+        const volScalarField ref
+        (
+            IOobject(p.second, now.name(), mesh, IOobject::MUST_READ),
+            mesh
+        );
+        failures += compare(e, p.first, ref);
+    }
+    Info<< "  (report only)" << endl;
+    for
+    (
+        const auto& p :
+        {
+            std::pair<const char*, const char*>{"cp.gpu", "cp"},
+            {"kappa.gpu", "kappa"}, {"rhok.gpu", "rhok"}
+        }
+    )
+    {
+        const volScalarField ref
+        (
+            IOobject(p.second, now.name(), mesh, IOobject::MUST_READ),
+            mesh
+        );
+        compare(e, p.first, ref);
+    }
+    return failures;
+}
+
+} // namespace
+
 
 int main(int argc, char *argv[])
 {
@@ -198,6 +424,8 @@ int main(int argc, char *argv[])
         {
             failures++;
         }
+
+        failures += checkProperties(runTime, mesh, *engine, timeDirs[timei]);
     }
 
     Info<< nl << (failures ? "gpuFVBeamCheck: FAILED" : "gpuFVBeamCheck: PASSED")
