@@ -84,6 +84,8 @@ class incompressibleVoFSolver
 :
     public solverModule
 {
+protected:
+
     Session& session_;
     gpufv::Engine& engine_;
     Time& runTime_;
@@ -318,6 +320,40 @@ class incompressibleVoFSolver
         void correctPressure(bool finalPiso);
 
 
+    // Hooks of derived solvers (beamWeldFoam), at the points where they
+    // differ from incompressibleVoF
+
+        //- The surface-tension force field "surfaceTensionForce", once per
+        //  pressureCorrector (twoPhaseVoFSolver::surfaceTensionForce)
+        virtual void surfaceTensionForce()
+        {
+            // interpolate(sigma*K)*snGrad(alpha1)
+            op(gpufv::FieldOp::scale, "sigmaK", "interfaceProperties:K",
+                nullptr, nullptr, sigma_);
+            fvc(gpufv::Fvc::interpolate, "interpolate(sigmaK)", "sigmaK");
+            fvc(gpufv::Fvc::snGrad, "snGrad(alpha1)", alpha1Name_.c_str());
+            op(gpufv::FieldOp::multiply, "surfaceTensionForce",
+                "interpolate(sigmaK)", "snGrad(alpha1)");
+        }
+
+        //- The buoyancy part of phig, "phig.buoyancy" = ghf*snGrad(rho)
+        virtual void buoyancyFlux()
+        {
+            fvc(gpufv::Fvc::snGrad, "snGrad(rho)", "rho");
+            op(gpufv::FieldOp::multiply, "phig.buoyancy", "ghf", "snGrad(rho)");
+        }
+
+        //- Terms added to UEqn after divDevTau, before the relaxation
+        virtual void momentumSources()
+        {}
+
+        //- The field added to p_rgh to give p, from "rho*gh" (rho*gh)
+        virtual const char* pressureGh()
+        {
+            return "rho*gh";
+        }
+
+
 public:
 
     explicit incompressibleVoFSolver(Session& session);
@@ -361,13 +397,7 @@ public:
         op(gpufv::FieldOp::reciprocal, "rAU", "A(U)");
         fvc(gpufv::Fvc::interpolate, "rAUf", "rAU");
 
-        // The surface-tension force: interpolate(sigma*K)*snGrad(alpha1)
-        op(gpufv::FieldOp::scale, "sigmaK", "interfaceProperties:K",
-            nullptr, nullptr, sigma_);
-        fvc(gpufv::Fvc::interpolate, "interpolate(sigmaK)", "sigmaK");
-        fvc(gpufv::Fvc::snGrad, "snGrad(alpha1)", alpha1Name_.c_str());
-        op(gpufv::FieldOp::multiply, "surfaceTensionForce",
-            "interpolate(sigmaK)", "snGrad(alpha1)");
+        surfaceTensionForce();
 
         for (label corr = 1; corr <= nCorrPiso_; corr++)
         {
@@ -1037,6 +1067,8 @@ void incompressibleVoFSolver::momentumPredictor()
         engine_.destroyMatrix(tau);
     }
 
+    momentumSources();
+
     const scalar alpha = equationRelaxationFactor("U");
     if (alpha > 0)
     {
@@ -1074,9 +1106,8 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     }
 
     // phig = (surfaceTensionForce - ghf*snGrad(rho))*rAUf*magSf
-    fvc(Fvc::snGrad, "snGrad(rho)", "rho");
-    op(FieldOp::multiply, "ghf*snGrad(rho)", "ghf", "snGrad(rho)");
-    op(FieldOp::subtract, "phig.1", "surfaceTensionForce", "ghf*snGrad(rho)");
+    buoyancyFlux();
+    op(FieldOp::subtract, "phig.1", "surfaceTensionForce", "phig.buoyancy");
     op(FieldOp::multiply, "phig.2", "rAUf", "phig.1");
     op(FieldOp::multiply, "phig", "magSf", "phig.2");
 
@@ -1137,7 +1168,8 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
 
     // p == p_rgh + rho*gh
     op(FieldOp::multiply, "rho*gh", "rho", "gh");
-    op(FieldOp::add, "p.new", "p_rgh", "rho*gh");
+    const char* gh = pressureGh();
+    op(FieldOp::add, "p.new", "p_rgh", gh);
     assign(p_, "p.new");
 
     if (needReference_)
@@ -1147,7 +1179,7 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
         op(FieldOp::scale, "pShift", "gpuFV:one", nullptr, nullptr, shift);
         op(FieldOp::add, "p.new", "p", "pShift");
         assign(p_, "p.new");
-        op(FieldOp::subtract, "p_rgh.new", "p", "rho*gh");
+        op(FieldOp::subtract, "p_rgh.new", "p", gh);
         engine_.assignValues
         (
             p_rgh_, id("p_rgh.new"), true, pRghAssignable_.data()
