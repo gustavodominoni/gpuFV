@@ -280,6 +280,8 @@ public:
 
         void constrainPressure(int p, int U, int phiHbyA, int rAUf) override;
 
+        label beamHeatSource(const BeamHeatSourceCall& call) override;
+
         CourantNumber courantNumber(int phi, scalar deltaT) override;
 
         CourantNumber interfaceCourantNumber
@@ -305,6 +307,7 @@ private:
         DeviceBuffer<std::int8_t> patchFlags_;
         DeviceBuffer<unsigned char> maxTemp_;
         DeviceBuffer<scalar> maxResult_;
+        DeviceBuffer<label> deposits_;
 };
 
 } // namespace detail

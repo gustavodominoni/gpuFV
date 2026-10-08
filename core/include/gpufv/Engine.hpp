@@ -200,6 +200,10 @@ public:
             const std::int8_t* fixed
         ) = 0;
 
+        //- beamWeldFoam's heat source (see BeamHeatSourceCall); returns
+        //  the number of columns that deposit energy
+        virtual label beamHeatSource(const BeamHeatSourceCall& call) = 0;
+
         //- OpenFOAM's constrainPressure(p, U, phiHbyA, rAUf) without MRF:
         //  on p's fixedFluxPressure patches, gradient = (phiHbyA_b -
         //  (Sf & U_b))/(magSf*rAUf_b)

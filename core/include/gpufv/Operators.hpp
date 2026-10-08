@@ -183,6 +183,28 @@ struct InterfaceNormalCall
 };
 
 
+//- beamWeldFoam's updateHeatSource (heatSource.C) on the columns built by
+//  Engine::buildColumns(Axis::y, ...): in each column (cells in ascending
+//  y) the first cell with alpha > cutoff and yDim > 1e-12 gets
+//  beamIntensity(x, y, z, t)/yDim, every other cell 0. The per-step
+//  scalars are evaluated on the host as beamIntensity does (glibc cos);
+//  the per-cell part rounds every operation (libbeamWeldFoam.so has no
+//  FMA). Serial only (no column minimum across processors).
+struct BeamHeatSourceCall
+{
+    const char* result = nullptr;  //!< vol scalar (sourceTerm)
+    const char* alpha = nullptr;   //!< vol scalar, the substrate fraction
+    const char* yDim = nullptr;    //!< vol scalar, cell extent along y
+    scalar cutoff = 0.99;          //!< HS_deposition_cutoff
+    scalar Q = 0;                  //!< power: max(HS_Q - ramp*(t - tshift), 0)
+    scalar focY = 0;               //!< focal y: focY - shift velocity*(t - tshift)
+    scalar xc = 0;                 //!< HS_bg + amplitude*cos(2 pi f t)
+    scalar zc = 0;                 //!< HS_velocity*t + HS_lg
+    scalar a = 0;                  //!< HS_a, the beam radius at focus
+    scalar YR = 0;                 //!< Y_R, the Rayleigh length
+};
+
+
 //- adjustPhi's sums over the boundary faces (OpenFOAM's adjustPhi)
 struct AdjustPhiResult
 {

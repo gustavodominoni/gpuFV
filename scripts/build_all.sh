@@ -23,5 +23,6 @@ wmake "$GPUFV_ROOT/apps/gpuFVRun"
 wmake "$GPUFV_ROOT/apps/gpuFVOracle"
 wmake libso "$GPUFV_ROOT/apps/gpuFVDump"
 wmake "$GPUFV_ROOT/apps/gpuFVSolveDump"
+wmake "$GPUFV_ROOT/apps/gpuFVBeamCheck"
 
 echo "Built: $(ls "$GPUFV_LIBBIN") $(ls "$GPUFV_APPBIN")"
