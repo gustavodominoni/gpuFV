@@ -25,11 +25,12 @@ Description
     Each piece is checked against beamWeldFoam on a heating and a melting
     step of EB_3D_coarse (apps/gpuFVBeamCheck, tests/run_beam_check.sh).
 
-    Status (2026-10-08): first version, not run yet. Not supported: starting
-    from a time without epsilon1 and gradT (a time written by beamWeldFoam is
-    needed), damperSwitch, the write-time diagnostics (nneps1, BeamProfile,
-    Num_divU, ddte1 keep their read values), the epsilon1 mean residual in
-    the log, parallel runs.
+    Status (2026-10-08): one step from a melting restart of EB_3D_coarse
+    equals foamRun's with tight solvers (U 1.5e-8, T 5.8e-10, p_rgh 2e-11;
+    tests/run_beam_step.sh TIGHT=1). Missing fields (start from t = 0) are
+    created. Not supported: damperSwitch, the write-time diagnostics
+    (nneps1, BeamProfile, Num_divU, ddte1 are neither computed nor
+    written), the epsilon1 mean residual in the log, parallel runs.
 
 \*---------------------------------------------------------------------------*/
 
@@ -298,14 +299,58 @@ public:
         Mm_ = pp.lookup<scalar>("Mm");
         LHV_ = pp.lookup<scalar>("LatentHeatVap");
 
-        for (const char* f : {"Temperature", "epsilon1", "gradT"})
+        if (engine_.findField("Temperature") < 0)
+        {
+            unsupported("a case without Temperature");
+        }
+
+        // The fields beamWeldFoam registers and writes (beamWeldFoam.C),
+        // created when the start time does not have them (t = 0): values
+        // 0, calculated patches; epsilon1 is then set by initialize() and
+        // gradT stays 0 for the first step, as in beamWeldFoam
+        for
+        (
+            const char* f :
+            {
+                "epsilon1", "cp", "kappa", "TSolidus", "TLiquidus",
+                "LatentHeat", "beta", "rhok", "DC", "pVap", "Qv", "TRHS",
+                "ViscousDissipation", "sourceTerm"
+            }
+        )
         {
             if (engine_.findField(f) < 0)
             {
-                unsupported
+                session_.addOutputField
                 (
-                    std::string("starting without ") + f
-                  + " (start from a time written by beamWeldFoam)"
+                    new volScalarField
+                    (
+                        IOobject
+                        (
+                            f, runTime_.name(), mesh_,
+                            IOobject::NO_READ, IOobject::AUTO_WRITE
+                        ),
+                        mesh_,
+                        dimensionedScalar(dimless, 0)
+                    )
+                );
+            }
+        }
+        for (const char* f : {"gradT", "Marangoni"})
+        {
+            if (engine_.findField(f) < 0)
+            {
+                session_.addOutputField
+                (
+                    new volVectorField
+                    (
+                        IOobject
+                        (
+                            f, runTime_.name(), mesh_,
+                            IOobject::NO_READ, IOobject::AUTO_WRITE
+                        ),
+                        mesh_,
+                        dimensionedVector(dimless, Zero)
+                    )
                 );
             }
         }

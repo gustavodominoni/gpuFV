@@ -22,6 +22,12 @@ Traced on 2026-10-08 by the read-only source agent (openfoam-reader) from the be
   - with both linear solvers at 1e-16, engine T = replica T to 6.5e-12 relative and ε to 7.9e-15;
   - at the case's tolerance (1e-12), engine T differs from the written T by 5.5e-8 relative. That is beamWeldFoam's own noise floor: the replica solved to 1e-16 moves 3.6e-8 from the written T. The latent linearisation makes the normFactor large (4.8e8), so a 1e-13 normalised residual allows ~1e-4 K;
   - momentum sources: DC and pVap are bitwise (pVap includes exp). Marangoni agrees to 3.5e-16 relative (1–2 ulp; `&` or mag in OpenFOAM's FMA library, the open part of Q15).
+- **Full GPU step** (`session/beamWeldFoamModule.H`, `gpuFVRun -solver beamWeldFoam`; `tests/run_beam_step.sh`): one step from the melting restart, against foamRun from the same files.
+  - The restart needed fv::correctPhi at construction (H21, now ported). The pcorr residual is identical (0.99997644964854349).
+  - At the case's tolerances: properties ~2e-9, p_rgh 2.7e-8, T 7.1e-7, U and phi 1e-5.
+  - With every linear solver at 1e-16 on both sides (`TIGHT=1`): U 1.5e-8, phi 7.6e-9, T 5.8e-10, p_rgh 2.0e-11, α 6.0e-13, ε 9.7e-15. Properties, Qv, TRHS, Marangoni and ViscousDissipation are within 4e-12; DC and pVap are bitwise. So the step is correct, and the 1e-5 at the case's tolerances is the solvers' stopping points (amplified by the Marangoni-driven melt flow).
+  - GPU step 0.36–0.41 s; serial foamRun ~5 s per step.
+  - The tight step is a run_all gate.
 - **Gates** (run_beam_check): the matrix must be bitwise, with the source allowed 1e-15; the ε iteration counts must be equal; engine against replica at 1e-16, T 1e-10; against the written fields, solver noise floor bounds (T 2e-7, gradT 1e-6, TRHS 1e-7, Qv 1e-5).
 - **H66.** `uniform/time`'s `deltaT` and `deltaT0` are written with writePrecision digits (10 here), unlike `value`. Step 61's exact Δt is 1.2·Δt(step 60) (adjustDeltaT at Co ≈ 0, writeControl timeStep), with Δt(step 60) taken from the dump's full-precision `system` file. run_beam_check passes it as `GPUFV_DELTAT`.
 - **H67.** The normalised residual's normFactor uses gAverage(ψ), which OpenFOAM sums sequentially. For TEqn the terms |Aψ − sumA·avg| are differences of numbers about the size of the ddt diagonal times T, so the engine's tree-summed average moves the initial residual by about 2.6e-7 relative (0.04183630463 vs 0.04183631544) on a bitwise-identical matrix. Matching would need OpenFOAM's sequential order for the sum of ψ.

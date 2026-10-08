@@ -244,6 +244,8 @@ public:
         //  solvers), upload it and copy it back at write times; returns
         //  its engine id
         int addOutputField(volScalarField* field);
+
+        int addOutputField(volVectorField* field);
 };
 
 //- Name of a state, for events and JSON
