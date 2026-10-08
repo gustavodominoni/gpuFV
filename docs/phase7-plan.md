@@ -151,6 +151,15 @@ Re-measure after each item and append to `benchmarks/results.csv`.
 - Milestones in these terms: 0.08 s/step is about 15×, and 0.05 s/step is about 25×. That is the original plan's "15–25× over 8 ranks".
 - **The fair reference is 6 ranks.** The Core Ultra 9 185H has 6 performance cores, so ranks 7–8 run on efficiency cores and slow every rank (confirmed with the user). The user's 6-rank 0.92 s/step is the laptop's best CPU configuration: the GPU is 3.9× today, milestone 1 would be about 11.5× and milestone 2 about 18×.
 
+**Quick checks, 2026-10-08 (end of day):**
+- **nsys and ncu are NOT installed** (WSL; the CUDA 12.4 toolkit is there). P0 needs Nsight Systems/Compute first. Options:
+  - NVIDIA's `.run` / `.deb` packages unpacked into `~/gpuFV/third_party` (no sudo, isolated);
+  - apt `cuda-nsight-systems-12-4` / `cuda-nsight-compute-12-4` (sudo).
+  - Ask the user. Fallback without them: CUDA-event stage timers (P0's second item).
+- **The GMG (StructuredMg) rebuilds its levels at every solve by design**, one gather kernel per level ("no setup worth reusing"). So P1 item 1 changes:
+  - the 6.5 ms "p_rgh assembly" per corrector is not hierarchy setup. It is H(U), HbyA, flux, ddtCorr, snGrad(ρ·rhok), phig, constrainPressure and the Laplacian build; break it down with event timers.
+  - Reusing the levels across the 3 correctors is a small extra item (measure the level build first).
+
 ## 7. Questions for the user (review on 2026-10-09)
 
 1. **Rounding policy for the release build.** Today it mostly reproduces OpenFOAM's rounding, so results match to round-off. Fusing and reordering kernels, and FP32 preconditioning, will move results by round-off amounts and solver paths (as multicolour DILU already does). Is that acceptable if all the gates above hold? (The oracle build stays bitwise for the operators.)
