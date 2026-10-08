@@ -542,4 +542,44 @@ From Phase 3 on, the primary comparison case is the beamWeldFoam tutorial EB_3D_
 - the CPU speed baseline;
 - the Phase 6 validation.
 
-LasSim_1 stays in the operator oracle only as a large-mesh test. Since 2026-10-06 the oracle also runs on EB_3D_coarse's mesh and boundary conditions. No EB_3D_coarse reference run exists yet (only its initial fields); one needs the user's go-ahead.
+Since 2026-10-08, LasSim_1 is out of every suite default (the user's request); the scripts still take it by name. EB_3D_coarse references now exist: the dump runs (steps 60 and 61 from t = 0) and the melting restart from the user's t = 0.059 (`reference/EB_3D_coarse_melt`).
+
+## Phase 6: beamWeldFoam (started 2026-10-08)
+
+Spec: `docs/phase6-beamweld-spec.md` (H46–H67, Q15–Q22; details and numbers in its Status section).
+
+**The GPU beamWeldFoam solver** (`gpuFVRun -solver beamWeldFoam`, `session/beamWeldFoamModule.H`) is derived from the incompressibleVoF port through virtual hooks. Its parts:
+- properties, mask and masked gh/ghf;
+- heat source;
+- Darcy, Marangoni and recoil terms;
+- thermal step with the ε-corrector loop;
+- `phig` and p with rhok;
+- correctPhi at construction;
+- write-time diagnostics.
+
+Each piece is checked against beamWeldFoam on EB_3D_coarse:
+- **Pointwise physics** (`apps/gpuFVBeamCheck`, `tests/run_beam_check.sh`):
+  - The check covers a heating step (61) and a melting step (t ≈ 0.059).
+  - Properties are bitwise and the heat source is within 1 ulp.
+  - The relaxed Temperature matrix is bitwise against OpenFOAM's (source within 1 ulp in the melting step).
+  - The ε loop takes the same 6 iterations.
+  - With both linear solvers at 1e-16, T agrees with an OpenFOAM replica to 6.5e-12.
+- **One full step from the melting restart** (`tests/run_beam_step.sh`): with tight solvers, U 1.5e-8, T 5.8e-10, p_rgh 2e-11. At the case's tolerances U is 1e-5 off (the solvers' stopping points).
+- **60 steps from t = 0** (`tests/run_beam_from0.sh`): α and ε bitwise, T 2e-10, p_rgh 6e-11 against foamRun's step 60.
+- All three are in run_all, and the full suite passed on 2026-10-08 (d9eea6c).
+
+**Engine fix:** FMA contraction in fvMatrix relax and the source updates (release build).
+
+**First speed number, melting regime** (`benchmarks/EB_3D_coarse/run_gpu_melt.sh`; GPU only, from the user's t = 0.059, 2026-10-08):
+- 195 steps at **0.235 s/step**. 194 steps took 6 ε iterations and one took 7. p_rgh took 10–22 GMG iterations (mean 15.4).
+- The run is stable, and Courant max is 0.14.
+- CPU references: 0.92 s/step on 6 ranks (the user's run), so about 3.9× faster; about 5 s/step serial, so about 21× faster.
+- First version, untuned: host syncs per ε iteration, the heat-source count readback, solver residual checks.
+- The script stops at the next multiple of the step count in the absolute time index (writeControl timeStep with stopAt nextWrite).
+
+**Not supported yet:** damperSwitch, writeDiagnostics off, the ε mean residual in the log, parallel runs, starting from a time with a moving mesh.
+
+**Next:**
+1. Longer runs (melt-pool metrics against the CPU).
+2. Validation (b)–(d) of the plan.
+3. Performance: per-step host syncs (ε loop, heat-source count, residual checks) and AmgX/GMG tuning.
