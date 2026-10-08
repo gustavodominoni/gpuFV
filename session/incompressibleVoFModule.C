@@ -42,7 +42,9 @@ Description
 #include "schemesAdapter.H"
 #include "solverLog.H"
 
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -178,6 +180,28 @@ class incompressibleVoFSolver
             call.s = s;
             return engine_.fieldOp(call);
         }
+
+        //- GPUFV_STAGE_TIMING: the wall time since the previous mark, with
+        //  the device synchronised (to stderr; it adds synchronisations)
+        void mark(const char* what)
+        {
+            static const bool on = std::getenv("GPUFV_STAGE_TIMING");
+            if (!on)
+            {
+                return;
+            }
+            engine_.synchronize();
+            const auto now = std::chrono::steady_clock::now();
+            std::fprintf
+            (
+                stderr, "stage %-28s %8.2f ms\n", what,
+                std::chrono::duration<double, std::milli>(now - lastMark_)
+               .count()
+            );
+            lastMark_ = now;
+        }
+
+        std::chrono::steady_clock::time_point lastMark_;
 
         //- target = source (internal and boundary values)
         void assign(int target, const char* source)
@@ -756,7 +780,9 @@ void incompressibleVoFSolver::prePredictor()
         }
     }
 
+    mark("(step start)");
     alphaPredictor();
+    mark("alpha predictor");
     correctMixture();
     if (!rho0Set_)
     {
@@ -770,6 +796,7 @@ void incompressibleVoFSolver::prePredictor()
     op(FieldOp::scale, "alphaPhi2*rho2", "alphaPhi2", nullptr, nullptr,
         phase2_.rho);
     op(FieldOp::add, "rhoPhi", "alphaPhi1*rho1", "alphaPhi2*rho2");
+    mark("mixture, rhoPhi");
 }
 
 
@@ -840,9 +867,11 @@ void incompressibleVoFSolver::alphaSolve(const scalar deltaT)
         engine_.destroyMatrix(eqn);
         assign(alphaPhi1_, "alphaPhi1UD");
     }
+    mark("alpha: MULESCorr predictor");
     op(FieldOp::oneMinus, a2, a1);
     op(FieldOp::subtract, "alphaPhi2", "phi", "alphaPhi1");
     correctInterface();
+    mark("alpha: interface");
 
     for (label aCorr = 0; aCorr < nAlphaCorr_; aCorr++)
     {
@@ -867,9 +896,11 @@ void incompressibleVoFSolver::alphaSolve(const scalar deltaT)
         mc.tolerance = mulesTol_;
         mc.deltaT = deltaT;
         mc.fixesValue = alphaFixesValue_.data();
+        mark("alpha: compression flux");
         Info<< "MULES: Correcting " << alpha1Name_ << endl;
         engine_.mulesCorrect(mc);
         engine_.evaluateBoundaries(alpha1_);
+        mark("alpha: MULES");
 
         if (aCorr == 0)
         {
@@ -898,6 +929,7 @@ void incompressibleVoFSolver::alphaSolve(const scalar deltaT)
         op(FieldOp::oneMinus, a2, a1);
         op(FieldOp::subtract, "alphaPhi2", "phi", "alphaPhi1");
         correctInterface();
+        mark("alpha: update, interface");
     }
 
     printVolumeFraction();
@@ -953,6 +985,7 @@ void incompressibleVoFSolver::momentumPredictor()
     {
         engine_.matrixRelax(UEqn_, alpha);
     }
+    mark("momentum assembly");
 }
 
 
@@ -995,9 +1028,11 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     engine_.matrixNegate(pEqn);
     fvc(Fvc::div, "div(phiHbyA)", "phiHbyA");
     engine_.matrixAddSource(pEqn, "div(phiHbyA)", 1);
+    mark("p_rgh: assembly");
 
     const gpufv::SolveResult r =
         engine_.solve(pEqn, finalPiso ? "p_rghFinal" : "p_rgh");
+    mark("p_rgh: solve");
     printSolverPerformance(Info, r);
 
     // phi = phiHbyA + p_rghEqn.flux()
@@ -1033,6 +1068,7 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     op(FieldOp::multiply, "rho*gh", "rho", "gh");
     op(FieldOp::add, "p.new", "p_rgh", "rho*gh");
     assign(p_, "p.new");
+    mark("p_rgh: phi, U, p");
 }
 
 } // namespace
