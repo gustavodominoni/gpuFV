@@ -495,6 +495,25 @@ Plan: `docs/phase5-plan.md`; alpha-step spec: `docs/phase5-alpha-spec.md`.
 - **MULES::correct:** bitwise in both cores on twoD, graded and snappy, both backends. The limiter acts: 367 of 565, 1472 of 2584 internal faces limited. The reference is OpenFOAM's limitCorr/correct compiled into the oracle; checking the package's libtwoPhaseSolver instance is Q3.
 - **interfaceCompression:** bitwise against the package's compiled scheme (run-time selected from libinterfaceCompression) on twoD, graded and snappy.
 - **Q1 answered:** the scheme's linear interpolate vff is the fused form. With the unfused form, 26 and 77 faces differ by 1 ulp.
+- **MULES tolerance and early exit** (2026-10-08, commit 9c7ac5c; MulesCall.tolerance, spec Q12): bitwise on twoD, graded and snappy for `nLimiterIter 5`, `MULES { nIter 10; tolerance 1e-2; }` and tolerance 1e-4. The tolerance cases stop after 6 to 9 of the 10 passes, as OpenFOAM's do.
+
+**The incompressibleVoF module** (2026-10-08, commit 1a83a63; `session/incompressibleVoFModule.C`):
+- **What it runs:** alphaPredictor (MULESCorr predictor with hard-wired Euler + upwind, nCorrectors × [interfaceCompression flux, MULES, ½-relaxation from the second corrector], calculateK); mixture.correct (ρ, ν with clamped α); rhoPhi; the VoF momentum assembly (ddt(ρ,U), div(rhoPhi,U), DivDevTau(ρ,U), relax); the p_rgh correctors (phig, constrainPressure, the negated laplacian, phi = phiHbyA + flux, U from reconstruct, p = p_rgh + ρgh).
+- **New in the core:**
+  - the prghTotalPressure boundary condition (totalPressure's ρ branch − ρ_b·ghf; ghf from OpenFOAM on the host);
+  - `Engine::constrainPressure` (the fixedFluxPressure gradient);
+  - field ops oneMinus, divide, clamp01.
+- **ρ_0:** in step 1 a copy of ρ after mixture.correct (H20); from step 2 on, ρ before it.
+- **alphaCoNum:** computed on the host for now; it downloads α and phi every step.
+- **Not supported yet (refused):** alpha sub-cycling, MULESCorr no, alphaApplyPrevCorr, nOuterCorrectors > 1, non-orthogonal correctors, p_rgh needing a reference, contact angles, turbulence, momentumPredictor yes.
+
+**damBreak against foamRun** (`tests/run_dambreak.sh`, foamRun with tests/sourceT, 2268 cells):
+- **Tight solvers** (p_rgh PCG DIC 1e-12 relTol 0, alpha symGS 1e-12), 80 steps to t = 0.2:
+  - the Δt sequence is identical;
+  - every field is within 1.1e-7 relative: α 1.5e-8, U 1.1e-7, p_rgh 1.2e-8, p 8e-10, phi 9.9e-8.
+  - **The 1e-6 gate is met** for 80 steps (the gate asks for 50).
+- **The tutorial's own solver settings** (p_rgh relTol 0.05, alpha 1e-8): α 6e-3, U 2.6e-2, p_rgh 4e-3 after 80 steps. These are differences between iterates stopped at a 5% relative tolerance by different preconditioners (multicolour DIC and red-black symGS on the GPU): the gate cannot be met that way (spec Q10, H35).
+- **Speed:** on 2268 cells the GPU is slower (8.9 s vs 0.74 s for 80 steps), as expected for a tiny mesh.
 
 ### Reference case (decision 2026-10-05)
 

@@ -19,11 +19,12 @@ Description
                             from reconstruct, continuity errors,
                             p = p_rgh + rho*gh]
 
-    Status (2026-10-08): first version. Not supported yet (refused when
-    found): alpha sub-cycling (nSubCycles > 1), MULESCorr no,
-    alphaApplyPrevCorr, nOuterCorrectors > 1, non-orthogonal correctors,
-    p_rgh needing a reference, contact angles, turbulence, fvModels,
-    fvConstraints, MRF, dynamic meshes, non-Euler time schemes.
+    Status (2026-10-08): damBreakLaminar agrees with foamRun to 1.1e-7 over
+    80 steps with tight linear solvers (tests/run_dambreak.sh). Not
+    supported yet (refused when found): MULESCorr no, alphaApplyPrevCorr,
+    a non-constant nAlphaSubCycles, nOuterCorrectors > 1, non-orthogonal
+    correctors, p_rgh needing a reference, contact angles, turbulence,
+    fvModels, fvConstraints, MRF, dynamic meshes, non-Euler time schemes.
 
 \*---------------------------------------------------------------------------*/
 
@@ -41,6 +42,7 @@ Description
 #include "schemesAdapter.H"
 #include "solverLog.H"
 
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -90,6 +92,7 @@ class incompressibleVoFSolver
         scalar maxAlphaCo_ = vGreat;
         scalar maxDeltaT_ = vGreat;
 
+        label nAlphaSubCycles_ = 1;
         label nAlphaCorr_ = 1;
         label mulesIter_ = 3;
         scalar mulesTol_ = 0;
@@ -252,7 +255,11 @@ class incompressibleVoFSolver
         //- incompressibleTwoPhaseVoFMixture::correct()
         void correctMixture();
 
+        //- twoPhaseSolver::alphaPredictor: sub-cycled alphaSolve
         void alphaPredictor();
+
+        //- twoPhaseSolver::alphaSolve with time step deltaT
+        void alphaSolve(scalar deltaT);
 
         void correctPressure(bool finalPiso);
 
@@ -431,11 +438,13 @@ incompressibleVoFSolver::incompressibleVoFSolver(Session& session)
     // Alpha controls (twoPhaseSolver::read)
     {
         const dictionary& ac = mesh_.solution().solverDict(alpha1Name_);
+        // nAlphaSubCycles as a constant (ceil of the Function1's value)
         const word sub =
             ac.found("nAlphaSubCycles") ? "nAlphaSubCycles" : "nSubCycles";
-        if (ac.lookupOrDefault<scalar>(sub, 1) != 1)
+        nAlphaSubCycles_ = label(std::ceil(ac.lookup<scalar>(sub)));
+        if (nAlphaSubCycles_ < 1)
         {
-            unsupported("alpha sub-cycling");
+            unsupported(sub + " < 1");
         }
         nAlphaCorr_ = ac.lookupOrDefaultBackwardsCompatible<label>
         (
@@ -772,6 +781,52 @@ void incompressibleVoFSolver::prePredictor()
 void incompressibleVoFSolver::alphaPredictor()
 {
     using gpufv::FieldOp;
+
+    if (nAlphaSubCycles_ == 1)
+    {
+        alphaSolve(runTime_.deltaTValue());
+        return;
+    }
+
+    // Time::subCycle: deltaT_ /= nSubCycles (and deltaT0_); the ddt's old
+    // value is alpha^n in the first sub-cycle and the previous sub-cycle's
+    // alpha afterwards; ~subCycleFields restores alpha1_0 = alpha^n
+    const scalar totalDeltaT = runTime_.deltaTValue();
+    const scalar subDeltaT = totalDeltaT/nAlphaSubCycles_;
+    const scalar subDeltaT0 = runTime_.deltaT0Value()/nAlphaSubCycles_;
+    // runTime.deltaT()/totalDeltaT, the accumulation weight
+    const scalar w = subDeltaT/totalDeltaT;
+
+    engine_.setDeltaT(subDeltaT, subDeltaT0);
+    op(FieldOp::scale, "alpha1.n", alpha1Name_.c_str());
+    op(FieldOp::scale, "talphaPhi1", "phi", nullptr, nullptr, 0);
+
+    for (label i = 0; i < nAlphaSubCycles_; i++)
+    {
+        if (i > 0)
+        {
+            engine_.assignField(alpha10_, alpha1_);
+        }
+        alphaSolve(subDeltaT);
+
+        // talphaPhi1 += (runTime.deltaT()/totalDeltaT)*alphaPhi1
+        op(FieldOp::scale, "w*alphaPhi1", "alphaPhi1", nullptr, nullptr, w);
+        op(FieldOp::add, "talphaPhi1.new", "talphaPhi1", "w*alphaPhi1");
+        assign(id("talphaPhi1"), "talphaPhi1.new");
+    }
+
+    engine_.setDeltaT(totalDeltaT, runTime_.deltaT0Value());
+    assign(alpha10_, "alpha1.n");
+
+    // alphaPhi1 = talphaPhi1; alphaPhi2 = phi - talphaPhi1
+    assign(alphaPhi1_, "talphaPhi1");
+    op(FieldOp::subtract, "alphaPhi2", "phi", "talphaPhi1");
+}
+
+
+void incompressibleVoFSolver::alphaSolve(const scalar deltaT)
+{
+    using gpufv::FieldOp;
     using gpufv::Fvm;
 
     const char* a1 = alpha1Name_.c_str();
@@ -814,7 +869,7 @@ void incompressibleVoFSolver::alphaPredictor()
         mc.phiCorr = "alphaPhi1Corr";
         mc.nLimiterIter = int(mulesIter_);
         mc.tolerance = mulesTol_;
-        mc.deltaT = runTime_.deltaTValue();
+        mc.deltaT = deltaT;
         mc.fixesValue = alphaFixesValue_.data();
         Info<< "MULES: Correcting " << alpha1Name_ << endl;
         engine_.mulesCorrect(mc);
