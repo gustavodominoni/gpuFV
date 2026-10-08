@@ -206,6 +206,79 @@ struct BeamHeatSourceCall
 };
 
 
+//- beamWeldFoam's thermophysicalPredictor (thermophysicalPredictor.C),
+//  per epsilon-corrector iteration: the pointwise fields of the energy
+//  equation, internal and boundary values, every operation rounded on its
+//  own (libbeamWeldFoam.so has no FMA). With r = (T - TvapLow)/TSmooth,
+//  TvapLow = Tvap - TSmooth/2:
+//    X        = LM*((T - Tvap)/((R*T)*Tvap)),          LM = LatentHeatVap*Mm
+//    QvFull   = (A*exp(X))/sqrt(K*T),     A = ((0.82*LHV)*Mm)*p0, K = ((2 pi)*Mm)*R
+//    Qv       = min(max(r, 0), 1)*QvFull
+//    Tcorr    = ((TLiquidus - TSolidus)*epsilon) + TSolidus
+//    phaseChange = max(pos(1 - epsilon)*pos(T - TSolidus),
+//                      pos(epsilon)*pos(TLiquidus - T))
+//    deltaTm  = max(TLiquidus - TSolidus, small)
+//    lc       = ((phaseChange*LatentHeat)*(rho/deltaT))/deltaTm,  lcTcorr = lc*Tcorr
+//    dQvdT    = max((Qv*((LM/(R*(T*T))) - (0.5/T)))
+//                   + (((pos(r)*pos(1 - r))*QvFull)/TSmooth), 0)
+//    ec       = dQvdT*magGradAlpha,  ecT = ec*T,  sink = Qv*magGradAlpha
+//  (the thermal damper is 1: damperSwitch off). The constants are passed
+//  already combined on the host, as OpenFOAM evaluates the dimensioned
+//  products. Result fields are created on first use.
+struct BeamThermoCall
+{
+    // Inputs (vol scalars)
+    const char* T = nullptr;
+    const char* epsilon = nullptr;
+    const char* TSolidus = nullptr;
+    const char* TLiquidus = nullptr;
+    const char* LatentHeat = nullptr;
+    const char* rho = nullptr;
+    const char* magGradAlpha = nullptr;
+
+    // Outputs (vol scalars)
+    const char* Qv = "Qv";
+    const char* Tcorr = "Tcorr";
+    const char* phaseChange = "phaseChange";
+    const char* lc = "latentCoeff";
+    const char* lcTcorr = "latentCoeff*Tcorr";
+    const char* ec = "evapCoeff";
+    const char* ecT = "evapCoeff*T";
+    const char* sink = "Qv*magGradAlpha";
+
+    // Constants
+    scalar deltaT = 0;
+    scalar TvapLow = 0;     //!< Tvap - TSmooth/2.0
+    scalar TSmooth = 50;
+    scalar Tvap = 0;
+    scalar R = 8.314;
+    scalar LM = 0;          //!< LatentHeatVap*Mm
+    scalar A = 0;           //!< ((0.82*LatentHeatVap)*Mm)*p0
+    scalar K = 0;           //!< ((2.0*pi)*Mm)*R
+    scalar small = 0;       //!< OpenFOAM's small (DBL_EPSILON)
+    bool latentLinearisation = true;
+    bool evaporationLinearisation = true;
+};
+
+//- beamWeldFoam's epsilon update at the end of an epsilon-corrector
+//  iteration (latent heat linearisation on), internal and boundary values:
+//    epsilon = max(min(epsilon + (((relax*phaseChange)*(T - Tcorr))/deltaTm), 1), 0)
+//  The engine's call returns the iteration's residual over the internal
+//  values: max(max|epsilon - epsilon_old|,
+//              max|min(max((T - TSolidus)/deltaTm, 0), 1) - epsilon|)
+struct BeamEpsilonCall
+{
+    const char* epsilon = nullptr;     //!< updated in place
+    const char* T = nullptr;
+    const char* Tcorr = nullptr;
+    const char* phaseChange = nullptr;
+    const char* TSolidus = nullptr;
+    const char* TLiquidus = nullptr;
+    scalar relax = 1;                  //!< epsilonRelaxation
+    scalar small = 0;
+};
+
+
 //- adjustPhi's sums over the boundary faces (OpenFOAM's adjustPhi)
 struct AdjustPhiResult
 {

@@ -204,6 +204,27 @@ public:
         //  the number of columns that deposit energy
         virtual label beamHeatSource(const BeamHeatSourceCall& call) = 0;
 
+        //- beamWeldFoam's viscous dissipation tau && gradU with
+        //  tau = ((mu*gradU) + (mu*gradU.T())) - ((((2.0/3.0)*mu)*divPhi)*I),
+        //  the double dot a nine-term running sum (xx ... zz), every
+        //  operation rounded; internal and boundary values. Returns the
+        //  result field's id.
+        virtual int beamViscousDissipation
+        (
+            const char* result,
+            const char* mu,
+            const char* gradU,
+            const char* divPhi
+        ) = 0;
+
+        //- beamWeldFoam's per-iteration energy-equation fields (see
+        //  BeamThermoCall)
+        virtual void beamThermoSources(const BeamThermoCall& call) = 0;
+
+        //- beamWeldFoam's epsilon update; returns the residual (see
+        //  BeamEpsilonCall; synchronises the stream)
+        virtual scalar beamEpsilonUpdate(const BeamEpsilonCall& call) = 0;
+
         //- OpenFOAM's constrainPressure(p, U, phiHbyA, rAUf) without MRF:
         //  on p's fixedFluxPressure patches, gradient = (phiHbyA_b -
         //  (Sf & U_b))/(magSf*rAUf_b)

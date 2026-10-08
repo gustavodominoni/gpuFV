@@ -282,6 +282,18 @@ public:
 
         label beamHeatSource(const BeamHeatSourceCall& call) override;
 
+        int beamViscousDissipation
+        (
+            const char* result,
+            const char* mu,
+            const char* gradU,
+            const char* divPhi
+        ) override;
+
+        void beamThermoSources(const BeamThermoCall& call) override;
+
+        scalar beamEpsilonUpdate(const BeamEpsilonCall& call) override;
+
         CourantNumber courantNumber(int phi, scalar deltaT) override;
 
         CourantNumber interfaceCourantNumber

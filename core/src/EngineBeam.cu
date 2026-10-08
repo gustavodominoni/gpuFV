@@ -15,6 +15,384 @@ namespace gpufv
 namespace detail
 {
 
+namespace
+{
+
+__device__ inline scalar mx(const scalar a, const scalar b)
+{
+    return (a > b) ? a : b;
+}
+
+__device__ inline scalar mn(const scalar a, const scalar b)
+{
+    return (a < b) ? a : b;
+}
+
+//- OpenFOAM's pos: 1 if s > 0
+__device__ inline scalar posf(const scalar s)
+{
+    return (s > 0) ? 1.0 : 0.0;
+}
+
+//- Pointers of one location (internal or boundary values)
+struct ThermoPtrs
+{
+    const scalar* T;
+    const scalar* eps;
+    const scalar* Ts;
+    const scalar* Tl;
+    const scalar* L;
+    const scalar* rho;
+    const scalar* mga;
+    scalar* Qv;
+    scalar* Tcorr;
+    scalar* pc;
+    scalar* lc;
+    scalar* lcTcorr;
+    scalar* ec;
+    scalar* ecT;
+    scalar* sink;
+};
+
+struct ThermoConsts
+{
+    scalar deltaT, TvapLow, TSmooth, Tvap, R, LM, A, K, small;
+    bool latent, evap;
+};
+
+__device__ void thermoSources
+(
+    const ThermoPtrs& p,
+    const ThermoConsts& k,
+    const label i
+)
+{
+    const scalar T = p.T[i];
+    const scalar eps = p.eps[i];
+    const scalar Ts = p.Ts[i];
+    const scalar Tl = p.Tl[i];
+
+    // evapRamp = (T - (Tvap - TSmooth/2.0))/TSmooth
+    const scalar r = __ddiv_rn(__dsub_rn(T, k.TvapLow), k.TSmooth);
+
+    // QvFull = (A*exp(LM*((T - Tvap)/((R*T)*Tvap))))/sqrt(K*T)
+    const scalar X =
+        __dmul_rn
+        (
+            k.LM,
+            __ddiv_rn(__dsub_rn(T, k.Tvap), __dmul_rn(__dmul_rn(k.R, T), k.Tvap))
+        );
+    const scalar QvFull =
+        __ddiv_rn(__dmul_rn(k.A, ::exp(X)), __dsqrt_rn(__dmul_rn(k.K, T)));
+
+    // Qv = min(max(evapRamp, 0), 1)*QvFull
+    const scalar Qv = __dmul_rn(mn(mx(r, 0.0), 1.0), QvFull);
+    p.Qv[i] = Qv;
+
+    // Tcorr = ((TLiquidus - TSolidus)*epsilon) + TSolidus
+    p.Tcorr[i] = __dadd_rn(__dmul_rn(__dsub_rn(Tl, Ts), eps), Ts);
+
+    // Qv*magGradAlpha*thermalDamper (1)
+    const scalar mga = p.mga[i];
+    p.sink[i] = __dmul_rn(__dmul_rn(Qv, mga), 1.0);
+
+    if (k.latent)
+    {
+        const scalar pc =
+            mx
+            (
+                __dmul_rn(posf(__dsub_rn(1.0, eps)), posf(__dsub_rn(T, Ts))),
+                __dmul_rn(posf(eps), posf(__dsub_rn(Tl, T)))
+            );
+        p.pc[i] = pc;
+        const scalar deltaTm = mx(__dsub_rn(Tl, Ts), k.small);
+        const scalar rhoByDeltaT = __ddiv_rn(p.rho[i], k.deltaT);
+        const scalar lc =
+            __ddiv_rn(__dmul_rn(__dmul_rn(pc, p.L[i]), rhoByDeltaT), deltaTm);
+        p.lc[i] = lc;
+        p.lcTcorr[i] = __dmul_rn(lc, p.Tcorr[i]);
+    }
+
+    if (k.evap)
+    {
+        // max(Qv*((LM/(R*sqr(T))) - (0.5/T))
+        //   + (((pos(r)*pos(1 - r))*QvFull)/TSmooth), 0)
+        const scalar a =
+            __dmul_rn
+            (
+                Qv,
+                __dsub_rn
+                (
+                    __ddiv_rn(k.LM, __dmul_rn(k.R, __dmul_rn(T, T))),
+                    __ddiv_rn(0.5, T)
+                )
+            );
+        const scalar b =
+            __ddiv_rn
+            (
+                __dmul_rn
+                (
+                    __dmul_rn(posf(r), posf(__dsub_rn(1.0, r))),
+                    QvFull
+                ),
+                k.TSmooth
+            );
+        const scalar dQvdT = mx(__dadd_rn(a, b), 0.0);
+        const scalar ec = __dmul_rn(__dmul_rn(dQvdT, mga), 1.0);
+        p.ec[i] = ec;
+        p.ecT[i] = __dmul_rn(ec, T);
+    }
+}
+
+} // namespace
+
+
+int EngineImpl::beamViscousDissipation
+(
+    const char* result,
+    const char* muName,
+    const char* gradUName,
+    const char* divPhiName
+)
+{
+    requireMesh("beamViscousDissipation");
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    const char* what = "beamViscousDissipation";
+    const Field& mu = namedField(muName, what);
+    const Field& g = namedField(gradUName, what);
+    const Field& dv = namedField(divPhiName, what);
+    if
+    (
+        mu.kind != FieldKind::volScalar || g.kind != FieldKind::volTensor
+     || dv.kind != FieldKind::volScalar
+    )
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "beamViscousDissipation: mu and divPhi vol scalars, gradU a vol"
+            " tensor"
+        );
+    }
+    const int r = resultField(result, FieldKind::volScalar, {&mu, &g, &dv});
+    Field& R = field(r);
+
+    auto run = [&]
+    (
+        const label n, const scalar* m, const scalar* gu, const scalar* d,
+        scalar* out
+    )
+    {
+        if (n == 0)
+        {
+            return;
+        }
+        parallelFor
+        (
+            n,
+            [=] __device__ (const label i)
+            {
+                const scalar mi = m[i];
+                // s = ((2.0/3.0)*mu)*div(phi), subtracted on the diagonal
+                const scalar s = __dmul_rn(__dmul_rn(2.0/3.0, mi), d[i]);
+                scalar sum = 0;
+                for (int k = 0; k < 9; k++)
+                {
+                    const int row = k/3;
+                    const int col = k%3;
+                    const scalar gk = gu[std::size_t(k)*n + i];
+                    const scalar gt = gu[std::size_t(3*col + row)*n + i];
+                    // (mu*gradU) + (mu*gradU.T())
+                    scalar t = __dadd_rn(__dmul_rn(mi, gk), __dmul_rn(mi, gt));
+                    if (row == col)
+                    {
+                        t = __dsub_rn(t, s);
+                    }
+                    const scalar prod = __dmul_rn(t, gk);
+                    sum = (k == 0) ? prod : __dadd_rn(sum, prod);
+                }
+                out[i] = sum;
+            },
+            stream_
+        );
+    };
+    run
+    (
+        R.nInternal, mu.internal.data(), g.internal.data(), dv.internal.data(),
+        R.internal.data()
+    );
+    run
+    (
+        R.nBoundary, mu.boundary.data(), g.boundary.data(), dv.boundary.data(),
+        R.boundary.data()
+    );
+    return r;
+}
+
+
+void EngineImpl::beamThermoSources(const BeamThermoCall& call)
+{
+    requireMesh("beamThermoSources");
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    const char* what = "beamThermoSources";
+    const Field& T = namedField(call.T, what);
+    const Field& eps = namedField(call.epsilon, what);
+    const Field& Ts = namedField(call.TSolidus, what);
+    const Field& Tl = namedField(call.TLiquidus, what);
+    const Field& L = namedField(call.LatentHeat, what);
+    const Field& rho = namedField(call.rho, what);
+    const Field& mga = namedField(call.magGradAlpha, what);
+    for (const Field* f : {&T, &eps, &Ts, &Tl, &L, &rho, &mga})
+    {
+        if (f->kind != FieldKind::volScalar)
+        {
+            throw Error
+            (
+                ErrorCode::invalidArgument,
+                "beamThermoSources: " + f->name + " is not a vol scalar"
+            );
+        }
+    }
+    const std::initializer_list<const Field*> in =
+        {&T, &eps, &Ts, &Tl, &L, &rho, &mga};
+    Field& Qv = field(resultField(call.Qv, FieldKind::volScalar, in));
+    Field& Tc = field(resultField(call.Tcorr, FieldKind::volScalar, in));
+    Field& pc = field(resultField(call.phaseChange, FieldKind::volScalar, in));
+    Field& lc = field(resultField(call.lc, FieldKind::volScalar, in));
+    Field& lcT = field(resultField(call.lcTcorr, FieldKind::volScalar, in));
+    Field& ec = field(resultField(call.ec, FieldKind::volScalar, in));
+    Field& ecT = field(resultField(call.ecT, FieldKind::volScalar, in));
+    Field& sink = field(resultField(call.sink, FieldKind::volScalar, in));
+
+    ThermoConsts k;
+    k.deltaT = call.deltaT;
+    k.TvapLow = call.TvapLow;
+    k.TSmooth = call.TSmooth;
+    k.Tvap = call.Tvap;
+    k.R = call.R;
+    k.LM = call.LM;
+    k.A = call.A;
+    k.K = call.K;
+    k.small = call.small;
+    k.latent = call.latentLinearisation;
+    k.evap = call.evaporationLinearisation;
+
+    for (int loc = 0; loc < 2; loc++)
+    {
+        const bool internal = (loc == 0);
+        const label n = internal ? T.nInternal : T.nBoundary;
+        if (n == 0)
+        {
+            continue;
+        }
+        auto ptr = [&](const Field& f)
+        {
+            return internal ? f.internal.data() : f.boundary.data();
+        };
+        auto out = [&](Field& f)
+        {
+            return internal ? f.internal.data() : f.boundary.data();
+        };
+        ThermoPtrs p;
+        p.T = ptr(T);
+        p.eps = ptr(eps);
+        p.Ts = ptr(Ts);
+        p.Tl = ptr(Tl);
+        p.L = ptr(L);
+        p.rho = ptr(rho);
+        p.mga = ptr(mga);
+        p.Qv = out(Qv);
+        p.Tcorr = out(Tc);
+        p.pc = out(pc);
+        p.lc = out(lc);
+        p.lcTcorr = out(lcT);
+        p.ec = out(ec);
+        p.ecT = out(ecT);
+        p.sink = out(sink);
+        parallelFor
+        (
+            n,
+            [=] __device__ (const label i) { thermoSources(p, k, i); },
+            stream_
+        );
+    }
+}
+
+
+scalar EngineImpl::beamEpsilonUpdate(const BeamEpsilonCall& call)
+{
+    requireMesh("beamEpsilonUpdate");
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    const char* what = "beamEpsilonUpdate";
+    Field& eps = namedField(call.epsilon, what);
+    const Field& T = namedField(call.T, what);
+    const Field& Tc = namedField(call.Tcorr, what);
+    const Field& pc = namedField(call.phaseChange, what);
+    const Field& Ts = namedField(call.TSolidus, what);
+    const Field& Tl = namedField(call.TLiquidus, what);
+
+    const scalar relax = call.relax;
+    const scalar small = call.small;
+    const label n = eps.nInternal;
+
+    fv::ScratchPool::Handle h = scratch_.acquire(std::size_t(2)*n);
+    scalar* r1 = h.data();
+    scalar* r2 = r1 + n;
+
+    for (int loc = 0; loc < 2; loc++)
+    {
+        const bool internal = (loc == 0);
+        const label m = internal ? eps.nInternal : eps.nBoundary;
+        if (m == 0)
+        {
+            continue;
+        }
+        auto ptr = [&](const Field& f)
+        {
+            return internal ? f.internal.data() : f.boundary.data();
+        };
+        scalar* e = internal ? eps.internal.data() : eps.boundary.data();
+        const scalar* t = ptr(T);
+        const scalar* tc = ptr(Tc);
+        const scalar* p = ptr(pc);
+        const scalar* ts = ptr(Ts);
+        const scalar* tl = ptr(Tl);
+        scalar* o1 = internal ? r1 : nullptr;
+        scalar* o2 = internal ? r2 : nullptr;
+        parallelFor
+        (
+            m,
+            [=] __device__ (const label i)
+            {
+                const scalar e0 = e[i];
+                const scalar deltaTm = mx(__dsub_rn(tl[i], ts[i]), small);
+                // epsilon + (((relax*phaseChange)*(T - Tcorr))/deltaTm)
+                const scalar inc =
+                    __ddiv_rn
+                    (
+                        __dmul_rn(__dmul_rn(relax, p[i]), __dsub_rn(t[i], tc[i])),
+                        deltaTm
+                    );
+                const scalar e1 = mx(mn(__dadd_rn(e0, inc), 1.0), 0.0);
+                e[i] = e1;
+                if (o1)
+                {
+                    o1[i] = ::fabs(__dsub_rn(e1, e0));
+                    const scalar eq =
+                        mn(mx(__ddiv_rn(__dsub_rn(t[i], ts[i]), deltaTm), 0.0), 1.0);
+                    o2[i] = ::fabs(__dsub_rn(eq, e1));
+                }
+            },
+            stream_
+        );
+    }
+
+    const scalar a = deviceMax(r1, n);
+    const scalar b = deviceMax(r2, n);
+    return (a > b) ? a : b;
+}
+
+
 label EngineImpl::beamHeatSource(const BeamHeatSourceCall& call)
 {
     requireMesh("beamHeatSource");
