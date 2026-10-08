@@ -570,6 +570,16 @@ Each piece is checked against beamWeldFoam on EB_3D_coarse:
 
 **Engine fix:** FMA contraction in fvMatrix relax and the source updates (release build).
 
+**Validation (b)/(d), first pass: 1 ms of melting against the user's CPU run** (`benchmarks/EB_3D_coarse/run_gpu_1ms.sh` + `compare_1ms.sh`, `tools/meltpool.py`; user-approved, 2026-10-08):
+- The GPU restarts from the user's 0.058 and runs to 0.059: 4838 steps in 1054 s (0.234 s/step). ε iterations: 6 in 4726 steps, 7 in 111, 8 in 1.
+- Melt-pool metrics against the user's 6-rank 0.059 (cell size 0.067 × 0.067 × 0.033 mm):
+  - molten cells 5810 vs 5809 (ε > 0.5) and 6084 vs 6085 (T > Tsolidus);
+  - depth, width and length equal or within one cell (ε: depth 1.800 = 1.800 mm, width 1.067 vs 1.000, length 3.000 vs 2.967);
+  - peak T 3756.3 vs 3726.7 K (+0.8%).
+- Point fields differ strongly by then (U up to 43 m/s): the Marangoni-driven melt flow decorrelates over 4,800 steps, and the GPU run restarted at 0.058 (H48) while the CPU run did not. The metrics are the gate, as planned.
+- The plan's 1% on fusion-zone width and depth is below this mesh's resolution (1 cell = 3.7% of depth, 6.7% of width). The fusionZone field (running max of ε) is still to add.
+- Speed: about 4.2× the user's 6-rank run over the same window (0.92 s/step).
+
 **First speed number, melting regime** (`benchmarks/EB_3D_coarse/run_gpu_melt.sh`; GPU only, from the user's t = 0.059, 2026-10-08):
 - 195 steps at **0.235 s/step**. 194 steps took 6 ε iterations and one took 7. p_rgh took 10–22 GMG iterations (mean 15.4).
 - The run is stable, and Courant max is 0.14.
