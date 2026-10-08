@@ -576,6 +576,20 @@ Each piece is checked against beamWeldFoam on EB_3D_coarse:
 - CPU references: 0.92 s/step on 6 ranks (the user's run), so about 3.9× faster; about 5 s/step serial, so about 21× faster.
 - First version, untuned: host syncs per ε iteration, the heat-source count readback, solver residual checks.
 - The script stops at the next multiple of the step count in the absolute time index (writeControl timeStep with stopAt nextWrite).
+- **Where the time goes** (`GPUFV_STAGE_TIMING=1`, 15 steps, ~226 ms/step in timed stages; the timing itself adds syncs):
+
+| Stage | ms/step |
+|---|---|
+| p_rgh solves (3 × GMG, ~15 iterations) | 74 |
+| p_rgh assembly | 20 |
+| p_rgh: phi, U, p | 11 |
+| α step (3 sub-cycles: MULESCorr predictor, compression flux, MULES, interface) | 59 |
+| Thermal step (TEqnConst + 6 ε iterations) | 42 |
+| Momentum assembly | 16.5 |
+| Properties and heat source | 3.4 |
+| Mixture, rhoPhi | 0.8 |
+
+- Pressure and α together take about three quarters of the step: those are the targets for Phase 7. The pressure targets are fewer GMG iterations and AmgX tuning; the α target is fusing the MULES passes.
 
 **Not supported yet:** damperSwitch, writeDiagnostics off, the ε mean residual in the log, parallel runs, starting from a time with a moving mesh.
 
