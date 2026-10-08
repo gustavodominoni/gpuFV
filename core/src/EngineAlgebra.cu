@@ -730,6 +730,42 @@ scalar EngineImpl::deviceMax(const scalar* x, const label n)
 }
 
 
+scalar EngineImpl::deviceMin(const scalar* x, const label n)
+{
+    maxResult_.resize(1);
+    std::size_t tmpBytes = 0;
+    GPUFV_CUDA_CHECK
+    (
+        cub::DeviceReduce::Min
+        (
+            nullptr, tmpBytes, x, maxResult_.data(), n, stream_
+        )
+    );
+    if (maxTemp_.size() < tmpBytes)
+    {
+        maxTemp_.resize(tmpBytes);
+    }
+    GPUFV_CUDA_CHECK
+    (
+        cub::DeviceReduce::Min
+        (
+            maxTemp_.data(), tmpBytes, x, maxResult_.data(), n, stream_
+        )
+    );
+    scalar r = 0;
+    GPUFV_CUDA_CHECK
+    (
+        cudaMemcpyAsync
+        (
+            &r, maxResult_.data(), sizeof(scalar), cudaMemcpyDeviceToHost,
+            stream_
+        )
+    );
+    GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream_));
+    return r;
+}
+
+
 int EngineImpl::mulesCorrect(const MulesCall& call)
 {
     requireMesh("mulesCorrect");
@@ -1311,6 +1347,110 @@ CourantNumber EngineImpl::courantNumber(const int phiId, const scalar deltaT)
     co.max = 0.5*maxPerV*deltaT;
     co.mean = 0.5*(sumAll/sumV)*deltaT;
     return co;
+}
+
+
+CourantNumber EngineImpl::interfaceCourantNumber
+(
+    const int phiId,
+    const int alphaId,
+    const scalar deltaT
+)
+{
+    const Field& phi = field(phiId);
+    const Field& alpha = field(alphaId);
+    if
+    (
+        phi.kind != FieldKind::surfaceScalar
+     || alpha.kind != FieldKind::volScalar
+    )
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "interfaceCourantNumber: needs a surface scalar flux and a vol"
+            " scalar volume fraction"
+        );
+    }
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+
+    const MeshPtrs m = mesh_->ptrs();
+    const label nC = m.nCells;
+    const label nI = m.nInternalFaces;
+    const scalar* pin = phi.internal.data();
+    const scalar* pb = phi.boundary.data();
+    const scalar* a = alpha.internal.data();
+
+    fv::ScratchPool::Handle h = scratch_.acquire(std::size_t(2)*nC);
+    scalar* sumPhi = h.data();
+    scalar* perV = sumPhi + nC;
+
+    // sumPhi = nearInterface*surfaceSum(mag(phi)), nearInterface =
+    // pos0(alpha - 0.01)*pos0(0.99 - alpha); then sumPhi/V
+    parallelFor
+    (
+        nC,
+        [=] __device__ (const label c)
+        {
+            scalar s = 0;
+            forEachCellFace(m, c, [&](const label f)
+            {
+                s += ::fabs(f < nI ? pin[f] : pb[f - nI]);
+            });
+            const scalar near =
+                (a[c] - 0.01 >= 0 ? 1.0 : 0.0)*(0.99 - a[c] >= 0 ? 1.0 : 0.0);
+            const scalar sp = near*s;
+            sumPhi[c] = sp;
+            perV[c] = sp/m.V[c];
+        },
+        stream_
+    );
+
+    CourantNumber co;
+    const scalar maxPerV = deviceMax(perV, nC);
+    const scalar sumAll = reductions_.sum(sumPhi, nC, stream_);
+    const scalar sumV = reductions_.sum(m.V, nC, stream_);
+    co.max = 0.5*maxPerV*deltaT;
+    co.mean = 0.5*(sumAll/sumV)*deltaT;
+    return co;
+}
+
+
+VolumeFractionStats EngineImpl::volumeFractionStats(const int alphaId)
+{
+    const Field& alpha = field(alphaId);
+    if (alpha.kind != FieldKind::volScalar)
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "volumeFractionStats: " + alpha.name + " is not a vol scalar"
+        );
+    }
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+
+    const MeshPtrs m = mesh_->ptrs();
+    const label nC = m.nCells;
+    const scalar* a = alpha.internal.data();
+
+    fv::ScratchPool::Handle h = scratch_.acquire(std::size_t(nC));
+    scalar* aV = h.data();
+    parallelFor
+    (
+        nC,
+        [=] __device__ (const label c)
+        {
+            aV[c] = __dmul_rn(m.V[c], a[c]);
+        },
+        stream_
+    );
+
+    VolumeFractionStats s;
+    s.weightedAverage =
+        reductions_.sum(aV, nC, stream_)/reductions_.sum(m.V, nC, stream_);
+    s.min = deviceMin(a, nC);
+    s.max = deviceMax(a, nC);
+    return s;
 }
 
 

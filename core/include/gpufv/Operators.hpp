@@ -201,6 +201,15 @@ struct CourantNumber
     scalar max = 0;
 };
 
+//- A volume fraction's weightedAverage(V), min and max (the internal
+//  values, as twoPhaseSolver's "Phase-1 volume fraction" log line)
+struct VolumeFractionStats
+{
+    scalar weightedAverage = 0;
+    scalar min = 0;
+    scalar max = 0;
+};
+
 //- fluidSolver::continuityErrors (without the cumulative sum)
 struct ContinuityErrors
 {

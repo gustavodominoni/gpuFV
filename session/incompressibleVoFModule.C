@@ -255,6 +255,9 @@ class incompressibleVoFSolver
         //- incompressibleTwoPhaseVoFMixture::correct()
         void correctMixture();
 
+        //- twoPhaseSolver's "Phase-1 volume fraction" log line
+        void printVolumeFraction();
+
         //- twoPhaseSolver::alphaPredictor: sub-cycled alphaSolve
         void alphaPredictor();
 
@@ -714,28 +717,20 @@ void incompressibleVoFSolver::correctCoNum()
     Info<< "Courant Number mean: " << co.mean
         << " max: " << co.max << endl;
 
-    // alphaCoNum on the host
-    surfaceScalarField& phi = mesh_.lookupObjectRef<surfaceScalarField>("phi");
-    volScalarField& alpha1 = mesh_.lookupObjectRef<volScalarField>(alpha1Name_);
-    downloadInto(engine_, phi_, phi);
-    downloadInto(engine_, alpha1_, alpha1);
+    const gpufv::CourantNumber aco =
+        engine_.interfaceCourantNumber(phi_, alpha1_, runTime_.deltaTValue());
+    alphaCoNum_ = aco.max;
+    Info<< "Interface Courant Number mean: " << aco.mean
+        << " max: " << aco.max << endl;
+}
 
-    const scalarField sumPhi
-    (
-        fvc::surfaceSum(mag(phi))().primitiveField()
-    );
-    const scalarField nearInterface
-    (
-        pos0(alpha1.primitiveField() - 0.01)
-       *pos0(0.99 - alpha1.primitiveField())
-    );
-    const scalarField& V = mesh_.V();
-    alphaCoNum_ =
-        0.5*gMax(nearInterface*sumPhi/V)*runTime_.deltaTValue();
-    const scalar meanAlphaCoNum =
-        0.5*(gSum(nearInterface*sumPhi)/gSum(V))*runTime_.deltaTValue();
-    Info<< "Interface Courant Number mean: " << meanAlphaCoNum
-        << " max: " << alphaCoNum_ << endl;
+
+void incompressibleVoFSolver::printVolumeFraction()
+{
+    const gpufv::VolumeFractionStats s = engine_.volumeFractionStats(alpha1_);
+    Info<< "Phase-1 volume fraction = " << s.weightedAverage
+        << "  Min(" << alpha1Name_ << ") = " << s.min
+        << "  Max(" << alpha1Name_ << ") = " << s.max << endl;
 }
 
 
@@ -840,6 +835,7 @@ void incompressibleVoFSolver::alphaSolve(const scalar deltaT)
         engine_.destroyMatrix(div);
         const gpufv::SolveResult r = engine_.solve(eqn, alpha1Final_.c_str());
         printSolverPerformance(Info, r);
+        printVolumeFraction();
         engine_.matrixField(eqn, gpufv::MatrixField::flux, "alphaPhi1UD");
         engine_.destroyMatrix(eqn);
         assign(alphaPhi1_, "alphaPhi1UD");
@@ -903,6 +899,8 @@ void incompressibleVoFSolver::alphaSolve(const scalar deltaT)
         op(FieldOp::subtract, "alphaPhi2", "phi", "alphaPhi1");
         correctInterface();
     }
+
+    printVolumeFraction();
 }
 
 

@@ -282,12 +282,24 @@ public:
 
         CourantNumber courantNumber(int phi, scalar deltaT) override;
 
+        CourantNumber interfaceCourantNumber
+        (
+            int phi,
+            int alpha,
+            scalar deltaT
+        ) override;
+
+        VolumeFractionStats volumeFractionStats(int alpha) override;
+
         ContinuityErrors continuityErrors(int phi, scalar deltaT) override;
 
 private:
 
         //- max(x[0..n)) to the host (synchronises the stream); n > 0
         scalar deviceMax(const scalar* x, label n);
+
+        //- min(x[0..n)) to the host (synchronises the stream); n > 0
+        scalar deviceMin(const scalar* x, label n);
 
         //- Work memory of the flux helpers
         DeviceBuffer<std::int8_t> patchFlags_;

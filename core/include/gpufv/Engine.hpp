@@ -214,6 +214,18 @@ public:
         //- Courant numbers of a volumetric flux
         virtual CourantNumber courantNumber(int phi, scalar deltaT) = 0;
 
+        //- twoPhaseVoFSolver::correctCoNum's interface Courant numbers: the
+        //  flux sums weighted by pos0(alpha - 0.01)*pos0(0.99 - alpha)
+        virtual CourantNumber interfaceCourantNumber
+        (
+            int phi,
+            int alpha,
+            scalar deltaT
+        ) = 0;
+
+        //- Weighted average, min and max of a vol scalar's internal values
+        virtual VolumeFractionStats volumeFractionStats(int alpha) = 0;
+
         //- Continuity errors of a volumetric flux
         virtual ContinuityErrors continuityErrors(int phi, scalar deltaT) = 0;
 

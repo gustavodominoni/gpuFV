@@ -25,6 +25,17 @@ below as §/H/Q).
   - **relax(1)** under UFinal is not a no-op (H24).
   - **New in-place candidate (Q7):** directionMixed's `transform(I − valueFraction, gradValue)`. It can only matter on inclined patches (inferred), not on the user's box domains.
 
+## Progress (2026-10-08)
+
+- **MULES tolerance and early exit:** done, bitwise (commit 9c7ac5c).
+- **incompressibleVoF module** (`session/incompressibleVoFModule.C`, commits 1a83a63, ac5b082): alpha predictor with sub-cycling, mixture, VoF momentum, the p_rgh correctors, prghTotalPressure, constrainPressure.
+- **The damBreak gate** (`tests/run_dambreak.sh`, tight solvers):
+  - **1e-6 over the first 50 steps: met.** 80 steps within 1.1e-7; with 3 alpha sub-cycles, 82 steps within 6.2e-7. Identical Δt sequences.
+  - **α in [0, 1]: met** to round-off, as OpenFOAM: [−3.6e-18, 1 + 1.2e-11] (OpenFOAM [−8.5e-19, 1 + 9.7e-12]).
+  - **Volume drift ≤ 1e-10 per step: met**, at most 3.5e-12 (OpenFOAM 3.5e-12).
+- **With the tutorial's loose solver settings** the fields differ by 1e-3 to 3e-2 after 80 steps. p_rgh's relTol 0.05 contributes most (2.6e-2). The red-black alpha symGS at tolerance 1e-8 alone gives 3.5e-3 (decision 2(a): measured). Drift is then about 3e-8 per step on both sides.
+- **Next:** the interface Courant number and the volume-fraction log on the device (written, to build); run_dambreak in tests/run_all.sh; the static droplet and the rising bubble; contact angles and the EB_3D_coarse boundary conditions for Phase 6.
+
 ## What exists already
 
 - **Operators:** interpolation upwind, linear, linearUpwind and vanLeer; fvm ddt/div/laplacian/Sp/Su/SuSp; surfaceIntegrate, grad, flux, ddtCorr; field algebra (fieldOp).
