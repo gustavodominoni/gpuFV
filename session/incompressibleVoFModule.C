@@ -23,8 +23,10 @@ Description
     80 steps with tight linear solvers (tests/run_dambreak.sh). Not
     supported yet (refused when found): MULESCorr no, alphaApplyPrevCorr,
     a non-constant nAlphaSubCycles, nOuterCorrectors > 1, non-orthogonal
-    correctors, p_rgh needing a reference, contact angles, turbulence,
-    fvModels, fvConstraints, MRF, dynamic meshes, non-Euler time schemes.
+    correctors, contact angles, turbulence, fvModels, fvConstraints, MRF,
+    dynamic meshes, non-Euler time schemes. Closed domains (p_rgh needing a
+    reference) read the reference cell's value back to the host (one
+    download per corrector).
 
 \*---------------------------------------------------------------------------*/
 
@@ -34,6 +36,8 @@ Description
 #include "IOdictionary.H"
 #include "OSspecific.H"
 #include "uniformDimensionedFields.H"
+#include "pressureReference.H"
+#include "inletOutletFvPatchFields.H"
 #include "fvc.H"
 
 #include "gpufv/Error.hpp"
@@ -115,7 +119,15 @@ class incompressibleVoFSolver
 
         std::vector<std::int8_t> UAssignable_;
         std::vector<std::int8_t> UNotAssignable_;
+        std::vector<std::int8_t> UFixedForAdjust_;
+        std::vector<std::int8_t> pRghAssignable_;
         std::vector<std::int8_t> alphaFixesValue_;
+
+    // Pressure reference (closed domains)
+
+        bool needReference_ = false;
+        label refCell_ = -1;
+        scalar refValue_ = 0;
 
     // Engine fields
 
@@ -202,6 +214,21 @@ class incompressibleVoFSolver
         }
 
         std::chrono::steady_clock::time_point lastMark_;
+
+        //- getRefCellValue: a field's value in a cell, or 0 for cell -1
+        //  (downloads the internal values)
+        scalar cellValue(int field, label cell)
+        {
+            if (cell < 0)
+            {
+                return 0;
+            }
+            std::vector<scalar> v(mesh_.nCells());
+            gpufv::FieldOutView out;
+            out.internal = v.data();
+            engine_.downloadField(field, out);
+            return v[cell];
+        }
 
         //- target = source (internal and boundary values)
         void assign(int target, const char* source)
@@ -572,9 +599,22 @@ incompressibleVoFSolver::incompressibleVoFSolver(Session& session)
     }
 
     const volScalarField& p_rgh = mesh_.lookupObject<volScalarField>("p_rgh");
-    if (p_rgh.needReference())
+    needReference_ = p_rgh.needReference();
+    forAll(p_rgh.boundaryField(), patchi)
     {
-        unsupported("p_rgh needing a reference (closed domains)");
+        pRghAssignable_.push_back
+        (
+            p_rgh.boundaryField()[patchi].assignable() ? 1 : 0
+        );
+    }
+    // adjustPhi's fixed patches: U fixes the value and is not inletOutlet
+    forAll(U.boundaryField(), patchi)
+    {
+        const fvPatchVectorField& Up = U.boundaryField()[patchi];
+        UFixedForAdjust_.push_back
+        (
+            Up.fixesValue() && !isA<inletOutletFvPatchVectorField>(Up) ? 1 : 0
+        );
     }
 }
 
@@ -689,6 +729,23 @@ void incompressibleVoFSolver::initialize()
         op(FieldOp::multiply, "rho*gh", "rho", "gh");
         op(FieldOp::add, "p.new", "p_rgh", "rho*gh");
         assign(p_, "p.new");
+
+        // pressureReference(p, p_rgh, pimple.dict())
+        const pressureReference ref
+        (
+            *p, p_rgh, mesh_.solution().dict().subDict("PIMPLE")
+        );
+        refCell_ = ref.refCell();
+        refValue_ = ref.refValue();
+
+        // A uniform 1, for adding uniform values to fields
+        const volScalarField one
+        (
+            IOobject("gpuFV:one", runTime_.name(), mesh_),
+            mesh_,
+            dimensionedScalar(dimless, 1)
+        );
+        engine_.addField(fieldUpload(one).view());
     }
 
     correctCoNum();
@@ -1008,7 +1065,13 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     fvc(Fvc::ddtCorr, "ddtCorr(U,phi)", "U", "phi");
     op(FieldOp::multiply, "rhorAUf*ddtCorr", "interpolate(rho*rAU)",
         "ddtCorr(U,phi)");
-    op(FieldOp::add, "phiHbyA.0", "flux(HbyA)", "rhorAUf*ddtCorr");
+    const int phiHbyA0 =
+        op(FieldOp::add, "phiHbyA.0", "flux(HbyA)", "rhorAUf*ddtCorr");
+
+    if (needReference_)
+    {
+        engine_.adjustPhi(phiHbyA0, UFixedForAdjust_.data());
+    }
 
     // phig = (surfaceTensionForce - ghf*snGrad(rho))*rAUf*magSf
     fvc(Fvc::snGrad, "snGrad(rho)", "rho");
@@ -1028,6 +1091,14 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     engine_.matrixNegate(pEqn);
     fvc(Fvc::div, "div(phiHbyA)", "phiHbyA");
     engine_.matrixAddSource(pEqn, "div(phiHbyA)", 1);
+    if (needReference_)
+    {
+        // setReference(refCell, getRefCellValue(p_rgh, refCell))
+        engine_.matrixSetReference
+        (
+            pEqn, refCell_, cellValue(p_rgh_, refCell_)
+        );
+    }
     mark("p_rgh: assembly");
 
     const gpufv::SolveResult r =
@@ -1068,6 +1139,20 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     op(FieldOp::multiply, "rho*gh", "rho", "gh");
     op(FieldOp::add, "p.new", "p_rgh", "rho*gh");
     assign(p_, "p.new");
+
+    if (needReference_)
+    {
+        // p += refValue - getRefCellValue(p, refCell); p_rgh = p - rho*gh
+        const scalar shift = refValue_ - cellValue(p_, refCell_);
+        op(FieldOp::scale, "pShift", "gpuFV:one", nullptr, nullptr, shift);
+        op(FieldOp::add, "p.new", "p", "pShift");
+        assign(p_, "p.new");
+        op(FieldOp::subtract, "p_rgh.new", "p", "rho*gh");
+        engine_.assignValues
+        (
+            p_rgh_, id("p_rgh.new"), true, pRghAssignable_.data()
+        );
+    }
     mark("p_rgh: phi, U, p");
 }
 
