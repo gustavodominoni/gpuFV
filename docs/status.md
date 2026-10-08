@@ -522,6 +522,12 @@ Plan: `docs/phase5-plan.md`; alpha-step spec: `docs/phase5-alpha-spec.md`.
 - At t = 0.05 (508 steps) the GPU and foamRun give the same jump, 6.182633 Pa, and the same largest velocity, 0.194 m/s; p within 2.5e-7, U within 2e-5 (an oscillating droplet).
 - Both are 11.7% below σ/R = 7 Pa at t = 0.05: the droplet has not settled (capillary time about 0.1 s). The 1% criterion needs a longer run (and possibly a finer mesh), for OpenFOAM as for the GPU.
 
+- OpenFOAM alone continued to t = 0.3 stays 11–13% low with about 0.2 m/s spurious currents: at water/air properties the Laplace number is about 1.4e6, where CSF's parasitic currents are strong. The plan's 1% criterion needs a better-posed droplet (higher viscosity, finer mesh); GPU = CPU is the check that holds.
+
+**Rising bubble** (`benchmarks/risingBubble/run_bubble.sh`; Hysing et al. 2009 case 1, h = 1/40, a closed box, tight solvers; commit 7076490 added closed domains: pressureReference, adjustPhi, the p/p_rgh re-referencing):
+- At t = 0.5 (261 steps): every field within 1.4e-8 of foamRun; centroid y 0.5523122649 and rise velocity 0.1907614944 on both, identical to all 10 printed digits.
+- OpenFOAM alone to t = 3 (this resolution): centroid y 1.0635 (Hysing 1.0813, −1.6%), largest rise velocity about 0.236 near t = 1 (Hysing 0.2417 at t = 0.921).
+
 **EB_3D_coarse's boundary conditions** (slip, pressureInletOutletVelocity, fixedFluxPressure, totalPressure, zeroGradient, fixedGradient) are all supported by the VoF path.
 
 ### Reference case (decision 2026-10-05)

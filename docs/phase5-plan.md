@@ -34,7 +34,11 @@ below as §/H/Q).
   - **α in [0, 1]: met** to round-off, as OpenFOAM: [−3.6e-18, 1 + 1.2e-11] (OpenFOAM [−8.5e-19, 1 + 9.7e-12]).
   - **Volume drift ≤ 1e-10 per step: met**, at most 3.5e-12 (OpenFOAM 3.5e-12).
 - **With the tutorial's loose solver settings** the fields differ by 1e-3 to 3e-2 after 80 steps. p_rgh's relTol 0.05 contributes most (2.6e-2). The red-black alpha symGS at tolerance 1e-8 alone gives 3.5e-3 (decision 2(a): measured). Drift is then about 3e-8 per step on both sides.
-- **Next:** the interface Courant number and the volume-fraction log on the device (written, to build); run_dambreak in tests/run_all.sh; the static droplet and the rising bubble; contact angles and the EB_3D_coarse boundary conditions for Phase 6.
+- **Interface Courant number and volume-fraction log on the device:** done (5c08f45).
+- **Closed domains** (p_rgh reference): done (7076490).
+- **Static droplet:** GPU = foamRun (same jump to 7 digits). Both are about 12% under σ/R at water/air properties (Laplace number about 1.4e6); the 1% criterion needs a better-posed case.
+- **Rising bubble** (Hysing case 1, h = 1/40): GPU = foamRun to 1.4e-8 at t = 0.5. OpenFOAM to t = 3 is 1.6% under Hysing's centroid at this resolution.
+- **Next:** run_dambreak in tests/run_all.sh; the GPU bubble to t = 3 (minutes of GPU time); small-mesh speed (p_rgh DIC-PCG synchronisation); contact angles if needed; Phase 6.
 
 ## What exists already
 
