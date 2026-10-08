@@ -5,7 +5,8 @@
 #   3. API contract test + write round trip against OpenFOAM's own write
 #   4. operator oracle: fvc/fvm against OpenFOAM on four meshes, both mesh
 #      backends (bitwise with the oracle core)
-#   5. isolation check (user work areas untouched, OpenFOAM unaffected)
+#   5. solver comparisons against foamRun: PISO cavity, VoF damBreak
+#   6. isolation check (user work areas untouched, OpenFOAM unaffected)
 set -uo pipefail
 
 GPUFV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,6 +34,10 @@ step "API contract and write round trip" \
     "$GPUFV_ROOT/tests/run_api_tests.sh"
 step "Operator oracle (fvc/fvm vs OpenFOAM)" \
     bash "$GPUFV_ROOT/tests/run_oracle.sh"
+step "PISO cavity vs foamRun (Phase 4 gate)" \
+    bash "$GPUFV_ROOT/tests/run_piso.sh"
+step "VoF damBreak vs foamRun (Phase 5 gate, 80 steps)" \
+    bash "$GPUFV_ROOT/tests/run_dambreak.sh" 0.2 1
 step "Isolation" \
     "$GPUFV_ROOT/scripts/check_isolation.sh"
 
