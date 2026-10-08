@@ -42,6 +42,8 @@ step "VoF damBreak vs foamRun (Phase 5 gate, 80 steps)" \
     bash "$GPUFV_ROOT/tests/run_dambreak.sh" 0.2 1
 step "beamWeldFoam physics vs EB_3D_coarse heating and melting steps (Phase 6)" \
     bash "$GPUFV_ROOT/tests/run_beam_check.sh"
+step "beamWeldFoam GPU step vs foamRun, melting restart, tight solvers (Phase 6)" \
+    env TIGHT=1 bash "$GPUFV_ROOT/tests/run_beam_step.sh" 1
 step "Isolation" \
     "$GPUFV_ROOT/scripts/check_isolation.sh"
 

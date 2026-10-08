@@ -40,13 +40,10 @@ make_case()
         if [ "${TIGHT:-0}" = 1 ]; then
             # Every linear solver far below the case's tolerances, on both
             # sides: what remains is not the solvers' stopping points
-            for s in p_rgh p_rghFinal Temperature TemperatureFinal \
-                     '"alpha.phase1.*"' '"pcorr.*"'; do
-                foamDictionary system/fvSolution \
-                    -entry "solvers/$s/tolerance" -set 1e-16 > /dev/null
-                foamDictionary system/fvSolution \
-                    -entry "solvers/$s/maxIter" -set 2000 > /dev/null
-            done
+            # (sed: foamDictionary cannot address the regex keys)
+            sed -i 's/^\(\s*tolerance\s\+\)1e-12;/\11e-16;/' system/fvSolution
+            [ "$(grep -c '^\s*tolerance\s\+1e-16;' system/fvSolution)" -ge 5 ] \
+                || { echo "TIGHT: tolerances not set"; exit 1; }
         fi
     )
 }
