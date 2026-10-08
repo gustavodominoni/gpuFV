@@ -504,7 +504,8 @@ Plan: `docs/phase5-plan.md`; alpha-step spec: `docs/phase5-alpha-spec.md`.
   - `Engine::constrainPressure` (the fixedFluxPressure gradient);
   - field ops oneMinus, divide, clamp01.
 - **ρ_0:** in step 1 a copy of ρ after mixture.correct (H20); from step 2 on, ρ before it.
-- **alphaCoNum:** computed on the host for now; it downloads α and phi every step.
+- **alphaCoNum:** on the device (`Engine::interfaceCourantNumber`, commit 5c08f45), within about 1e-9 of OpenFOAM's; the "Phase-1 volume fraction" log lines come from `Engine::volumeFractionStats`.
+- **Alpha sub-cycling** (commit ac5b082): Δt/n, the weight (Δt/n)/Δt, the ddt's old value per sub-cycle, alpha_0 restored after.
 - **Not supported yet (refused):** alpha sub-cycling, MULESCorr no, alphaApplyPrevCorr, nOuterCorrectors > 1, non-orthogonal correctors, p_rgh needing a reference, contact angles, turbulence, momentumPredictor yes.
 
 **damBreak against foamRun** (`tests/run_dambreak.sh`, foamRun with tests/sourceT, 2268 cells):
@@ -513,7 +514,15 @@ Plan: `docs/phase5-plan.md`; alpha-step spec: `docs/phase5-alpha-spec.md`.
   - every field is within 1.1e-7 relative: α 1.5e-8, U 1.1e-7, p_rgh 1.2e-8, p 8e-10, phi 9.9e-8.
   - **The 1e-6 gate is met** for 80 steps (the gate asks for 50).
 - **The tutorial's own solver settings** (p_rgh relTol 0.05, alpha 1e-8): α 6e-3, U 2.6e-2, p_rgh 4e-3 after 80 steps. These are differences between iterates stopped at a 5% relative tolerance by different preconditioners (multicolour DIC and red-black symGS on the GPU): the gate cannot be met that way (spec Q10, H35).
-- **Speed:** on 2268 cells the GPU is slower (8.9 s vs 0.74 s for 80 steps), as expected for a tiny mesh.
+- **3 alpha sub-cycles** (`DAMBREAK_SUBCYCLES=3`): 82 steps, all fields within 6.2e-7, identical Δt.
+- **Other gate items** (written every step, tight): α in [−3.6e-18, 1 + 1.2e-11] (OpenFOAM [−8.5e-19, 1 + 9.7e-12]); volume change per step at most 3.5e-12 (OpenFOAM 3.5e-12). Both met.
+- **Speed:** on 2268 cells the GPU is slower (8.9 s vs 0.74 s for 80 steps), as expected for a tiny mesh. GPUFV_STAGE_TIMING shows the three p_rgh solves take about 74 of 85 ms per step: multicolour DIC-PCG needs about 150 iterations (OpenFOAM's sequential DIC about 80), about 160 µs each, dominated by synchronisation on this mesh size. Every other stage is under 2 ms.
+
+**Static droplet** (`benchmarks/droplet/run_droplet.sh`; 2-D, 80 × 80, R = 0.01, σ = 0.07, no gravity, tight solvers):
+- At t = 0.05 (508 steps) the GPU and foamRun give the same jump, 6.182633 Pa, and the same largest velocity, 0.194 m/s; p within 2.5e-7, U within 2e-5 (an oscillating droplet).
+- Both are 11.7% below σ/R = 7 Pa at t = 0.05: the droplet has not settled (capillary time about 0.1 s). The 1% criterion needs a longer run (and possibly a finer mesh), for OpenFOAM as for the GPU.
+
+**EB_3D_coarse's boundary conditions** (slip, pressureInletOutletVelocity, fixedFluxPressure, totalPressure, zeroGradient, fixedGradient) are all supported by the VoF path.
 
 ### Reference case (decision 2026-10-05)
 
