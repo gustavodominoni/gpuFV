@@ -144,8 +144,8 @@ label checkProperties
             e.assignField(e.findField(as), src);
         }
     };
-    upload("epsilon1", t0, "eps");
     upload("Temperature", t0, "T");
+    const bool restartEps = !(stateEnv && word(stateEnv) == "written");
 
     auto readPhase = [&](const word& phase)
     {
@@ -173,13 +173,42 @@ label checkProperties
     op(e, FieldOp::oneMinus, "a2", "alpha.phase1");
     const char* a1 = "alpha.phase1";
 
-    // x = alpha1*v1 + alpha2*v2
-    auto mix = [&](const char* r, const scalar v1, const scalar v2)
+    // x = A1*v1 + A2*v2
+    auto mixOf = [&]
+    (
+        const char* r, const char* A1, const char* A2,
+        const scalar v1, const scalar v2
+    )
     {
-        op(e, FieldOp::scale, "mix.1", a1, nullptr, v1);
-        op(e, FieldOp::scale, "mix.2", "a2", nullptr, v2);
+        op(e, FieldOp::scale, "mix.1", A1, nullptr, v1);
+        op(e, FieldOp::scale, "mix.2", A2, nullptr, v2);
         op(e, FieldOp::add, r, "mix.1", "mix.2");
     };
+    auto mix = [&](const char* r, const scalar v1, const scalar v2)
+    {
+        mixOf(r, a1, "a2", v1, v2);
+    };
+
+    if (restartEps)
+    {
+        // The constructor (beamWeldFoam.C) replaces the read epsilon1:
+        // max(min((T - TSolidus)/(TLiquidus - TSolidus), 1), 0) with the
+        // solidus and liquidus of the starting alpha
+        upload("alpha.phase1", t0, "alpha0");
+        op(e, FieldOp::oneMinus, "a2.0", "alpha0");
+        mixOf("Ts0", "alpha0", "a2.0", prop(d1, "Tsolidus"), prop(d2, "Tsolidus"));
+        mixOf("Tl0", "alpha0", "a2.0", prop(d1, "Tliquidus"), prop(d2, "Tliquidus"));
+        op(e, FieldOp::subtract, "eps.num", "T", "Ts0");
+        op(e, FieldOp::subtract, "eps.den", "Tl0", "Ts0");
+        op(e, FieldOp::divide, "eps.q", "eps.num", "eps.den");
+        op(e, FieldOp::clamp01, "eps", "eps.q");
+        Info<< "  epsilon1: the constructor's, from Temperature and alpha at "
+            << t0 << endl;
+    }
+    else
+    {
+        upload("epsilon1", t0, "eps");
+    }
 
     // cp = eps*(a1 cp1 + a2 cp2) + (1 - eps)*(a1 cp1s + a2 cp2s), and kappa
     auto blend = [&]
