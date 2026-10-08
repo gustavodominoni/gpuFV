@@ -1,0 +1,135 @@
+# Phase 7 plan: performance engineering (draft, 2026-10-08)
+
+Status: a draft for review on 2026-10-09. Nothing here is implemented yet. The open questions at the end need the user's answers before work starts.
+
+## 1. Where we start
+
+**Case:** EB_3D_coarse, 364,500 cells, melting regime (t ≈ 0.058–0.059). RTX 2000 Ada Laptop: 8 GB, about 256 GB/s, FP64 at 1/64 of FP32, 30 W cap.
+
+**Speed:**
+
+| | s/step | Notes |
+|---|---|---|
+| GPU, today | **0.234** | 4838 steps for 1 ms; 6 ε iterations per step; p_rgh 3 × ~15 GMG iterations |
+| User's CPU run, 6 ranks | 0.92 | the GPU is about 4× faster |
+| Serial foamRun | ~5 | |
+
+**Stage profile** (`GPUFV_STAGE_TIMING`, 15 steps; the timer synchronises, so small stages are inflated):
+
+| Stage | ms/step | Share |
+|---|---|---|
+| p_rgh solves (3 × GMG) | 74 | 33% |
+| p_rgh assembly (3 ×) | 20 | 9% |
+| p_rgh: phi, U, p (3 ×) | 11 | 5% |
+| α (3 sub-cycles × [MULESCorr predictor, 2 × (compression flux, MULES limiter, update), interface]) | 59 | 26% |
+| Thermal (TEqnConst + 6 ε iterations) | 42 | 19% |
+| Momentum assembly | 16.5 | 7% |
+| Properties, heat source, mixture | 4 | 2% |
+
+**Rough lower bound (bandwidth):**
+- A cell field is 2.9 MB and a face field 8.6 MB.
+- A full step touches roughly 2–4 GB, so about 10–20 ms at 200 GB/s.
+- The measured 234 ms is therefore ~10–20× above the bandwidth bound. Most of the gap is likely launch and synchronisation overhead and unfused passes, not arithmetic.
+
+## 2. Goals
+
+- **Milestone 1:** ≤ 0.08 s/step on EB_3D_coarse in the melting regime (about 3× from today; ~11× the user's 6-rank run).
+- **Milestone 2:** ≤ 0.05 s/step (~18× the 6-rank run). This is the original plan's "15–25× over 8 ranks". An 8-rank EB_3D_coarse CPU number does not exist yet; measuring it needs the user's go-ahead.
+- **Secondary targets:** fewer than ~300 kernel launches and fewer than ~15 host synchronisations per step; the main streaming kernels at ≥ 70% of peak DRAM bandwidth.
+- **Never at the cost of correctness:** every change keeps the existing gates green (§5).
+
+## 3. Work items, by expected gain
+
+### P0. Measure properly (about 1 h, first)
+
+- **Nsight Systems trace of ~20 melting steps:**
+  - per-kernel time;
+  - launches per step;
+  - host syncs per step, with where they come from;
+  - gaps on the GPU timeline (launch latency under WSL/WDDM).
+  - Check first that nsys works under WSL2 here.
+- **Replace the synchronising stage timer** with CUDA-event timing (no added syncs), so the profile stays valid while optimising.
+- **Nsight Compute on the top ~10 kernels:** achieved bandwidth, occupancy, registers.
+- **Output:** `docs/performance.md`, with a table per stage, and `benchmarks/results.csv` (s/step per case and commit) for regression tracking.
+
+### P1. Pressure (105 ms → target ≤ 35 ms; about 3–4 h)
+
+The matrix is the same in all 3 correctors of a step (rAUf is fixed per step).
+1. **Check whether the GMG hierarchy is rebuilt per corrector.** "p_rgh assembly" at 6.5 ms per corrector is far too slow for a Laplacian. Build the hierarchy once per step.
+2. **Offline solver tuning on the dumped EB_3D_coarse p_rgh systems** (reference dumps, steps 56–60, 3 solves each). No full runs are needed:
+   - GMG cycle, smoother sweeps, coarsening and coarse solve;
+   - AmgX (FCG + AMG) against GMG on the same systems;
+   - an FP32 preconditioner / multigrid hierarchy with an FP64 outer Krylov solver (the original plan's "dDFI" idea). It keeps the 1e-12 normalised tolerance on the outer FP64 residual, so OpenFOAM's convergence criterion is unchanged.
+   - Measure: iterations and ms to tolerance 1e-12.
+3. **Residual-check interval:** check every N iterations instead of every iteration (configurable; the original plan's `residualCheckInterval`).
+4. **Fuse** phiHbyA, phig and constrainPressure, and the phi/U/p updates.
+
+### P2. α step (59 ms → target ≤ 25 ms; about 3 h)
+
+- **Fuse** the high-order flux (vanLeer + interfaceCompression) into one face kernel. Fuse the MULES limiter's per-pass kernels: sums, λ update and residual.
+- **MULES early exit:** it syncs once per limiter pass. Options:
+  - (a) keep it (OpenFOAM semantics) but merge the check into the pass kernel;
+  - (b) a CUDA graph with a conditional while node (CUDA ≥ 12.3), moving the loop onto the device.
+- **CUDA graph** for one α sub-cycle (fixed kernel sequence, about 3 × replay per step).
+
+### P3. Thermal step (42 ms → target ≤ 15 ms; about 2–3 h)
+
+- **No full matrix copy per ε iteration:** keep TEqnConst, and apply the per-iteration diagonal and source changes plus relax in one fused kernel.
+- **Fuse** TRHS (ddt + div) with beamThermoSources.
+- **DILU-PBiCGStab:** it takes 1–2 iterations; the preconditioner set-up per iteration (the diagonal changes) dominates, so look at it.
+- **ε update + residual:** already one kernel plus one reduction. Keep the one sync per iteration (the loop decision), or move it into a conditional graph node later.
+
+### P4. Momentum assembly (16.5 ms → ≤ 8 ms; about 1 h)
+
+- Fuse grad(U) → dev2(T()) → dotInterpolate and the divDevTau face terms.
+- Fuse Sp(DC) and the Marangoni source into the same pass.
+
+### P5. Launch and sync overhead (cross-cutting; about 2 h)
+
+- **Remove per-step syncs that are not needed:**
+  - beamHeatSource's deposit count readback (keep it for gpuFVBeamCheck only);
+  - per-solve log formatting that waits on the device; batch the residuals into one readback per stage.
+- **CUDA Graphs** for the fixed sequences: momentum assembly, the pressure-corrector pre-solve part, the α sub-cycle.
+- The step's unavoidable syncs: Δt (Courant), solver convergence checks, the ε-loop decision, MULES passes (unless graphed).
+
+### P6 (later, separate gate). Selective FP32
+
+pVap, Qv, beam intensity and property kernels in FP32 only after validation against FP64 on the 1 ms melt metrics. Not in milestone 1.
+
+## 4. Order of work
+
+1. P0 measure (with numbers, revise this plan).
+2. P1 offline solver study on dumped systems.
+3. P1 in the solver.
+4. P5 cheap sync removals.
+5. P2.
+6. P3.
+7. P4.
+8. Graphs.
+
+Re-measure after each item and append to `benchmarks/results.csv`.
+
+## 5. Gates for every change
+
+- `tests/run_all.sh` ALL PASSED, in particular:
+  - the operator oracle bitwise in the oracle core (unchanged kernels must stay bitwise; a fused kernel keeps OpenFOAM's rounding order);
+  - the PISO and damBreak gates;
+  - the beam check (heating, melting, melting tight);
+  - the tight restart step (U ≤ 1e-7, T ≤ 1e-8);
+  - 60 steps from t = 0 (≤ 1e-8).
+- The 1 ms melt run (`run_gpu_1ms.sh` + `compare_1ms.sh`) after each milestone: melt-pool metrics within one cell of the CPU, ε iterations per step unchanged in distribution. It needs a GPU go-ahead each time (about 10–20 min of GPU time).
+- Solver changes (FP32 preconditioning, check intervals) change iteration paths but not the converged tolerance. They are judged by the tight-solver gates and the metrics, as the multicolour DILU already is.
+
+## 6. Risks
+
+- **nsys under WSL2** may not trace everything (WDDM). Fallback: CUDA-event timers and `cudaProfilerStart/Stop` regions.
+- **The 30 W laptop GPU** throttles: log clocks and power during benchmarks (nvidia-smi showed 2175 MHz and 25 W during today's runs).
+- **FP32 multigrid** may stall at 1e-12 normalised residuals; the outer FP64 Krylov solver must carry the last digits. Test on the dumped systems first.
+- **Graphs and conditional nodes need CUDA ≥ 12.3.** The toolkit here is 12.4; check the driver's support (552.74).
+
+## 7. Questions for the user (review on 2026-10-09)
+
+1. **Rounding policy for the release build.** Today it mostly reproduces OpenFOAM's rounding, so results match to round-off. Fusing and reordering kernels, and FP32 preconditioning, will move results by round-off amounts and solver paths (as multicolour DILU already does). Is that acceptable if all the gates above hold? (The oracle build stays bitwise for the operators.)
+2. **Speed reference.** Use the user's 6-rank 0.92 s/step, or measure an 8-rank EB_3D_coarse CPU baseline (needs a CPU run; about 15–30 min niced for a few hundred steps)?
+3. **Order.** Pressure first (largest share, offline tuning possible), as proposed?
+4. **Mixed precision (FP32 multigrid inside an FP64 Krylov solver).** In scope for milestone 1, or later?
