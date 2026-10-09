@@ -581,11 +581,21 @@ StructuredMg::StructuredMg(const label n[3])
     nPost_ = defaultPost_ = envInt("GPUFV_GMG_POST", 3);
     scale_ = envScalar("GPUFV_GMG_SCALE", 1.5);
     nK_ = envInt("GPUFV_GMG_KCYCLE", 0);
+    useGraph_ = envInt("GPUFV_GMG_GRAPH", 1) != 0;
 
     for (int l = 1; l <= nK_ && l + 1 < int(levels_.size()); l++)
     {
         levels_[l].kWork.resize(5*std::size_t(levels_[l].n));
         levels_[l].kScalars.resize(5);
+    }
+}
+
+
+StructuredMg::~StructuredMg()
+{
+    if (graphExec_)
+    {
+        cudaGraphExecDestroy(graphExec_);
     }
 }
 
@@ -713,7 +723,61 @@ void StructuredMg::kcycle
 
 void StructuredMg::apply(const scalar* r, scalar* w, cudaStream_t stream)
 {
-    cycle(0, w, r, stream);
+    // (The legacy default stream cannot be captured)
+    if (!useGraph_ || nK_ > 0 || stream == nullptr)
+    {
+        cycle(0, w, r, stream);
+        return;
+    }
+
+    // The kernels' arguments are fixed at capture: the vectors, the
+    // finest level's diagonal (the system's) and lower coefficients, the
+    // sweep counts and the coarse correction factor. The levels' own
+    // buffers never move after construction.
+    const Level& F = levels_[0];
+    GraphKey key;
+    key.r = r;
+    key.w = w;
+    key.D = F.D;
+    key.l = F.l.data();
+    key.symmetric = symmetric_;
+    key.nPre = nPre_;
+    key.nPost = nPost_;
+    key.scale = scale_;
+    key.stream = stream;
+
+    if (!graphExec_ || !(key == graphKey_))
+    {
+        cudaGraph_t graph = nullptr;
+        GPUFV_CUDA_CHECK
+        (
+            cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal)
+        );
+        try
+        {
+            cycle(0, w, r, stream);
+        }
+        catch (...)
+        {
+            cudaStreamEndCapture(stream, &graph);
+            if (graph)
+            {
+                cudaGraphDestroy(graph);
+            }
+            throw;
+        }
+        GPUFV_CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
+        if (graphExec_)
+        {
+            cudaGraphExecDestroy(graphExec_);
+            graphExec_ = nullptr;
+        }
+        const cudaError_t err = cudaGraphInstantiate(&graphExec_, graph, 0);
+        cudaGraphDestroy(graph);
+        GPUFV_CUDA_CHECK(err);
+        graphKey_ = key;
+    }
+    GPUFV_CUDA_CHECK(cudaGraphLaunch(graphExec_, stream));
 }
 
 

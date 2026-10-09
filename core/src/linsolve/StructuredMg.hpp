@@ -17,7 +17,9 @@
 // correction). Environment, for experiments: GPUFV_GMG_PRE, GPUFV_GMG_POST
 // (sweeps, default 3 and 3), GPUFV_GMG_SCALE (coarse correction factor,
 // default 1.5), GPUFV_GMG_KCYCLE (coarse levels solved by the K-cycle,
-// default 0: it saved few iterations and cost more than it saved).
+// default 0: it saved few iterations and cost more than it saved),
+// GPUFV_GMG_GRAPH (0: launch the V-cycle's kernels one by one instead of
+// replaying it as a CUDA graph; same results).
 
 #pragma once
 
@@ -89,6 +91,34 @@ private:
     //  iterations preconditioned by the level's cycle) instead of one cycle
     int nK_ = 0;
 
+    //- The V-cycle as a CUDA graph (GPUFV_GMG_GRAPH, default 1; not with
+    //  the K-cycle): captured on the first apply with a new key, then one
+    //  graph launch per apply instead of ~14 kernel launches per level.
+    //  The replay runs the same kernels with the same arguments.
+    struct GraphKey
+    {
+        const scalar* r = nullptr;
+        scalar* w = nullptr;
+        const scalar* D = nullptr;
+        const scalar* l = nullptr;
+        bool symmetric = true;
+        int nPre = 0;
+        int nPost = 0;
+        scalar scale = 0;
+        cudaStream_t stream = nullptr;
+
+        bool operator==(const GraphKey& k) const
+        {
+            return r == k.r && w == k.w && D == k.D && l == k.l
+                && symmetric == k.symmetric && nPre == k.nPre
+                && nPost == k.nPost && scale == k.scale && stream == k.stream;
+        }
+    };
+
+    bool useGraph_ = true;
+    GraphKey graphKey_;
+    cudaGraphExec_t graphExec_ = nullptr;
+
     void cycle(std::size_t level, scalar* x, const scalar* b, cudaStream_t);
 
     void kcycle(std::size_t level, scalar* x, const scalar* b, cudaStream_t);
@@ -97,6 +127,11 @@ public:
 
     //- The levels of a block of n[0] x n[1] x n[2] cells
     explicit StructuredMg(const label n[3]);
+
+    ~StructuredMg();
+
+    StructuredMg(const StructuredMg&) = delete;
+    StructuredMg& operator=(const StructuredMg&) = delete;
 
     //- Build the levels' matrices from the system's
     void update(const LduSystem& A, cudaStream_t stream);
