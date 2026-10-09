@@ -83,7 +83,7 @@ void surfaceIntegrateN
             const scalar V = m.V[c];
             for (int d = 0; d < N; d++)
             {
-                out.in[d*nC + c] = acc[d]/V;
+                out.in[d*nC + c] = divSkipZero(acc[d], V);
             }
         },
         stream
@@ -282,12 +282,27 @@ void reconstructInverse
 (
     const MeshPtrs& meshRef,
     scalar* inv,
+    scalar* sfHat,
     scalar* work,
     cudaStream_t stream
 )
 {
     const MeshPtrs m = meshRef;
     const label nC = m.nCells;
+    const label nF = m.nInternalFaces + m.nBoundaryFaces;
+
+    // SfHat = Sf/magSf, once (reconstruct divided per face and call)
+    parallelFor
+    (
+        nF,
+        [=] __device__ (const label f)
+        {
+            sfHat[f] = m.Sfx[f]/m.magSf[f];
+            sfHat[nF + f] = m.Sfy[f]/m.magSf[f];
+            sfHat[2*nF + f] = m.Sfz[f]/m.magSf[f];
+        },
+        stream
+    );
 
     // surfaceSum(SfHat*Sf) with SfHat = Sf/magSf
     surfaceSumN<9>
@@ -406,6 +421,7 @@ void reconstruct
 (
     const MeshPtrs& meshRef,
     const scalar* inv,
+    const scalar* sfHat,
     const SurfIn& ssfIn,
     VolOut out,
     cudaStream_t stream
@@ -424,6 +440,7 @@ void reconstruct
 
     const label nI = m.nInternalFaces;
     const label nC = m.nCells;
+    const label nF = nI + m.nBoundaryFaces;
 
     parallelFor
     (
@@ -436,11 +453,7 @@ void reconstruct
             {
                 const scalar s = f < nI ? ssf.in[f] : ssf.bnd[f - nI];
                 const scalar SfHat[3] =
-                {
-                    m.Sfx[f]/m.magSf[f],
-                    m.Sfy[f]/m.magSf[f],
-                    m.Sfz[f]/m.magSf[f]
-                };
+                    {sfHat[f], sfHat[nF + f], sfHat[2*nF + f]};
                 for (int d = 0; d < 3; d++)
                 {
                     v[d] += SfHat[d]*s;

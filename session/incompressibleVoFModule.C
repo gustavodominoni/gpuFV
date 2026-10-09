@@ -316,13 +316,14 @@ protected:
 
         //- interfaceProperties::correct (calculateK). Its gradAlpha is kept
         //  as interfaceGradAlpha_ for the next interfaceCompression (alpha
-        //  is unchanged in between)
-        void correctInterface()
+        //  is unchanged in between). withK false: nHatf only, for calls
+        //  whose K is overwritten before anything reads it
+        void correctInterface(const bool withK = true)
         {
             gpufv::InterfaceNormalCall c;
             c.alpha = alpha1Name_.c_str();
             c.nHatf = "nHatf";
-            c.K = "interfaceProperties:K";
+            c.K = withK ? "interfaceProperties:K" : nullptr;
             c.deltaN = deltaN_;
             c.grad = interfaceGradAlpha_;
             engine_.interfaceNormal(c);
@@ -341,7 +342,7 @@ protected:
         void alphaPredictor();
 
         //- twoPhaseSolver::alphaSolve with time step deltaT
-        void alphaSolve(scalar deltaT);
+        void alphaSolve(scalar deltaT, bool lastSubCycle = true);
 
         void correctPressure(bool finalPiso);
 
@@ -1017,7 +1018,7 @@ void incompressibleVoFSolver::alphaPredictor()
         {
             engine_.assignField(alpha10_, alpha1_);
         }
-        alphaSolve(subDeltaT);
+        alphaSolve(subDeltaT, i == nAlphaSubCycles_ - 1);
 
         // talphaPhi1 += (runTime.deltaT()/totalDeltaT)*alphaPhi1
         op(FieldOp::scale, "w*alphaPhi1", "alphaPhi1", nullptr, nullptr, w);
@@ -1034,7 +1035,11 @@ void incompressibleVoFSolver::alphaPredictor()
 }
 
 
-void incompressibleVoFSolver::alphaSolve(const scalar deltaT)
+void incompressibleVoFSolver::alphaSolve
+(
+    const scalar deltaT,
+    const bool lastSubCycle
+)
 {
     using gpufv::FieldOp;
     using gpufv::Fvm;
@@ -1058,7 +1063,11 @@ void incompressibleVoFSolver::alphaSolve(const scalar deltaT)
     mark("alpha: MULESCorr predictor");
     op(FieldOp::oneMinus, a2, a1);
     op(FieldOp::subtract, "alphaPhi2", "phi", "alphaPhi1");
-    correctInterface();
+
+    // interfaceProperties' K is read only after the sub-cycles (surface
+    // tension), so only the last calculateK's K is computed; nHatf (and
+    // gradAlpha) as the next interfaceCompression needs it
+    correctInterface(nAlphaCorr_ == 0 && lastSubCycle);
     mark("alpha: interface");
 
     for (label aCorr = 0; aCorr < nAlphaCorr_; aCorr++)
@@ -1122,7 +1131,18 @@ void incompressibleVoFSolver::alphaSolve(const scalar deltaT)
 
         op(FieldOp::oneMinus, a2, a1);
         op(FieldOp::subtract, "alphaPhi2", "phi", "alphaPhi1");
-        correctInterface();
+
+        // The last corrector's nHatf, gradAlpha and K are read only after
+        // the last sub-cycle (the next sub-cycle recomputes them before any
+        // use): calculateK there only, with K
+        if (aCorr < nAlphaCorr_ - 1)
+        {
+            correctInterface(false);
+        }
+        else if (lastSubCycle)
+        {
+            correctInterface(true);
+        }
         mark("alpha: update, interface");
     }
 

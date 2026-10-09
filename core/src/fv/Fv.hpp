@@ -329,20 +329,24 @@ void average
 );
 
 //- inv(surfaceSum(SfHat*Sf)) per cell (9 components), with OpenFOAM's
-//  treatment of empty directions
+//  treatment of empty directions, and SfHat = Sf/magSf of every face
+//  ([3*nFaces], component-major): mesh constants of fvc::reconstruct
 void reconstructInverse
 (
     const MeshPtrs& mesh,
     scalar* invT,
+    scalar* sfHat,
     scalar* work,
     cudaStream_t stream
 );
 
-//- fvc::reconstruct of a surface scalar field
+//- fvc::reconstruct of a surface scalar field (invT and sfHat from
+//  reconstructInverse)
 void reconstruct
 (
     const MeshPtrs& mesh,
     const scalar* invT,
+    const scalar* sfHat,
     const SurfIn& ssf,
     VolOut out,
     cudaStream_t stream

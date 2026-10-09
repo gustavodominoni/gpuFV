@@ -931,6 +931,7 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
 
     // CMULES: rDeltaT = 1.0/deltaT (Euler)
     const scalar rDeltaT = 1.0/call.deltaT;
+    const bool rDeltaOk = rDeltaT > 0 && std::isfinite(rDeltaT);
     const scalar psiMax = call.psiMax;
     const scalar psiMin = call.psiMin;
     const scalar rootVSmall = std::sqrt(vSmall_);
@@ -1016,17 +1017,133 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
         },
         stream_
     );
-    parallelFor
-    (
-        nI + nB,
-        [=] __device__ (const label f)
-        {
-            lambdaIn[f] = 1.0;
-        },
-        stream_
-    );
+    // Without a tolerance the face lambdas are a function of the previous
+    // iteration's lambdam/lambdap (internal: pcIn's sign picks min(lambdap,
+    // lambdam) of owner and neighbour; outlet boundary faces: the owner's;
+    // other faces keep 1): each iteration is one cell pass that rebuilds
+    // its faces' lambdas from the previous iteration's cell values (ping-
+    // pong buffers), and phiCorr *= lambda takes the last ones. The same
+    // values in the same order as the face-array passes below.
+    const bool singlePass = !(tol > 0);
+    fv::ScratchPool::Handle hPrev =
+        scratch_.acquire(singlePass ? 2*std::size_t(n) : 1);
+    if (singlePass)
+    {
+        scalar* lmBuf[2] = {lambdam, hPrev.data()};
+        scalar* lpBuf[2] = {lambdap, hPrev.data() + n};
+        const int nIter = call.nLimiterIter;
 
-    for (int j = 0; j < call.nLimiterIter; j++)
+        for (int j = 0; j < nIter; j++)
+        {
+            const scalar* lmOld = lmBuf[(j + 1) % 2];
+            const scalar* lpOld = lpBuf[(j + 1) % 2];
+            scalar* lmNew = lmBuf[j % 2];
+            scalar* lpNew = lpBuf[j % 2];
+            parallelFor
+            (
+                n,
+                [=] __device__ (const label c)
+                {
+                    scalar slp = 0;
+                    scalar mslm = 0;
+                    if (j > 0)
+                    {
+                        forEachCellFaceNb
+                        (
+                            m, c,
+                            [&](const label f, const bool own, const label nb)
+                        {
+                            if (f < nI)
+                            {
+                                const label o = own ? c : nb;
+                                const label ne = own ? nb : c;
+                                const scalar l =
+                                    pcIn[f] > 0
+                                  ? ofMinS(lpOld[o], lmOld[ne])
+                                  : ofMinS(lmOld[o], lpOld[ne]);
+                                const scalar q = __dmul_rn(l, pcIn[f]);
+                                if (own)
+                                {
+                                    if (q > 0) slp += q; else mslm -= q;
+                                }
+                                else
+                                {
+                                    if (q > 0) mslm += q; else slp -= q;
+                                }
+                            }
+                            else
+                            {
+                                const label b = f - nI;
+                                const scalar l =
+                                    bdB[b] + pcB[b] > smallSqr
+                                  ? (pcB[b] > 0 ? lpOld[c] : lmOld[c])
+                                  : 1.0;
+                                const scalar q = __dmul_rn(l, pcB[b]);
+                                if (q > 0) slp += q; else mslm -= q;
+                            }
+                        });
+                    }
+                    const scalar numM = j > 0 ? slp + psiMaxn[c] : psiMaxn[c];
+                    const scalar numP = j > 0 ? mslm + psiMinn[c] : psiMinn[c];
+                    lmNew[c] = clampedRatio(numM, mSumPhim[c] + rootVSmall);
+                    lpNew[c] = clampedRatio(numP, sumPhip[c] + rootVSmall);
+                },
+                stream_
+            );
+        }
+        passes = nIter;
+
+        // phiCorr *= lambda with the last iteration's lambdas (1 without
+        // iterations)
+        const scalar* lmLast = nIter > 0 ? lmBuf[(nIter - 1) % 2] : nullptr;
+        const scalar* lpLast = nIter > 0 ? lpBuf[(nIter - 1) % 2] : nullptr;
+        parallelForInternalFaces
+        (
+            m,
+            [=] __device__ (const label f, const label own, const label nei)
+            {
+                const scalar l =
+                    !lmLast ? 1.0
+                  : pcIn[f] > 0
+                  ? ofMinS(lpLast[own], lmLast[nei])
+                  : ofMinS(lmLast[own], lpLast[nei]);
+                pcIn[f] = __dmul_rn(pcIn[f], l);
+            },
+            stream_
+        );
+        parallelFor
+        (
+            nB,
+            [=] __device__ (const label b)
+            {
+                if (m.boundaryFaceEmpty[b])
+                {
+                    return;
+                }
+                const label c = m.owner[nI + b];
+                const scalar l =
+                    lmLast && bdB[b] + pcB[b] > smallSqr
+                  ? (pcB[b] > 0 ? lpLast[c] : lmLast[c])
+                  : 1.0;
+                pcB[b] = __dmul_rn(pcB[b], l);
+            },
+            stream_
+        );
+    }
+    else
+    {
+        parallelFor
+        (
+            nI + nB,
+            [=] __device__ (const label f)
+            {
+                lambdaIn[f] = 1.0;
+            },
+            stream_
+        );
+    }
+
+    for (int j = 0; !singlePass && j < call.nLimiterIter; j++)
     {
         // lambdam, lambdap; from the second iteration with the sums of the
         // limited fluxes
@@ -1141,29 +1258,32 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
         }
     }
 
-    // phiCorr *= lambda; then MULES::correct: psi = (rDeltaT*psi -
-    // surfaceIntegrate(phiCorr))/rDeltaT
-    parallelFor
-    (
-        nI,
-        [=] __device__ (const label f)
-        {
-            pcIn[f] = __dmul_rn(pcIn[f], lambdaIn[f]);
-        },
-        stream_
-    );
-    parallelFor
-    (
-        nB,
-        [=] __device__ (const label b)
-        {
-            if (!m.boundaryFaceEmpty[b])
+    // phiCorr *= lambda (single pass: done above); then MULES::correct:
+    // psi = (rDeltaT*psi - surfaceIntegrate(phiCorr))/rDeltaT
+    if (!singlePass)
+    {
+        parallelFor
+        (
+            nI,
+            [=] __device__ (const label f)
             {
-                pcB[b] = __dmul_rn(pcB[b], lambdaB[b]);
-            }
-        },
-        stream_
-    );
+                pcIn[f] = __dmul_rn(pcIn[f], lambdaIn[f]);
+            },
+            stream_
+        );
+        parallelFor
+        (
+            nB,
+            [=] __device__ (const label b)
+            {
+                if (!m.boundaryFaceEmpty[b])
+                {
+                    pcB[b] = __dmul_rn(pcB[b], lambdaB[b]);
+                }
+            },
+            stream_
+        );
+    }
     parallelFor
     (
         n,
@@ -1184,8 +1304,19 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
                     s += pcB[f - nI];
                 }
             });
-            s = s/m.V[c];
-            psi[c] = __dsub_rn(__dmul_rn(rDeltaT, psi[c]), s)/rDeltaT;
+            s = fv::divSkipZero(s, m.V[c]);
+
+            // s a signed zero and psi +0 or 1 (bulk cells): rDeltaT*psi is
+            // +0 or rDeltaT exactly, minus s unchanged, divided by rDeltaT
+            // gives psi back, so psi stays (the same bits)
+            const scalar p = psi[c];
+            const bool unchanged =
+                s == 0 && rDeltaOk
+             && (p == 1.0 || (p == 0 && !::signbit(p)));
+            if (!unchanged)
+            {
+                psi[c] = __dsub_rn(__dmul_rn(rDeltaT, p), s)/rDeltaT;
+            }
         },
         stream_
     );

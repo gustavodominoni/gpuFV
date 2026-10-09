@@ -56,8 +56,10 @@ class EngineImpl
         //- Structured multigrids of the GAMG solves, by field
         linsolve::StructuredMgCache structuredMg_;
 
-        //- Per-cell inverse of surfaceSum(SfHat*Sf) for fvc::reconstruct
+        //- Per-cell inverse of surfaceSum(SfHat*Sf) and per-face SfHat =
+        //  Sf/magSf for fvc::reconstruct
         DeviceBuffer<scalar> reconstructInv_;
+        DeviceBuffer<scalar> reconstructSfHat_;
         bool reconstructInvValid_ = false;
 
 

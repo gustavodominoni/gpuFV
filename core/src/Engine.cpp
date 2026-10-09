@@ -180,6 +180,7 @@ EngineImpl::~EngineImpl()
     structuredMg_ = linsolve::StructuredMgCache();
     scratch_ = fv::ScratchPool();
     reconstructInv_.release();
+    reconstructSfHat_.release();
     fields_.clear();
     mesh_.reset();
     if (stream_)

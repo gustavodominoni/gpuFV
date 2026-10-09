@@ -754,11 +754,16 @@ int EngineImpl::fvc(const FvcCall& call)
             if (!reconstructInvValid_)
             {
                 reconstructInv_.resize(std::size_t(9)*m.nCells);
+                reconstructSfHat_.resize
+                (
+                    std::size_t(3)*(m.nInternalFaces + m.nBoundaryFaces)
+                );
                 fv::ScratchPool::Handle work =
                     scratch_.acquire(std::size_t(9)*m.nCells);
                 fv::reconstructInverse
                 (
-                    m, reconstructInv_.data(), work.data(), stream_
+                    m, reconstructInv_.data(), reconstructSfHat_.data(),
+                    work.data(), stream_
                 );
                 reconstructInvValid_ = true;
             }
@@ -766,8 +771,8 @@ int EngineImpl::fvc(const FvcCall& call)
             const int r = resultField(call.result, FieldKind::volVector, {&ssf});
             fv::reconstruct
             (
-                m, reconstructInv_.data(), surfIn(ssf), volOut(field(r)),
-                stream_
+                m, reconstructInv_.data(), reconstructSfHat_.data(),
+                surfIn(ssf), volOut(field(r)), stream_
             );
             return r;
         }

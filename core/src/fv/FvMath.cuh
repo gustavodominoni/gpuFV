@@ -59,6 +59,15 @@ __host__ __device__ inline scalar ofMin(const scalar a, const scalar b)
 }
 
 
+//- a/b where a is often a signed zero (bulk cells, zero gradients): for b
+//  > 0 and finite, +-0/b is a's zero, so the division is skipped (the same
+//  bits; NaN and every other value are divided)
+__host__ __device__ inline scalar divSkipZero(const scalar a, const scalar b)
+{
+    return (a == 0 && b > 0 && b <= 1.7976931348623157e308) ? a : a/b;
+}
+
+
 //- a*b + c with one rounding, where OpenFOAM's compiled code fuses it
 __host__ __device__ inline scalar fmaOF(const scalar a, const scalar b, const scalar c)
 {

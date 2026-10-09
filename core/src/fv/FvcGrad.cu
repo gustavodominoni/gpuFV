@@ -90,7 +90,7 @@ void gaussGradN
             const scalar V = m.V[c];
             for (int k = 0; k < G; k++)
             {
-                grad.in[k*nC + c] = acc[k]/V;
+                grad.in[k*nC + c] = divSkipZero(acc[k], V);
             }
         },
         stream
