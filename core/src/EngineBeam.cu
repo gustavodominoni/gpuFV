@@ -87,7 +87,31 @@ struct ThermoConsts
 {
     scalar deltaT, TvapLow, TSmooth, Tvap, R, LM, A, K, small;
     bool latent, evap;
+
+    //- The constants keep QvFull finite and >= 0 for T >= 1 below Tvap
+    //  (coldSkippable), so cold cells may skip exp and sqrt
+    bool coldSkip;
 };
+
+
+//- Constants for which, at T >= 1 and T < Tvap, QvFull = A*exp(LM*((T -
+//  Tvap)/((R*T)*Tvap)))/sqrt(K*T) (and exp(X) of pVap) is finite and >= 0:
+//  X <= 0 without underflow of the denominator, sqrt(K*T) >= 1e-50
+inline bool coldSkippable
+(
+    const scalar A,
+    const scalar K,
+    const scalar R,
+    const scalar Tvap,
+    const scalar TSmooth,
+    const scalar LM
+)
+{
+    return
+        A >= 0 && A < 1e150 && K >= 1e-100 && K < 1e100
+     && R > 0 && Tvap > 0 && R*Tvap > 1e-200 && R < 1e100 && Tvap < 1e100
+     && TSmooth > 0 && LM > 0 && LM < 1e100;
+}
 
 __device__ void thermoSources
 (
@@ -104,15 +128,29 @@ __device__ void thermoSources
     // evapRamp = (T - (Tvap - TSmooth/2.0))/TSmooth
     const scalar r = __ddiv_rn(__dsub_rn(T, k.TvapLow), k.TSmooth);
 
+    // Cold cells (r <= 0, so T <= TvapLow < Tvap, and T >= 1): QvFull is
+    // finite and >= 0 (coldSkippable), so Qv = 0*QvFull is +0 and the
+    // evaporation linearisation is +0 whatever its value: QvFull is not
+    // computed (no exp, sqrt, divisions; the same bits)
+    const bool cold = k.coldSkip && r <= 0 && T >= 1;
+
     // QvFull = (A*exp(LM*((T - Tvap)/((R*T)*Tvap))))/sqrt(K*T)
-    const scalar X =
-        __dmul_rn
-        (
-            k.LM,
-            __ddiv_rn(__dsub_rn(T, k.Tvap), __dmul_rn(__dmul_rn(k.R, T), k.Tvap))
-        );
-    const scalar QvFull =
-        __ddiv_rn(__dmul_rn(k.A, ::exp(X)), __dsqrt_rn(__dmul_rn(k.K, T)));
+    scalar QvFull = 0;
+    if (!cold)
+    {
+        const scalar X =
+            __dmul_rn
+            (
+                k.LM,
+                __ddiv_rn
+                (
+                    __dsub_rn(T, k.Tvap),
+                    __dmul_rn(__dmul_rn(k.R, T), k.Tvap)
+                )
+            );
+        QvFull =
+            __ddiv_rn(__dmul_rn(k.A, ::exp(X)), __dsqrt_rn(__dmul_rn(k.K, T)));
+    }
 
     // Qv = min(max(evapRamp, 0), 1)*QvFull
     const scalar Qv = __dmul_rn(mn(mx(r, 0.0), 1.0), QvFull);
@@ -145,28 +183,34 @@ __device__ void thermoSources
     if (k.evap)
     {
         // max(Qv*((LM/(R*sqr(T))) - (0.5/T))
-        //   + (((pos(r)*pos(1 - r))*QvFull)/TSmooth), 0)
-        const scalar a =
-            __dmul_rn
-            (
-                Qv,
-                __dsub_rn
-                (
-                    __ddiv_rn(k.LM, __dmul_rn(k.R, __dmul_rn(T, T))),
-                    __ddiv_rn(0.5, T)
-                )
-            );
-        const scalar b =
-            __ddiv_rn
-            (
+        //   + (((pos(r)*pos(1 - r))*QvFull)/TSmooth), 0). Cold cells: the
+        // first term is +-0 (or NaN), the second +0, and max(x, 0) of
+        // their sum is +0
+        scalar dQvdT = 0;
+        if (!cold)
+        {
+            const scalar a =
                 __dmul_rn
                 (
-                    __dmul_rn(posf(r), posf(__dsub_rn(1.0, r))),
-                    QvFull
-                ),
-                k.TSmooth
-            );
-        const scalar dQvdT = mx(__dadd_rn(a, b), 0.0);
+                    Qv,
+                    __dsub_rn
+                    (
+                        __ddiv_rn(k.LM, __dmul_rn(k.R, __dmul_rn(T, T))),
+                        __ddiv_rn(0.5, T)
+                    )
+                );
+            const scalar b =
+                __ddiv_rn
+                (
+                    __dmul_rn
+                    (
+                        __dmul_rn(posf(r), posf(__dsub_rn(1.0, r))),
+                        QvFull
+                    ),
+                    k.TSmooth
+                );
+            dQvdT = mx(__dadd_rn(a, b), 0.0);
+        }
         const scalar ec = __dmul_rn(__dmul_rn(dQvdT, mga), 1.0);
         p.ec[i] = ec;
         p.ecT[i] = __dmul_rn(ec, T);
@@ -305,6 +349,7 @@ void EngineImpl::beamThermoSources(const BeamThermoCall& call)
     k.small = call.small;
     k.latent = call.latentLinearisation;
     k.evap = call.evaporationLinearisation;
+    k.coldSkip = coldSkippable(k.A, k.K, k.R, k.Tvap, k.TSmooth, k.LM);
 
     for (int loc = 0; loc < 2; loc++)
     {
@@ -388,6 +433,8 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
     Field& pVap = field(resultField(call.pVap, FieldKind::volScalar, in));
 
     const BeamMomentumCall k = call;
+    const bool coldSkip =
+        coldSkippable(0, 1, k.R, k.Tvap, k.TSmooth, k.LM);
 
     for (int loc = 0; loc < 2; loc++)
     {
@@ -469,24 +516,31 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
                         __dmul_rn(__dmul_rn(k.dsigmadT, tang), mag);
                 }
 
-                // pVap = ((clamp(r)*0.54)*p0)*exp(X)
+                // pVap = ((clamp(r)*0.54)*p0)*exp(X). Cold cells (r <= 0,
+                // T >= 1): exp(X) is finite and >= 0 (coldSkippable) and
+                // multiplies a signed zero, so 1 gives the same bits
                 const scalar Ti = t[i];
                 const scalar r = __ddiv_rn(__dsub_rn(Ti, k.TvapLow), k.TSmooth);
-                const scalar X =
-                    __dmul_rn
-                    (
-                        k.LM,
-                        __ddiv_rn
+                scalar expX = 1;
+                if (!(coldSkip && r <= 0 && Ti >= 1))
+                {
+                    const scalar X =
+                        __dmul_rn
                         (
-                            __dsub_rn(Ti, k.Tvap),
-                            __dmul_rn(__dmul_rn(k.R, Ti), k.Tvap)
-                        )
-                    );
+                            k.LM,
+                            __ddiv_rn
+                            (
+                                __dsub_rn(Ti, k.Tvap),
+                                __dmul_rn(__dmul_rn(k.R, Ti), k.Tvap)
+                            )
+                        );
+                    expX = ::exp(X);
+                }
                 pv[i] =
                     __dmul_rn
                     (
                         __dmul_rn(__dmul_rn(mn(mx(r, 0.0), 1.0), k.pVapFactor), k.p0),
-                        ::exp(X)
+                        expX
                     );
             },
             stream_

@@ -314,7 +314,9 @@ protected:
         //  on the host (pos0(alpha1 - 0.01)*pos0(0.99 - alpha1) weights)
         void correctCoNum();
 
-        //- interfaceProperties::correct (calculateK)
+        //- interfaceProperties::correct (calculateK). Its gradAlpha is kept
+        //  as interfaceGradAlpha_ for the next interfaceCompression (alpha
+        //  is unchanged in between)
         void correctInterface()
         {
             gpufv::InterfaceNormalCall c;
@@ -322,8 +324,12 @@ protected:
             c.nHatf = "nHatf";
             c.K = "interfaceProperties:K";
             c.deltaN = deltaN_;
+            c.grad = interfaceGradAlpha_;
             engine_.interfaceNormal(c);
         }
+
+        //- Name of interfaceProperties' gradAlpha (correctInterface)
+        const char* const interfaceGradAlpha_ = "interfaceProperties:gradAlpha";
 
         //- incompressibleTwoPhaseVoFMixture::correct()
         void correctMixture();
@@ -1057,17 +1063,23 @@ void incompressibleVoFSolver::alphaSolve(const scalar deltaT)
 
     for (label aCorr = 0; aCorr < nAlphaCorr_; aCorr++)
     {
-        // alphaPhi = phi*interfaceCompression interpolate(alpha1)
+        // alphaPhi1Un = phi*interfaceCompression interpolate(alpha1);
+        // alphaPhi1Corr = alphaPhi1Un - alphaPhi1 (same pass). The vanLeer
+        // limiter's grad(alpha1) is correctInterface's gradAlpha: the last
+        // correctInterface (before the loop, or at the end of the previous
+        // corrector) saw this alpha1
         gpufv::InterfaceCompressionCall ic;
+        ic.grad = interfaceGradAlpha_;
         ic.result = "alpha1f";
         ic.alpha = a1;
         ic.phi = "phi";
         ic.nHatf = "nHatf";
         ic.cAlpha = cAlpha_;
+        ic.flux = "alphaPhi1Un";
+        ic.corr = "alphaPhi1Corr";
+        ic.corrBase = "alphaPhi1";
         engine_.interfaceCompression(ic);
-        op(FieldOp::multiply, "alphaPhi1Un", "phi", "alpha1f");
 
-        op(FieldOp::subtract, "alphaPhi1Corr", "alphaPhi1Un", "alphaPhi1");
         op(FieldOp::scale, "alpha10", a1);
 
         gpufv::MulesCall mc;

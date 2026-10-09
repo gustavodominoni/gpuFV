@@ -171,6 +171,18 @@ struct InterfaceCompressionCall
     //- The linear interpolate vff in the fused form w*(P - N) + N
     //  computed as fma (OpenFOAM's compiled interpolate) or not
     bool fusedLinear = true;
+
+    //- Optional, computed in the same pass (all three or none): flux =
+    //  phi*result (FieldOp::multiply) and corr = flux - corrBase
+    //  (FieldOp::subtract), surface scalars
+    const char* flux = nullptr;
+    const char* corr = nullptr;
+    const char* corrBase = nullptr;
+
+    //- Optional: the Gauss linear gradient of alpha as it is now (vol
+    //  vector, e.g. interfaceNormal's gradAlpha), for the vanLeer limiter;
+    //  null: computed here
+    const char* grad = nullptr;
 };
 
 
@@ -184,6 +196,10 @@ struct InterfaceNormalCall
     const char* nHatf = nullptr;  //!< result: surface scalar
     const char* K = nullptr;      //!< result: vol scalar; null: not computed
     scalar deltaN = 0;            //!< interfaceProperties' deltaN
+
+    //- Result name of gradAlpha (vol vector); null:
+    //  "interfaceNormal:grad(<alpha>)"
+    const char* grad = nullptr;
 };
 
 

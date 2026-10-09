@@ -236,6 +236,34 @@ void dotInterpolateLinear
     cudaStream_t stream
 );
 
+//- Operands of interfaceCompressionFlux
+struct CompressionFluxArgs
+{
+    const scalar* alpha = nullptr;   //!< [nCells]
+    const scalar* alphaB = nullptr;  //!< [nBoundaryFaces]
+    const scalar* grad = nullptr;    //!< [3*nCells] Gauss linear grad(alpha)
+    SurfIn phi;                      //!< the face flux
+    const scalar* nHatf = nullptr;   //!< internal faces
+    scalar cAlpha = 1;
+    bool fusedLinear = true;         //!< vff as fma (see interpolate)
+    SurfOut result;                  //!< the compressed face values
+    SurfOut flux;                    //!< optional (in null: not computed)
+    SurfOut corr;                    //!< with flux: flux - base
+    SurfIn base;
+};
+
+//- interfaceCompression's face values (vanLeer weights, interpolate, the
+//  linear vff, the compression term, then max(x, 0), min(x, 1)) in one face
+//  pass, each step with the rounding of the separate passes; optionally
+//  flux = phi*result (FieldOp::multiply) and corr = flux - base
+//  (FieldOp::subtract) on internal and boundary faces
+void interfaceCompressionFlux
+(
+    const MeshPtrs& mesh,
+    const CompressionFluxArgs& args,
+    cudaStream_t stream
+);
+
 
 // * * * * * * * * * * * * * * * * Gradients  * * * * * * * * * * * * * * * //
 

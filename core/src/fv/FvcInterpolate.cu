@@ -342,7 +342,9 @@ void schemeWeights
 
                 const scalar r =
                     nvdtvdR(phi.in[f], v.in[own], v.in[nei], gradcP, gradcN, d);
-                const scalar lim = (r + ofMag(r))/(1 + ofMag(r));
+                // r <= 0 (never -inf): lim is +0 without the division
+                const scalar lim =
+                    (r <= 0) ? 0.0 : (r + ofMag(r))/(1 + ofMag(r));
 
                 // limiter*CDweights + (1.0 - limiter)*pos0(faceFlux), fused
                 weights.in[f] =
@@ -464,6 +466,110 @@ void dotInterpolateLinear
         case 9: dotInterpolateLinearN<9>(mesh, vx, vy, vz, vf, s, stream); break;
         default: badComponents("dotInterpolateLinear", vf.nCmpt);
     }
+}
+
+
+void interfaceCompressionFlux
+(
+    const MeshPtrs& meshRef,
+    const CompressionFluxArgs& args,
+    cudaStream_t stream
+)
+{
+    const MeshPtrs m = meshRef;
+    const CompressionFluxArgs A = args;
+    const label nC = m.nCells;
+    const label nB = m.nBoundaryFaces;
+    const bool withFlux = A.flux.in != nullptr;
+
+    parallelForInternalFaces
+    (
+        m,
+        [=] __device__ (const label f, const label own, const label nei)
+        {
+            const scalar phiF = A.phi.in[f];
+            const scalar vP = A.alpha[own];
+            const scalar vN = A.alpha[nei];
+
+            // schemeWeights (vanLeer)
+            const scalar gradcP[3] =
+                {A.grad[own], A.grad[nC + own], A.grad[2*nC + own]};
+            const scalar gradcN[3] =
+                {A.grad[nei], A.grad[nC + nei], A.grad[2*nC + nei]};
+            const scalar d[3] =
+            {
+                m.Cx[nei] - m.Cx[own],
+                m.Cy[nei] - m.Cy[own],
+                m.Cz[nei] - m.Cz[own]
+            };
+            const scalar r = nvdtvdR(phiF, vP, vN, gradcP, gradcN, d);
+            // r <= 0 (r is never -inf): r + |r| is +0 and lim = +0 without
+            // the division (the same bits)
+            const scalar lim =
+                (r <= 0) ? 0.0 : (r + ofMag(r))/(1 + ofMag(r));
+            const scalar wv =
+                fmaOF(lim, m.weights[f], (1.0 - lim)*ofPos0(phiF));
+
+            // interpolate (fused) with the vanLeer weights
+            scalar x = fmaOF(wv, vP - vN, vN);
+
+            // vff: the linear interpolate
+            const scalar wl = m.weights[f];
+            const scalar v =
+                A.fusedLinear ? fmaOF(wl, vP - vN, vN) : wl*(vP - vN) + vN;
+
+            // vfc = cAlpha*sign(phi)*vff*(1 - vff)*nHatf/magSf, then
+            // (x + vfc).maxMin(0, 1) (EngineImpl::interfaceCompression)
+            scalar c = __dmul_rn(A.cAlpha, phiF >= 0 ? 1.0 : -1.0);
+            c = __dmul_rn(c, v);
+            c = __dmul_rn(c, 1.0 - v);
+            c = __dmul_rn(c, A.nHatf[f]);
+            // Away from the interface c is a signed zero, and c/|Sf| is c
+            const scalar magSf = m.magSf[f];
+            if (!(c == 0 && magSf > 0 && ::isfinite(magSf)))
+            {
+                c = c/magSf;
+            }
+            x = __dadd_rn(x, c);
+            x = (x > 0.0) ? x : 0.0;
+            x = (x < 1.0) ? x : 1.0;
+            A.result.in[f] = x;
+
+            if (withFlux)
+            {
+                const scalar un = __dmul_rn(phiF, x);
+                A.flux.in[f] = un;
+                A.corr.in[f] = un - A.base.in[f];
+            }
+        },
+        stream
+    );
+
+    parallelFor
+    (
+        nB,
+        [=] __device__ (const label b)
+        {
+            // interpolate: 0 on empty faces (left so by the compression),
+            // the boundary value otherwise, then + 0 and the clamp
+            scalar x = 0;
+            if (!m.boundaryFaceEmpty[b])
+            {
+                x = __dadd_rn(A.alphaB[b], 0.0);
+                x = (x > 0.0) ? x : 0.0;
+                x = (x < 1.0) ? x : 1.0;
+            }
+            A.result.bnd[b] = x;
+
+            if (withFlux)
+            {
+                const scalar un = __dmul_rn(A.phi.bnd[b], x);
+                A.flux.bnd[b] = un;
+                A.corr.bnd[b] = un - A.base.bnd[b];
+            }
+        },
+        stream
+    );
 }
 
 

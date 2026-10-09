@@ -46,6 +46,27 @@ __device__ inline scalar ofMinS(const scalar a, const scalar b)
 }
 
 
+//- max(min(num/den, 1), 0) with Foam's min and max. With den > 0 the
+//  correctly rounded quotient is >= 1 when num >= den and <= 0 when num <=
+//  0, so those cases (most cells, away from the interface) skip the
+//  division: the same bits
+__device__ inline scalar clampedRatio(const scalar num, const scalar den)
+{
+    if (den > 0 && ::isfinite(den))
+    {
+        if (num >= den)
+        {
+            return 1.0;
+        }
+        if (num <= 0)
+        {
+            return 0.0;
+        }
+    }
+    return ofMaxS(ofMinS(num/den, 1.0), 0.0);
+}
+
+
 //- calculateK's (gradAlphaf/(mag(gradAlphaf) + deltaN)) & Sf of one face:
 //  tail is the scalar epilogue's form of the contiguous loops (see
 //  EngineImpl::interfaceNormal)
@@ -57,6 +78,13 @@ __device__ inline scalar normalFlux
     const scalar deltaN
 )
 {
+    // A zero gradient (away from the interface): mag is +0, den = deltaN
+    // and each v_i/deltaN is v_i's own signed zero, so the sqrt and the
+    // divisions are skipped (the same bits)
+    if (v[0] == 0 && v[1] == 0 && v[2] == 0 && deltaN > 0 && ::isfinite(deltaN))
+    {
+        return tail ? fv::dot(v, s) : fv::dotSeq(v, s);
+    }
     const scalar ms = tail ? fv::dot(v, v) : fv::dotSeq(v, v);
     const scalar den = __dadd_rn(::sqrt(ms), deltaN);
     const scalar n[3] = {v[0]/den, v[1]/den, v[2]/den};
@@ -1038,10 +1066,8 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
                 }
                 const scalar numM = j > 0 ? slp + psiMaxn[c] : psiMaxn[c];
                 const scalar numP = j > 0 ? mslm + psiMinn[c] : psiMinn[c];
-                lambdam[c] =
-                    ofMaxS(ofMinS(numM/(mSumPhim[c] + rootVSmall), 1.0), 0.0);
-                lambdap[c] =
-                    ofMaxS(ofMinS(numP/(sumPhip[c] + rootVSmall), 1.0), 0.0);
+                lambdam[c] = clampedRatio(numM, mSumPhim[c] + rootVSmall);
+                lambdap[c] = clampedRatio(numP, sumPhip[c] + rootVSmall);
             },
             stream_
         );
@@ -1194,66 +1220,94 @@ int EngineImpl::interfaceCompression(const InterfaceCompressionCall& call)
     (
         call.result, FieldKind::surfaceScalar, {&alpha, &phi, &nHatf}
     );
-    Field& R = field(r);
 
-    // tScheme_().interpolate(vf): the vanLeer face values, into the result
-    fv::InterpScheme vanLeer;
-    vanLeer.kind = fv::InterpKind::vanLeer;
-    interpolateWith(vanLeer, alpha, &phi, surfOut(R));
+    // Optional products of the same pass: flux = phi*result, corr = flux -
+    // corrBase
+    const bool withFlux = call.flux || call.corr || call.corrBase;
+    int rFlux = -1;
+    int rCorr = -1;
+    const Field* base = nullptr;
+    if (withFlux)
+    {
+        if (!call.flux || !call.corr || !call.corrBase)
+        {
+            throw Error
+            (
+                ErrorCode::invalidArgument,
+                "interfaceCompression: flux, corr and corrBase go together"
+            );
+        }
+        base = &namedField(call.corrBase, what);
+        if (base->kind != FieldKind::surfaceScalar)
+        {
+            throw Error
+            (
+                ErrorCode::invalidArgument,
+                "interfaceCompression: corrBase must be a surface scalar"
+            );
+        }
+        rFlux = resultField
+        (
+            call.flux, FieldKind::surfaceScalar,
+            {&alpha, &phi, &nHatf, base, &field(r)}
+        );
+        rCorr = resultField
+        (
+            call.corr, FieldKind::surfaceScalar,
+            {&alpha, &phi, &nHatf, base, &field(r), &field(rFlux)}
+        );
+    }
 
-    // vff = linear<scalar>(mesh()).interpolate(vf)
+    // tScheme_().interpolate(vf) with vanLeer weights from the Gauss
+    // gradient of alpha (interpolationWeights), the linear vff, the
+    // compression term (each product its own field operation, 0 on the
+    // non-coupled boundary faces), then (vanLeer + vfc).maxMin(0, 1): one
+    // face pass (fv::interfaceCompressionFlux)
     const MeshPtrs m = mesh_->ptrs();
-    const label nI = m.nInternalFaces;
-    const label nB = m.nBoundaryFaces;
-    fv::ScratchPool::Handle hVff = scratch_.acquire(std::size_t(nI) + nB);
-    fv::SurfOut vffOut;
-    vffOut.in = hVff.data();
-    vffOut.bnd = hVff.data() + nI;
-    fv::interpolate(m, m.weights, volIn(alpha), vffOut, stream_, call.fusedLinear);
+    checkGradScheme("grad(" + alpha.name + ')');
+    fv::ScratchPool::Handle gH;
+    const scalar* grad = nullptr;
+    if (call.grad)
+    {
+        // The caller's gradient of the current alpha (the same
+        // fv::gaussGrad values)
+        const Field& G = namedField(call.grad, what);
+        if (G.kind != FieldKind::volVector)
+        {
+            throw Error
+            (
+                ErrorCode::invalidArgument,
+                "interfaceCompression: grad must be a vol vector"
+            );
+        }
+        grad = G.internal.data();
+    }
+    else
+    {
+        gH = scratch_.acquire(std::size_t(3)*(m.nCells + m.nBoundaryFaces));
+        fv::VolOut g;
+        g.in = gH.data();
+        g.bnd = gH.data() + std::size_t(3)*m.nCells;
+        fv::gaussGrad(m, volIn(alpha), g, stream_);
+        grad = g.in;
+    }
 
-    // vfc = cAlpha*sign(phi)*vff*(1 - vff)*nHatf/magSf, each product its
-    // own field operation; 0 on the non-coupled boundary faces. Then
-    // (vanLeer + vfc).maxMin(0, 1): max(x, 0), then min(x, 1)
-    const scalar cA = call.cAlpha;
-    const scalar* vff = vffOut.in;
-    const scalar* phiIn = phi.internal.data();
-    const scalar* nIn = nHatf.internal.data();
-    scalar* rIn = R.internal.data();
-    scalar* rB = R.boundary.data();
-    parallelFor
-    (
-        nI,
-        [=] __device__ (const label f)
-        {
-            const scalar v = vff[f];
-            scalar c = __dmul_rn(cA, phiIn[f] >= 0 ? 1.0 : -1.0);
-            c = __dmul_rn(c, v);
-            c = __dmul_rn(c, 1.0 - v);
-            c = __dmul_rn(c, nIn[f]);
-            c = c/m.magSf[f];
-            scalar x = __dadd_rn(rIn[f], c);
-            x = (x > 0.0) ? x : 0.0;
-            x = (x < 1.0) ? x : 1.0;
-            rIn[f] = x;
-        },
-        stream_
-    );
-    parallelFor
-    (
-        nB,
-        [=] __device__ (const label b)
-        {
-            if (m.boundaryFaceEmpty[b])
-            {
-                return;
-            }
-            scalar x = __dadd_rn(rB[b], 0.0);
-            x = (x > 0.0) ? x : 0.0;
-            x = (x < 1.0) ? x : 1.0;
-            rB[b] = x;
-        },
-        stream_
-    );
+    fv::CompressionFluxArgs a;
+    a.alpha = alpha.internal.data();
+    a.alphaB = alpha.boundary.data();
+    a.grad = grad;
+    a.phi = surfIn(phi);
+    a.nHatf = nHatf.internal.data();
+    a.cAlpha = call.cAlpha;
+    a.fusedLinear = call.fusedLinear;
+    a.result = surfOut(field(r));
+    if (withFlux)
+    {
+        a.flux = surfOut(field(rFlux));
+        a.corr = surfOut(field(rCorr));
+        a.base = surfIn(*base);
+    }
+    fv::interfaceCompressionFlux(m, a, stream_);
     return r;
 }
 
@@ -1273,19 +1327,32 @@ int EngineImpl::interfaceNormal(const InterfaceNormalCall& call)
     }
 
     // gradAlpha = fvc::grad(alpha1, "nHat"); gradAlphaf = fvc::interpolate
-    const std::string gName = "interfaceNormal:grad(" + alpha.name + ')';
+    const std::string gName =
+        call.grad ? std::string(call.grad)
+      : "interfaceNormal:grad(" + alpha.name + ')';
     const std::string gfName = "interfaceNormal:interpolate(" + gName + ')';
     FvcCall g;
     g.op = Fvc::grad;
     g.result = gName.c_str();
     g.field = call.alpha;
     g.scheme = "nHat";
-    fvc(g);
-    FvcCall gi;
-    gi.op = Fvc::interpolate;
-    gi.result = gfName.c_str();
-    gi.field = gName.c_str();
-    const int gfId = fvc(gi);
+    const int gId = fvc(g);
+
+    // With the linear scheme the face gradient is interpolated in the
+    // nHatf kernel (same arithmetic as fv::interpolate, not stored);
+    // other schemes interpolate into a surface field first
+    const bool linear =
+        schemes_.interpolation("interpolate(" + gName + ')', false).kind
+     == fv::InterpKind::linear;
+    int gfId = gId;
+    if (!linear)
+    {
+        FvcCall gi;
+        gi.op = Fvc::interpolate;
+        gi.result = gfName.c_str();
+        gi.field = gName.c_str();
+        gfId = fvc(gi);
+    }
 
     const int r = resultField
     (
@@ -1300,6 +1367,7 @@ int EngineImpl::interfaceNormal(const InterfaceNormalCall& call)
     // internal face, the last face of an odd-sized patch) the first product
     // (dot)
     const MeshPtrs m = mesh_->ptrs();
+    const label nC = m.nCells;
     const label nI = m.nInternalFaces;
     const label nB = m.nBoundaryFaces;
     const scalar deltaN = call.deltaN;
@@ -1309,17 +1377,42 @@ int EngineImpl::interfaceNormal(const InterfaceNormalCall& call)
     scalar* rB = R.boundary.data();
     const bool oddInternal = nI % 2 == 1;
 
-    parallelFor
-    (
-        nI,
-        [=] __device__ (const label f)
-        {
-            const scalar v[3] = {gIn[f], gIn[nI + f], gIn[2*nI + f]};
-            const scalar s[3] = {m.Sfx[f], m.Sfy[f], m.Sfz[f]};
-            rIn[f] = normalFlux(v, s, oddInternal && f == nI - 1, deltaN);
-        },
-        stream_
-    );
+    if (linear)
+    {
+        // gIn: the cell gradient; interpolateN<3> with fused weights
+        parallelForInternalFaces
+        (
+            m,
+            [=] __device__ (const label f, const label P, const label Nb)
+            {
+                const scalar w = m.weights[f];
+                scalar v[3];
+                for (int d = 0; d < 3; d++)
+                {
+                    const scalar vP = gIn[d*nC + P];
+                    const scalar vN = gIn[d*nC + Nb];
+                    v[d] = fv::fmaOF(w, vP - vN, vN);
+                }
+                const scalar s[3] = {m.Sfx[f], m.Sfy[f], m.Sfz[f]};
+                rIn[f] = normalFlux(v, s, oddInternal && f == nI - 1, deltaN);
+            },
+            stream_
+        );
+    }
+    else
+    {
+        parallelFor
+        (
+            nI,
+            [=] __device__ (const label f)
+            {
+                const scalar v[3] = {gIn[f], gIn[nI + f], gIn[2*nI + f]};
+                const scalar s[3] = {m.Sfx[f], m.Sfy[f], m.Sfz[f]};
+                rIn[f] = normalFlux(v, s, oddInternal && f == nI - 1, deltaN);
+            },
+            stream_
+        );
+    }
     parallelFor
     (
         nB,
