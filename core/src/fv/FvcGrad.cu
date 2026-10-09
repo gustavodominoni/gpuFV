@@ -43,16 +43,19 @@ void gaussGradN
                 acc[k] = 0;
             }
 
-            forEachCellFace(m, c, [&](const label f)
+            forEachCellFaceNb
+            (
+                m, c,
+                [&](const label f, const bool own, const label nb)
             {
                 const scalar Sf[3] = {m.Sfx[f], m.Sfy[f], m.Sfz[f]};
 
                 scalar ssf[N];
-                bool isOwner = true;
+                const bool isOwner = own;
                 if (f < nI)
                 {
-                    const label P = m.owner[f];
-                    const label Nb = m.neighbour[f];
+                    const label P = own ? c : nb;
+                    const label Nb = own ? nb : c;
                     const scalar w = m.weights[f];
                     for (int d = 0; d < N; d++)
                     {
@@ -60,7 +63,6 @@ void gaussGradN
                         const scalar vN = vf.in[d*nC + Nb];
                         ssf[d] = fmaOF(w, vP - vN, vN);
                     }
-                    isOwner = (P == c);
                 }
                 else
                 {

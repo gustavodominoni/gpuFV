@@ -43,11 +43,13 @@ void surfaceIntegrateN
                 acc[d] = 0;
             }
 
-            forEachCellFace(m, c, [&](const label f)
+            forEachCellFaceNb
+            (
+                m, c,
+                [&](const label f, const bool own, const label)
             {
                 if (f < nI)
                 {
-                    const bool own = (m.owner[f] == c);
                     for (int d = 0; d < N; d++)
                     {
                         const scalar v =

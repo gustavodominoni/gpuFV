@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 
@@ -625,6 +626,24 @@ void Session::initialize()
 
     gpufv::EngineOptions eo;
     eo.device = options_.device;
+
+    // GPUFV_MESH_BACKEND=structured: the engine computes the cell->face
+    // addressing of a single-block blockMesh from (i, j, k) instead of
+    // reading it (same faces in the same order, so the same results; the
+    // operator oracle checks both backends). Phase 7 experiment.
+    if (const char* backend = std::getenv("GPUFV_MESH_BACKEND"))
+    {
+        if (std::strcmp(backend, "structured") == 0)
+        {
+            eo.meshBackend = gpufv::MeshBackend::structured;
+        }
+        else if (std::strcmp(backend, "unstructured") != 0)
+        {
+            FatalErrorInFunction
+                << "GPUFV_MESH_BACKEND: structured or unstructured, not "
+                << backend << exit(FatalError);
+        }
+    }
     engine_ = gpufv::Engine::create(eo);
 
     {

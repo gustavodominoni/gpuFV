@@ -174,11 +174,14 @@ void relaxN
             scalar sumOff = 0.0;
             if (offDiag)
             {
-                forEachCellFace(m, c, [&](const label f)
+                forEachCellFaceNb
+                (
+                    m, c,
+                    [&](const label f, const bool own, const label)
                 {
                     if (f < nI)
                     {
-                        sumOff += ofMag(m.owner[f] == c ? U[f] : L[f]);
+                        sumOff += ofMag(own ? U[f] : L[f]);
                     }
                 });
             }
@@ -307,16 +310,17 @@ void HN
                 scalar lduH = 0;
                 if (offDiag)
                 {
-                    forEachCellFace(m, c, [&](const label f)
+                    forEachCellFaceNb
+                    (
+                        m, c,
+                        [&](const label f, const bool own, const label nb)
                     {
                         if (f >= nI)
                         {
                             return;
                         }
-                        const bool own = (m.owner[f] == c);
                         const scalar a = own ? U[f] : L[f];
-                        const scalar p =
-                            psi[j*nC + (own ? m.neighbour[f] : m.owner[f])];
+                        const scalar p = psi[j*nC + nb];
                         if (N == 1)
                         {
                             lduH = fmaOF(-a, p, lduH);
@@ -541,11 +545,14 @@ void FvMatrix::negSumDiag(cudaStream_t stream)
         [=] __device__ (const label c)
         {
             scalar d = D[c];
-            forEachCellFace(m, c, [&](const label f)
+            forEachCellFaceNb
+            (
+                m, c,
+                [&](const label f, const bool own, const label)
             {
                 if (f < nI)
                 {
-                    d -= (m.owner[f] == c) ? L[f] : U[f];
+                    d -= own ? L[f] : U[f];
                 }
             });
             D[c] = d;
@@ -920,11 +927,14 @@ void FvMatrix::H1(VolOut out, cudaStream_t stream) const
             scalar h = 0.0;
             if (offDiag)
             {
-                forEachCellFace(m, c, [&](const label f)
+                forEachCellFaceNb
+                (
+                    m, c,
+                    [&](const label f, const bool own, const label)
                 {
                     if (f < nI)
                     {
-                        h -= (m.owner[f] == c) ? U[f] : L[f];
+                        h -= own ? U[f] : L[f];
                     }
                 });
             }

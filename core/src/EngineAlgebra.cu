@@ -938,12 +938,13 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
             scalar pmin = psiMax;
             scalar sp = 0;
             scalar ms = 0;
-            forEachCellFace(m, c, [&](const label f)
+            forEachCellFaceNb
+            (
+                m, c,
+                [&](const label f, const bool own, const label nb)
             {
                 if (f < nI)
                 {
-                    const bool own = m.owner[f] == c;
-                    const label nb = own ? m.neighbour[f] : m.owner[f];
                     pmax = ofMaxS(pmax, psi[nb]);
                     pmin = ofMinS(pmin, psi[nb]);
                     const scalar pc = pcIn[f];
@@ -967,7 +968,8 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
                     const scalar pc = pcB[b];
                     if (pc > 0) sp += pc; else ms -= pc;
                 }
-            });
+            }
+            );
 
             // psiMaxn = min(psiMaxn, psiMax); psiMinn = max(psiMinn, psiMin)
             pmax = ofMinS(pmax, psiMax);
@@ -1008,12 +1010,15 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
                 scalar mslm = 0;
                 if (j > 0)
                 {
-                    forEachCellFace(m, c, [&](const label f)
+                    forEachCellFaceNb
+                    (
+                        m, c,
+                        [&](const label f, const bool own, const label)
                     {
                         if (f < nI)
                         {
                             const scalar q = __dmul_rn(lambdaIn[f], pcIn[f]);
-                            if (m.owner[f] == c)
+                            if (own)
                             {
                                 if (q > 0) slp += q; else mslm -= q;
                             }
@@ -1140,11 +1145,14 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
         [=] __device__ (const label c)
         {
             scalar s = 0;
-            forEachCellFace(m, c, [&](const label f)
+            forEachCellFaceNb
+            (
+                m, c,
+                [&](const label f, const bool own, const label)
             {
                 if (f < nI)
                 {
-                    if (m.owner[f] == c) s += pcIn[f]; else s -= pcIn[f];
+                    if (own) s += pcIn[f]; else s -= pcIn[f];
                 }
                 else
                 {
@@ -1559,11 +1567,14 @@ ContinuityErrors EngineImpl::continuityErrors
         [=] __device__ (const label c)
         {
             scalar s = 0;
-            forEachCellFace(m, c, [&](const label f)
+            forEachCellFaceNb
+            (
+                m, c,
+                [&](const label f, const bool own, const label)
             {
                 if (f < nI)
                 {
-                    s += m.owner[f] == c ? pin[f] : -pin[f];
+                    s += own ? pin[f] : -pin[f];
                 }
                 else
                 {

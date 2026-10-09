@@ -46,40 +46,9 @@ bool checkConvergence(Performance& p, const SolverControls& c)
 }
 
 
-//- The coefficient A[c][n] of cell c's internal face f, and the other
-//  cell n: upper for the owner's row, lower for the neighbour's
-__device__ inline scalar offDiag
-(
-    const MeshPtrs& m,
-    const scalar* L,
-    const scalar* U,
-    const label c,
-    const label f,
-    label& n
-)
-{
-    if (m.owner[f] == c)
-    {
-        n = m.neighbour[f];
-        return U[f];
-    }
-    n = m.owner[f];
-    return L[f];
-}
-
-
-//- The coefficient A[n][c] of the same face
-__device__ inline scalar offDiagT
-(
-    const MeshPtrs& m,
-    const scalar* L,
-    const scalar* U,
-    const label c,
-    const label f
-)
-{
-    return m.owner[f] == c ? L[f] : U[f];
-}
+// Off-diagonal coefficients in the gathers (forEachCellFaceNb): A[c][nb] is
+// upper for the owner's row and lower for the neighbour's (own ? U : L);
+// A[nb][c] is the other one (own ? L : U).
 
 
 //- The cells of colour k (device) and their number
@@ -169,15 +138,17 @@ void setupPreconditioner
             {
                 const label c = cells[t];
                 scalar d = rD[c];
-                forEachCellFace(m, c, [&](const label f)
+                forEachCellFaceNb
+                (
+                    m, c,
+                    [&](const label f, const bool own, const label nb)
                 {
                     if (f < nI)
                     {
-                        label nb;
-                        const scalar a = offDiag(m, L, U, c, f, nb);
+                        const scalar a = own ? U[f] : L[f];
                         if (m.cellColour[nb] < k)
                         {
-                            d -= __dmul_rn(a, offDiagT(m, L, U, c, f))/rD[nb];
+                            d -= __dmul_rn(a, own ? L[f] : U[f])/rD[nb];
                         }
                     }
                 });
@@ -263,12 +234,14 @@ void precondition
                 const label c = cells[t];
                 const scalar rDc = rD[c];
                 scalar s = rDc*r[c];
-                forEachCellFace(m, c, [&](const label f)
+                forEachCellFaceNb
+                (
+                    m, c,
+                    [&](const label f, const bool own, const label nb)
                 {
                     if (f < nI)
                     {
-                        label nb;
-                        const scalar a = offDiag(m, L, U, c, f, nb);
+                        const scalar a = own ? U[f] : L[f];
                         if (m.cellColour[nb] < k)
                         {
                             s = fv::fmaOF(-__dmul_rn(rDc, a), w[nb], s);
@@ -293,12 +266,14 @@ void precondition
                 const label c = cells[t];
                 const scalar rDc = rD[c];
                 scalar s = w[c];
-                forEachCellFace(m, c, [&](const label f)
+                forEachCellFaceNb
+                (
+                    m, c,
+                    [&](const label f, const bool own, const label nb)
                 {
                     if (f < nI)
                     {
-                        label nb;
-                        const scalar a = offDiag(m, L, U, c, f, nb);
+                        const scalar a = own ? U[f] : L[f];
                         if (m.cellColour[nb] > k)
                         {
                             s = fv::fmaOF(-__dmul_rn(rDc, a), w[nb], s);
@@ -340,12 +315,14 @@ void gaussSeidelColour
         {
             const label c = cells[t];
             scalar s = b[c];
-            forEachCellFace(m, c, [&](const label f)
+            forEachCellFaceNb
+            (
+                m, c,
+                [&](const label f, const bool own, const label nb)
             {
                 if (f < nI)
                 {
-                    label nb;
-                    const scalar a = offDiag(m, L, U, c, f, nb);
+                    const scalar a = own ? U[f] : L[f];
                     s = fv::fmaOF(-a, psi[nb], s);
                 }
             });
@@ -427,12 +404,14 @@ void gaussSeidelColourComponents
             {
                 s[j] = (active >> j & 1u) ? x.b[j][c] : 0;
             }
-            forEachCellFace(m, c, [&](const label f)
+            forEachCellFaceNb
+            (
+                m, c,
+                [&](const label f, const bool own, const label nb)
             {
                 if (f < nI)
                 {
-                    label nb;
-                    const scalar a = offDiag(m, L, U, c, f, nb);
+                    const scalar a = own ? U[f] : L[f];
                     for (int j = 0; j < 3; j++)
                     {
                         if (active >> j & 1u)
@@ -489,13 +468,14 @@ void residualComponents
             }
             if (L)
             {
-                forEachCellFace(m, c, [&](const label f)
+                forEachCellFaceNb
+                (
+                    m, c,
+                    [&](const label f, const bool own, const label nb)
                 {
                     if (f < nI)
                     {
-                        const bool own = m.owner[f] == c;
                         const scalar a = own ? U[f] : L[f];
-                        const label nb = own ? m.neighbour[f] : m.owner[f];
                         for (int j = 0; j < 3; j++)
                         {
                             if (active >> j & 1u)
@@ -688,28 +668,6 @@ void gaussSeidelComponents
 
 // * * * * * * * * * * * * * * * * * Helpers  * * * * * * * * * * * * * * * //
 
-//- r = b - Ax (field subtraction)
-void subtract
-(
-    const scalar* b,
-    const scalar* Ax,
-    scalar* r,
-    const label n,
-    cudaStream_t stream
-)
-{
-    parallelFor
-    (
-        n,
-        [=] __device__ (const label c)
-        {
-            r[c] = b[c] - Ax[c];
-        },
-        stream
-    );
-}
-
-
 [[noreturn]] void unknown
 (
     const char* what,
@@ -829,9 +787,9 @@ scalar startResidual
 )
 {
     const label n = A.mesh.nCells;
-    Amul(A, psi, yA, stream);
-    subtract(b, yA, rA, n, stream);
-    normFactorSum(A, psi, b, yA, tmp, s, s + 1, red, stream);
+    // yA = A psi, rA = b - yA and tmp = sumA in one gather
+    startPass(A, psi, b, yA, rA, tmp, stream);
+    normFactorFromSumA(n, psi, b, yA, tmp, s, s + 1, red, stream);
     red.sumMagTo(rA, n, s + 2, stream);
     if (rA0rA)
     {

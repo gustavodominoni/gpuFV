@@ -391,16 +391,20 @@ void Amul
             scalar a = D[c]*psi[c];
             if (L)
             {
-                forEachCellFace(m, c, [&](const label f)
-                {
-                    if (f < nI)
+                forEachCellFaceNb
+                (
+                    m, c,
+                    [&](const label f, const bool own, const label nb)
                     {
-                        a =
-                            (m.owner[f] == c)
-                          ? fv::fmaOF(U[f], psi[m.neighbour[f]], a)
-                          : fv::fmaOF(L[f], psi[m.owner[f]], a);
+                        if (f < nI)
+                        {
+                            a =
+                                own
+                              ? fv::fmaOF(U[f], psi[nb], a)
+                              : fv::fmaOF(L[f], psi[nb], a);
+                        }
                     }
-                });
+                );
             }
             Apsi[c] = a;
         },
@@ -434,16 +438,20 @@ void residual
             scalar r = fv::fmaOF(-D[c], psi[c], b[c]);
             if (L)
             {
-                forEachCellFace(m, c, [&](const label f)
-                {
-                    if (f < nI)
+                forEachCellFaceNb
+                (
+                    m, c,
+                    [&](const label f, const bool own, const label nb)
                     {
-                        r =
-                            (m.owner[f] == c)
-                          ? fv::fmaOF(-U[f], psi[m.neighbour[f]], r)
-                          : fv::fmaOF(-L[f], psi[m.owner[f]], r);
+                        if (f < nI)
+                        {
+                            r =
+                                own
+                              ? fv::fmaOF(-U[f], psi[nb], r)
+                              : fv::fmaOF(-L[f], psi[nb], r);
+                        }
                     }
-                });
+                );
             }
             rA[c] = r;
         },
@@ -469,18 +477,115 @@ void sumA(const LduSystem& A, scalar* sA, cudaStream_t stream)
             scalar s = D[c];
             if (L)
             {
-                forEachCellFace(m, c, [&](const label f)
-                {
-                    if (f < nI)
+                forEachCellFaceNb
+                (
+                    m, c,
+                    [&](const label f, const bool own, const label)
                     {
-                        s += (m.owner[f] == c) ? U[f] : L[f];
+                        if (f < nI)
+                        {
+                            s += own ? U[f] : L[f];
+                        }
                     }
-                });
+                );
             }
             sA[c] = s;
         },
         stream
     );
+}
+
+
+void startPass
+(
+    const LduSystem& A,
+    const scalar* psi,
+    const scalar* b,
+    scalar* Apsi,
+    scalar* rA,
+    scalar* sA,
+    cudaStream_t stream
+)
+{
+    const MeshPtrs m = A.mesh;
+    const label nI = m.nInternalFaces;
+    const scalar* D = A.diag;
+    const scalar* L = A.lower;
+    const scalar* U = A.upper;
+
+    // Amul's, subtract's and sumA's arithmetic, in one gather. The product
+    // and the subtraction are rounded on their own, as in the separate
+    // kernels (no contraction of b - D*psi into an FMA)
+    parallelFor
+    (
+        m.nCells,
+        [=] __device__ (const label c)
+        {
+            scalar a = __dmul_rn(D[c], psi[c]);
+            scalar s = D[c];
+            if (L)
+            {
+                forEachCellFaceNb
+                (
+                    m, c,
+                    [&](const label f, const bool own, const label nb)
+                    {
+                        if (f < nI)
+                        {
+                            if (own)
+                            {
+                                a = fv::fmaOF(U[f], psi[nb], a);
+                                s += U[f];
+                            }
+                            else
+                            {
+                                a = fv::fmaOF(L[f], psi[nb], a);
+                                s += L[f];
+                            }
+                        }
+                    }
+                );
+            }
+            Apsi[c] = a;
+            rA[c] = __dsub_rn(b[c], a);
+            sA[c] = s;
+        },
+        stream
+    );
+}
+
+
+void normFactorFromSumA
+(
+    const label n,
+    const scalar* psi,
+    const scalar* b,
+    const scalar* Apsi,
+    scalar* sA,
+    scalar* sumPsi,
+    scalar* out,
+    Reductions& reductions,
+    cudaStream_t stream
+)
+{
+    // tmpField = sumA*gAverage(psi);
+    // gSum(mag(Apsi - tmpField) + mag(source - tmpField))
+    reductions.sumTo(psi, n, sumPsi, stream);
+    scalar* tmp = sA;
+    parallelFor
+    (
+        n,
+        [=] __device__ (const label c)
+        {
+            const scalar avg = sumPsi[0]/scalar(n);
+
+            // tmpField is stored before the subtraction: never fused
+            const scalar t = __dmul_rn(tmp[c], avg);
+            tmp[c] = ::fabs(Apsi[c] - t) + ::fabs(b[c] - t);
+        },
+        stream
+    );
+    reductions.sumTo(tmp, n, out, stream);
 }
 
 
@@ -497,26 +602,11 @@ void normFactorSum
     cudaStream_t stream
 )
 {
-    const label n = A.mesh.nCells;
-
-    // tmpField = sumA*gAverage(psi);
-    // gSum(mag(Apsi - tmpField) + mag(source - tmpField))
-    reductions.sumTo(psi, n, sumPsi, stream);
     sumA(A, tmp, stream);
-    parallelFor
+    normFactorFromSumA
     (
-        n,
-        [=] __device__ (const label c)
-        {
-            const scalar avg = sumPsi[0]/scalar(n);
-
-            // tmpField is stored before the subtraction: never fused
-            const scalar t = __dmul_rn(tmp[c], avg);
-            tmp[c] = ::fabs(Apsi[c] - t) + ::fabs(b[c] - t);
-        },
-        stream
+        A.mesh.nCells, psi, b, Apsi, tmp, sumPsi, out, reductions, stream
     );
-    reductions.sumTo(tmp, n, out, stream);
 }
 
 

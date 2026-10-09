@@ -20,18 +20,22 @@ namespace
 constexpr label maxCoarsest = 64;
 
 
-//- A level's matrix, for kernels
-struct LevelPtrs
+//- A level's matrix, for kernels, in the cycle's precision Real (double,
+//  or float for the FP32 cycle)
+template<class Real>
+struct LevelPtrsT
 {
     label nx, ny, nz;
-    const scalar* D;
-    const scalar* ux;
-    const scalar* uy;
-    const scalar* uz;
-    const scalar* lx;
-    const scalar* ly;
-    const scalar* lz;
+    const Real* D;
+    const Real* ux;
+    const Real* uy;
+    const Real* uz;
+    const Real* lx;
+    const Real* ly;
+    const Real* lz;
 };
+
+using LevelPtrs = LevelPtrsT<scalar>;
 
 
 LevelPtrs ptrs(const StructuredMg::Level& L, const bool symmetric)
@@ -47,11 +51,34 @@ LevelPtrs ptrs(const StructuredMg::Level& L, const bool symmetric)
 }
 
 
+//- The FP32 copy of a level's matrix
+LevelPtrsT<float> ptrs32(const StructuredMg::Level& L, const bool symmetric)
+{
+    const float* u = L.u32.data();
+    const float* l = symmetric ? u : L.l32.data();
+    return
+    {
+        L.nx, L.ny, L.nz, L.D32.data(),
+        u, u + L.n, u + 2*L.n,
+        l, l + L.n, l + 2*L.n
+    };
+}
+
+
+//- r[i] = a[i] converted, for n values
+template<class To, class From>
+void convert(const label n, const From* a, To* r, cudaStream_t stream)
+{
+    parallelFor(n, [=] __device__ (const label i) { r[i] = To(a[i]); }, stream);
+}
+
+
 //- sum over the cell's neighbours of A[c][nb]*x[nb]
-__device__ inline scalar neighbourSum
+template<class Real>
+__device__ inline Real neighbourSum
 (
-    const LevelPtrs& L,
-    const scalar* x,
+    const LevelPtrsT<Real>& L,
+    const Real* x,
     const label c,
     const label i,
     const label j,
@@ -59,7 +86,7 @@ __device__ inline scalar neighbourSum
 )
 {
     const label nxy = L.nx*L.ny;
-    scalar s = 0;
+    Real s = 0;
     if (i > 0) s += L.lx[c - 1]*x[c - 1];
     if (i < L.nx - 1) s += L.ux[c]*x[c + 1];
     if (j > 0) s += L.ly[c - L.nx]*x[c - L.nx];
@@ -210,11 +237,12 @@ void galerkin
 
 //- One Gauss-Seidel update of the cells of one colour ((i + j + k) % 2);
 //  zeroGuess: x is zero on the other colour (the first sweep from x = 0)
+template<class Real>
 void sweep
 (
-    const LevelPtrs L,
-    scalar* x,
-    const scalar* b,
+    const LevelPtrsT<Real> L,
+    Real* x,
+    const Real* b,
     const int colour,
     const bool zeroGuess,
     cudaStream_t stream
@@ -235,7 +263,7 @@ void sweep
                 return;
             }
             const label c = i + L.nx*jk;
-            scalar s = b[c];
+            Real s = b[c];
             if (!zeroGuess)
             {
                 s -= neighbourSum(L, x, c, i, j, k);
@@ -248,15 +276,16 @@ void sweep
 
 
 //- bc = R (b - A x): the residual summed over each aggregate
+template<class Real>
 void restrictResidual
 (
-    const LevelPtrs F,
-    const scalar* x,
-    const scalar* b,
+    const LevelPtrsT<Real> F,
+    const Real* x,
+    const Real* b,
     const label cx,
     const label cy,
     const label cz,
-    scalar* bc,
+    Real* bc,
     cudaStream_t stream
 )
 {
@@ -271,7 +300,7 @@ void restrictResidual
             const label i1 = ::min(2*I + 1, F.nx - 1);
             const label j1 = ::min(2*J + 1, F.ny - 1);
             const label k1 = ::min(2*K + 1, F.nz - 1);
-            scalar s = 0;
+            Real s = 0;
             for (label k = 2*K; k <= k1; k++)
             {
                 for (label j = 2*J; j <= j1; j++)
@@ -379,14 +408,15 @@ void kCombine
 
 
 //- x += scale*P xc: each fine cell takes its aggregate's correction
+template<class Real>
 void prolong
 (
-    const LevelPtrs F,
-    scalar* x,
+    const LevelPtrsT<Real> F,
+    Real* x,
     const label cx,
     const label cy,
-    const scalar* xc,
-    const scalar scale,
+    const Real* xc,
+    const Real scale,
     cudaStream_t stream
 )
 {
@@ -479,12 +509,13 @@ __global__ void invertLevel(const LevelPtrs L, scalar* M)
 
 
 //- x = M b, M dense n x n
+template<class Real>
 void denseSolve
 (
-    const scalar* M,
+    const Real* M,
     const label n,
-    scalar* x,
-    const scalar* b,
+    Real* x,
+    const Real* b,
     cudaStream_t stream
 )
 {
@@ -493,7 +524,7 @@ void denseSolve
         n,
         [=] __device__ (const label r)
         {
-            scalar s = 0;
+            Real s = 0;
             for (label c = 0; c < n; c++)
             {
                 s += M[r*n + c]*b[c];
@@ -582,6 +613,19 @@ StructuredMg::StructuredMg(const label n[3])
     scale_ = envScalar("GPUFV_GMG_SCALE", 1.5);
     nK_ = envInt("GPUFV_GMG_KCYCLE", 0);
     useGraph_ = envInt("GPUFV_GMG_GRAPH", 1) != 0;
+    fp32_ = envInt("GPUFV_GMG_FP32", 0) != 0;
+
+    if (fp32_)
+    {
+        for (Level& L : levels_)
+        {
+            L.D32.resize(L.n);
+            L.u32.resize(3*std::size_t(L.n));
+            L.x32.resize(L.n);
+            L.b32.resize(L.n);
+        }
+        coarsestInverse32_.resize(std::size_t(nc)*nc);
+    }
 
     for (int l = 1; l <= nK_ && l + 1 < int(levels_.size()); l++)
     {
@@ -635,6 +679,26 @@ void StructuredMg::update(const LduSystem& A, cudaStream_t stream)
         ptrs(levels_.back(), symmetric_), coarsestInverse_.data()
     );
     GPUFV_CUDA_CHECK(cudaGetLastError());
+
+    // The FP32 cycle's copies, rounded from the FP64 hierarchy
+    if (fp32_)
+    {
+        for (Level& L : levels_)
+        {
+            convert(L.n, L.D, L.D32.data(), stream);
+            convert(3*L.n, L.u.data(), L.u32.data(), stream);
+            if (!symmetric_)
+            {
+                L.l32.resize(3*std::size_t(L.n));
+                convert(3*L.n, L.l.data(), L.l32.data(), stream);
+            }
+        }
+        const label nc = levels_.back().n;
+        convert
+        (
+            nc*nc, coarsestInverse_.data(), coarsestInverse32_.data(), stream
+        );
+    }
 }
 
 
@@ -688,6 +752,68 @@ void StructuredMg::cycle
 }
 
 
+void StructuredMg::cycle32
+(
+    const std::size_t level,
+    float* x,
+    const float* b,
+    cudaStream_t stream
+)
+{
+    const Level& L = levels_[level];
+    const LevelPtrsT<float> P = ptrs32(L, symmetric_);
+
+    if (level + 1 == levels_.size())
+    {
+        denseSolve(coarsestInverse32_.data(), L.n, x, b, stream);
+        return;
+    }
+
+    if (nPre_ <= 0)
+    {
+        GPUFV_CUDA_CHECK
+        (
+            cudaMemsetAsync(x, 0, L.n*sizeof(float), stream)
+        );
+    }
+    for (int s = 0; s < nPre_; s++)
+    {
+        sweep(P, x, b, 0, s == 0, stream);
+        sweep(P, x, b, 1, false, stream);
+    }
+
+    Level& C = levels_[level + 1];
+    restrictResidual(P, x, b, C.nx, C.ny, C.nz, C.b32.data(), stream);
+    cycle32(level + 1, C.x32.data(), C.b32.data(), stream);
+    prolong(P, x, C.nx, C.ny, C.x32.data(), float(scale_), stream);
+
+    for (int s = 0; s < nPost_; s++)
+    {
+        sweep(P, x, b, 1, false, stream);
+        sweep(P, x, b, 0, false, stream);
+    }
+}
+
+
+void StructuredMg::applyDirect
+(
+    const scalar* r,
+    scalar* w,
+    cudaStream_t stream
+)
+{
+    if (!fp32_)
+    {
+        cycle(0, w, r, stream);
+        return;
+    }
+    Level& F = levels_[0];
+    convert(F.n, r, F.b32.data(), stream);
+    cycle32(0, F.x32.data(), F.b32.data(), stream);
+    convert(F.n, F.x32.data(), w, stream);
+}
+
+
 void StructuredMg::kcycle
 (
     const std::size_t level,
@@ -726,7 +852,7 @@ void StructuredMg::apply(const scalar* r, scalar* w, cudaStream_t stream)
     // (The legacy default stream cannot be captured)
     if (!useGraph_ || nK_ > 0 || stream == nullptr)
     {
-        cycle(0, w, r, stream);
+        applyDirect(r, w, stream);
         return;
     }
 
@@ -741,6 +867,7 @@ void StructuredMg::apply(const scalar* r, scalar* w, cudaStream_t stream)
     key.D = F.D;
     key.l = F.l.data();
     key.symmetric = symmetric_;
+    key.fp32 = fp32_;
     key.nPre = nPre_;
     key.nPost = nPost_;
     key.scale = scale_;
@@ -755,7 +882,7 @@ void StructuredMg::apply(const scalar* r, scalar* w, cudaStream_t stream)
         );
         try
         {
-            cycle(0, w, r, stream);
+            applyDirect(r, w, stream);
         }
         catch (...)
         {

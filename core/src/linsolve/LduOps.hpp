@@ -148,6 +148,34 @@ void normFactorSum
     cudaStream_t stream
 );
 
+//- normFactorSum with the row sums of A already in sA (overwritten)
+void normFactorFromSumA
+(
+    label n,
+    const scalar* psi,
+    const scalar* b,
+    const scalar* Apsi,
+    scalar* sA,
+    scalar* sumPsi,
+    scalar* out,
+    Reductions& reductions,
+    cudaStream_t stream
+);
+
+//- The start of every solve in one gather over the cells' faces, with
+//  the arithmetic of Amul, b - A psi and sumA: Apsi = A psi, rA = b -
+//  Apsi, sA = the row sums of A
+void startPass
+(
+    const LduSystem& A,
+    const scalar* psi,
+    const scalar* b,
+    scalar* Apsi,
+    scalar* rA,
+    scalar* sA,
+    cudaStream_t stream
+);
+
 //- Residual of component cmpt of M at psi (the internal values of that
 //  component), as every OpenFOAM solver computes it first
 Residual initialResidual

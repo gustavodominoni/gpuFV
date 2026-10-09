@@ -19,7 +19,9 @@
 // default 1.5), GPUFV_GMG_KCYCLE (coarse levels solved by the K-cycle,
 // default 0: it saved few iterations and cost more than it saved),
 // GPUFV_GMG_GRAPH (0: launch the V-cycle's kernels one by one instead of
-// replaying it as a CUDA graph; same results).
+// replaying it as a CUDA graph; same results), GPUFV_GMG_FP32 (1: the
+// V-cycle in single precision inside the FP64 flexible CG; experimental,
+// changes the iteration path).
 
 #pragma once
 
@@ -66,6 +68,15 @@ public:
         //- K-cycle work arrays [5n] (c1, c2, v1, v2, r2) and scalars
         DeviceBuffer<scalar> kWork;
         DeviceBuffer<scalar> kScalars;
+
+        //- The FP32 cycle (GPUFV_GMG_FP32): the matrix rounded to float
+        //  after each update, and the level's solution and right-hand side
+        //  (the finest level's too)
+        DeviceBuffer<float> D32;
+        DeviceBuffer<float> u32;
+        DeviceBuffer<float> l32;
+        DeviceBuffer<float> x32;
+        DeviceBuffer<float> b32;
     };
 
 private:
@@ -73,8 +84,16 @@ private:
     std::vector<Level> levels_;
     bool symmetric_ = true;
 
-    //- Inverse of the coarsest level's matrix, dense, row-major
+    //- Inverse of the coarsest level's matrix, dense, row-major (and its
+    //  float copy for the FP32 cycle)
     DeviceBuffer<scalar> coarsestInverse_;
+    DeviceBuffer<float> coarsestInverse32_;
+
+    //- The V-cycle in FP32 (GPUFV_GMG_FP32=1, default 0): the levels'
+    //  matrices are built in FP64 and rounded to float; apply rounds r to
+    //  float and returns w in double. The flexible CG around it stays FP64,
+    //  so the solve's tolerance applies to the FP64 residual.
+    bool fp32_ = false;
 
     //- The K-cycle's inner products
     Reductions reductions_;
@@ -102,6 +121,7 @@ private:
         const scalar* D = nullptr;
         const scalar* l = nullptr;
         bool symmetric = true;
+        bool fp32 = false;
         int nPre = 0;
         int nPost = 0;
         scalar scale = 0;
@@ -110,7 +130,7 @@ private:
         bool operator==(const GraphKey& k) const
         {
             return r == k.r && w == k.w && D == k.D && l == k.l
-                && symmetric == k.symmetric && nPre == k.nPre
+                && symmetric == k.symmetric && fp32 == k.fp32 && nPre == k.nPre
                 && nPost == k.nPost && scale == k.scale && stream == k.stream;
         }
     };
@@ -120,6 +140,12 @@ private:
     cudaGraphExec_t graphExec_ = nullptr;
 
     void cycle(std::size_t level, scalar* x, const scalar* b, cudaStream_t);
+
+    //- The FP32 V-cycle on the levels' float copies (no K-cycle)
+    void cycle32(std::size_t level, float* x, const float* b, cudaStream_t);
+
+    //- One V-cycle as apply does it (FP64 or FP32), without the graph
+    void applyDirect(const scalar* r, scalar* w, cudaStream_t);
 
     void kcycle(std::size_t level, scalar* x, const scalar* b, cudaStream_t);
 
