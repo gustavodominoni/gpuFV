@@ -394,7 +394,7 @@ The goal is that adding a UI later only means writing a new frontend. Nothing in
   - the step graph-captured, or under ~300 launches;
   - event and extraction overhead under 1%;
   - **≥ 15–25× over 8-rank CPU**;
-  - full LasSim_1 in under 24 h on this laptop, versus ~12 days now.
+  - the full EB_3D_coarse tutorial (t = 0 to 0.12 s, ~550k steps) overnight on this laptop: ≤ ~12 h at 0.08 s/step, versus ~140 h on 6 CPU ranks (changed by the user on 2026-10-09 from "full LasSim_1 in under 24 h"; details in `docs/phase7-plan.md` §2).
 
 **Phase 8: Structured fast-path add-on**
 - `StructuredMesh` backend for single-block hex meshes, uniform or graded:

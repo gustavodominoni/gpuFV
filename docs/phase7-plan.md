@@ -33,6 +33,18 @@ Status: a draft for review on 2026-10-09. Nothing here is implemented yet. The o
 
 ## 2. Goals
 
+- **End goal (user's decision, 2026-10-09): the full EB_3D_coarse tutorial overnight on this laptop.** It replaces the original plan's "full LasSim_1 in under 24 h" (LasSim_1 needs fixing first).
+  - The tutorial runs from t = 0 to endTime 0.12 s (the beam leaves the domain): about 550k steps. The user's run took 261,805 steps to t = 0.059, and the melting regime takes ~4,800 steps per ms.
+  - Wall time for the full tutorial:
+
+    | | s/step | Full tutorial |
+    |---|---|---|
+    | User's 6-rank CPU run | 0.92 | ~140 h (~67 h measured for the first half) |
+    | GPU, 2026-10-09 | 0.212–0.218 | ~33 h |
+    | Milestone 1 | ≤ 0.08 | **≤ ~12 h** |
+    | Milestone 2 | ≤ 0.05 | ≤ ~8 h |
+
+  - Accepted when a full run from t = 0 finishes in the milestone's time and its fusion zone (fusionZone, `tools/meltpool.py`) matches the user's CPU run at the times both have (to 0.06), within one cell.
 - **Milestone 1:** ≤ 0.08 s/step on EB_3D_coarse in the melting regime (about 3× from today; ~11× the user's 6-rank run).
 - **Milestone 2:** ≤ 0.05 s/step (~18× the 6-rank run). This is the original plan's "15–25× over 8 ranks". An 8-rank EB_3D_coarse CPU number does not exist yet; measuring it needs the user's go-ahead.
 - **Secondary targets:** fewer than ~300 kernel launches and fewer than ~15 host synchronisations per step; the main streaming kernels at ≥ 70% of peak DRAM bandwidth.
