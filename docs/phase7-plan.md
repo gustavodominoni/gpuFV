@@ -169,6 +169,12 @@ Re-measure after each item and append to `benchmarks/results.csv`.
   - 2,290 `cudaMemcpyAsync`, 1.07 s total = 57% of API time (small device-to-host readbacks that the host waits on);
   - 1,024 `cudaMemcpy`, 0.18 s;
   - 1,372 `cudaMalloc` (check none are inside the time loop).
+- **Stefan 1-D trace (2026-10-09, `build/nsys_stefan.sh`, 200 steps on 200 cells, so the GPU work itself is negligible):** 31 ms/step under nsys (26.6 ms without). Per step:
+  - 1,636 `cudaLaunchKernel` at 8.8 µs = 14.3 ms;
+  - 321 `cudaMemcpyAsync` (blocking readbacks) at 26.6 µs = 8.5 ms;
+  - 229 `cudaMemsetAsync` = 1.8 ms;
+  - ~19 `cudaMalloc` + ~19 `cudaFree` **inside the time loop** (matrix copies/creations per ε iteration and per operator call; `cudaFree` also synchronises the device).
+  - CUDA API calls take ~85% of the wall time. This is the per-step floor that does not shrink with the mesh; on EB_3D_coarse (~6,600 launches/step) the launch calls alone are ~60 ms of the 234 ms step, so milestone 1 (80 ms) needs P5.
 - **Consequence for the plan:** launch and sync overhead (P5) is probably as large as the pressure solve. Proposal: P0 counts launches and readbacks per stage; then do P5 (fewer readbacks, fused kernels, graphs) alongside P1, not after.
 
 ## 7. Questions for the user (review on 2026-10-09)

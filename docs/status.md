@@ -611,7 +611,7 @@ Each piece is checked against beamWeldFoam on EB_3D_coarse:
   - Against the exact solution: within 0.31% at 10 cells, ≤ 0.07% from 20 cells on; T profile within 0.15 K (rms 0.025 K over a 355 K range).
   - Against classic Neumann: −3.5% throughout, the cost of collapsing the 55 K mushy range, not a numerical error.
   - GPU vs foamRun: front identical to 6 digits, T within 5.5e-7 K, ε within 8e-9; U and p_rgh stay exactly 0 on both. ε iterations: 6–8 per step (mean 6.18), same distribution on both.
-- **Speed:** 200 cells are far too few for the GPU: 117 s for 4000 steps (29 ms/step, launch and sync latency) against 7–10 s serial on the CPU. It confirms Phase 7's launch/sync overhead item (P5).
+- **Speed:** 200 cells are far too few for the GPU: 106–117 s for 4000 steps (~27 ms/step) against 7–10 s serial on the CPU (1.8 ms/step). An nsys trace shows ~85% of the step is host time in CUDA API calls (1,636 kernel launches and 321 blocking readbacks per step; details in `docs/phase7-plan.md`). It is a fixed per-step cost that does not shrink with the mesh, and Phase 7's P5 item.
 
 **fusionZone and Tmax** (2026-10-09; gpuFV additions, not in beamWeldFoam):
 - `fusionZone` = running max of α1·ε1 (ε1 is 1 in the gas, so the metal's liquid fraction); `Tmax` = running max of T. Both are maxima since the run's start time (written fields; created with 0 when the start time has none) and are updated after each thermal step.
