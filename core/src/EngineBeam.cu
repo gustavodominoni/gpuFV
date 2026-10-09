@@ -576,8 +576,13 @@ scalar EngineImpl::beamEpsilonUpdate(const BeamEpsilonCall& call)
         );
     }
 
-    const scalar a = deviceMax(r1, n);
-    const scalar b = deviceMax(r2, n);
+    // Both maxima, then one readback
+    scalar* slot = reductions_.slots(2, stream_);
+    deviceMaxTo(r1, n, slot);
+    deviceMaxTo(r2, n, slot + 1);
+    const scalar* hs = reductions_.fetch(2, stream_);
+    const scalar a = hs[0];
+    const scalar b = hs[1];
     return (a > b) ? a : b;
 }
 

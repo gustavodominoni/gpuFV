@@ -356,10 +356,26 @@ private:
         //- min(x[0..n)) to the host (synchronises the stream); n > 0
         scalar deviceMin(const scalar* x, label n);
 
+        //- max(x[0..n)) and min(x[0..n)) into a device scalar (no
+        //  synchronisation); n > 0
+        void deviceMaxTo(const scalar* x, label n, scalar* out);
+
+        void deviceMinTo(const scalar* x, label n, scalar* out);
+
+        //- The Courant numbers from surfaceSum(mag(phi)) and its ratio to V
+        //  (one readback)
+        CourantNumber courantFrom
+        (
+            const scalar* sumPhi,
+            const scalar* perV,
+            scalar deltaT
+        );
+
         //- Work memory of the flux helpers
         DeviceBuffer<std::int8_t> patchFlags_;
         DeviceBuffer<unsigned char> maxTemp_;
         DeviceBuffer<scalar> maxResult_;
+        PinnedBuffer<scalar> hostScalar_;
         DeviceBuffer<label> deposits_;
 };
 

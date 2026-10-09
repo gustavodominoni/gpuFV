@@ -155,4 +155,76 @@ public:
     }
 };
 
+
+//- Page-locked host memory for small device-to-host readbacks (residuals,
+//  maxima): a copy into pageable memory goes through a staging buffer and
+//  costs more per synchronisation. Grows only (cudaFreeHost synchronises).
+template<class T>
+class PinnedBuffer
+{
+    T* ptr_ = nullptr;
+    std::size_t size_ = 0;
+
+public:
+
+    PinnedBuffer() = default;
+
+    PinnedBuffer(const PinnedBuffer&) = delete;
+    PinnedBuffer& operator=(const PinnedBuffer&) = delete;
+
+    PinnedBuffer(PinnedBuffer&& other) noexcept
+    :
+        ptr_(std::exchange(other.ptr_, nullptr)),
+        size_(std::exchange(other.size_, 0))
+    {}
+
+    PinnedBuffer& operator=(PinnedBuffer&& other) noexcept
+    {
+        if (this != &other)
+        {
+            release();
+            ptr_ = std::exchange(other.ptr_, nullptr);
+            size_ = std::exchange(other.size_, 0);
+        }
+        return *this;
+    }
+
+    ~PinnedBuffer()
+    {
+        release();
+    }
+
+    //- At least n elements (contents are not preserved when it grows)
+    void reserve(const std::size_t n)
+    {
+        if (n <= size_)
+        {
+            return;
+        }
+        release();
+        GPUFV_CUDA_CHECK(cudaMallocHost(&ptr_, n*sizeof(T)));
+        size_ = n;
+    }
+
+    void release() noexcept
+    {
+        if (ptr_)
+        {
+            cudaFreeHost(ptr_);
+            ptr_ = nullptr;
+            size_ = 0;
+        }
+    }
+
+    T* data() noexcept
+    {
+        return ptr_;
+    }
+
+    const T* data() const noexcept
+    {
+        return ptr_;
+    }
+};
+
 } // namespace gpufv

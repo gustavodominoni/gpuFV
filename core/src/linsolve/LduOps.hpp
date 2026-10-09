@@ -86,7 +86,8 @@ class Reductions
     DeviceBuffer<unsigned char> temp_;
     DeviceBuffer<scalar> result_;
     DeviceBuffer<scalar> slots_;
-    std::vector<scalar> hostSlots_;
+    PinnedBuffer<scalar> hostSlots_;
+    PinnedBuffer<scalar> hostResult_;
 
 public:
 

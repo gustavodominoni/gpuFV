@@ -204,16 +204,17 @@ scalar Reductions::sum(const scalar* x, const label n, cudaStream_t stream)
 {
     result_.resize(1);
     sumTo(x, n, result_.data(), stream);
-    scalar h = 0;
+    hostResult_.reserve(1);
     GPUFV_CUDA_CHECK
     (
         cudaMemcpyAsync
         (
-            &h, result_.data(), sizeof(scalar), cudaMemcpyDeviceToHost, stream
+            hostResult_.data(), result_.data(), sizeof(scalar),
+            cudaMemcpyDeviceToHost, stream
         )
     );
     GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream));
-    return h;
+    return hostResult_.data()[0];
 }
 
 
@@ -279,7 +280,7 @@ scalar* Reductions::slots(const int n, cudaStream_t stream)
 
 const scalar* Reductions::fetch(const int n, cudaStream_t stream)
 {
-    hostSlots_.resize(n);
+    hostSlots_.reserve(std::max(n, 16));
     GPUFV_CUDA_CHECK
     (
         cudaMemcpyAsync

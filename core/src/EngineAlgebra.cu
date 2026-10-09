@@ -774,16 +774,12 @@ void EngineImpl::constrainPressure
 }
 
 
-scalar EngineImpl::deviceMax(const scalar* x, const label n)
+void EngineImpl::deviceMaxTo(const scalar* x, const label n, scalar* out)
 {
-    maxResult_.resize(1);
     std::size_t tmpBytes = 0;
     GPUFV_CUDA_CHECK
     (
-        cub::DeviceReduce::Max
-        (
-            nullptr, tmpBytes, x, maxResult_.data(), n, stream_
-        )
+        cub::DeviceReduce::Max(nullptr, tmpBytes, x, out, n, stream_)
     );
     if (maxTemp_.size() < tmpBytes)
     {
@@ -791,58 +787,62 @@ scalar EngineImpl::deviceMax(const scalar* x, const label n)
     }
     GPUFV_CUDA_CHECK
     (
-        cub::DeviceReduce::Max
-        (
-            maxTemp_.data(), tmpBytes, x, maxResult_.data(), n, stream_
-        )
+        cub::DeviceReduce::Max(maxTemp_.data(), tmpBytes, x, out, n, stream_)
     );
-    scalar r = 0;
+}
+
+
+void EngineImpl::deviceMinTo(const scalar* x, const label n, scalar* out)
+{
+    std::size_t tmpBytes = 0;
+    GPUFV_CUDA_CHECK
+    (
+        cub::DeviceReduce::Min(nullptr, tmpBytes, x, out, n, stream_)
+    );
+    if (maxTemp_.size() < tmpBytes)
+    {
+        maxTemp_.resize(tmpBytes);
+    }
+    GPUFV_CUDA_CHECK
+    (
+        cub::DeviceReduce::Min(maxTemp_.data(), tmpBytes, x, out, n, stream_)
+    );
+}
+
+
+scalar EngineImpl::deviceMax(const scalar* x, const label n)
+{
+    maxResult_.resize(1);
+    deviceMaxTo(x, n, maxResult_.data());
+    hostScalar_.reserve(1);
     GPUFV_CUDA_CHECK
     (
         cudaMemcpyAsync
         (
-            &r, maxResult_.data(), sizeof(scalar), cudaMemcpyDeviceToHost,
-            stream_
+            hostScalar_.data(), maxResult_.data(), sizeof(scalar),
+            cudaMemcpyDeviceToHost, stream_
         )
     );
     GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream_));
-    return r;
+    return hostScalar_.data()[0];
 }
 
 
 scalar EngineImpl::deviceMin(const scalar* x, const label n)
 {
     maxResult_.resize(1);
-    std::size_t tmpBytes = 0;
-    GPUFV_CUDA_CHECK
-    (
-        cub::DeviceReduce::Min
-        (
-            nullptr, tmpBytes, x, maxResult_.data(), n, stream_
-        )
-    );
-    if (maxTemp_.size() < tmpBytes)
-    {
-        maxTemp_.resize(tmpBytes);
-    }
-    GPUFV_CUDA_CHECK
-    (
-        cub::DeviceReduce::Min
-        (
-            maxTemp_.data(), tmpBytes, x, maxResult_.data(), n, stream_
-        )
-    );
-    scalar r = 0;
+    deviceMinTo(x, n, maxResult_.data());
+    hostScalar_.reserve(1);
     GPUFV_CUDA_CHECK
     (
         cudaMemcpyAsync
         (
-            &r, maxResult_.data(), sizeof(scalar), cudaMemcpyDeviceToHost,
-            stream_
+            hostScalar_.data(), maxResult_.data(), sizeof(scalar),
+            cudaMemcpyDeviceToHost, stream_
         )
     );
     GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream_));
-    return r;
+    return hostScalar_.data()[0];
 }
 
 
@@ -1391,41 +1391,30 @@ CourantNumber EngineImpl::courantNumber(const int phiId, const scalar deltaT)
         stream_
     );
 
-    maxResult_.resize(1);
-    std::size_t tmpBytes = 0;
-    GPUFV_CUDA_CHECK
-    (
-        cub::DeviceReduce::Max
-        (
-            nullptr, tmpBytes, perV, maxResult_.data(), nC, stream_
-        )
-    );
-    if (maxTemp_.size() < tmpBytes)
-    {
-        maxTemp_.resize(tmpBytes);
-    }
-    GPUFV_CUDA_CHECK
-    (
-        cub::DeviceReduce::Max
-        (
-            maxTemp_.data(), tmpBytes, perV, maxResult_.data(), nC, stream_
-        )
-    );
-    scalar maxPerV = 0;
-    GPUFV_CUDA_CHECK
-    (
-        cudaMemcpyAsync
-        (
-            &maxPerV, maxResult_.data(), sizeof(scalar),
-            cudaMemcpyDeviceToHost, stream_
-        )
-    );
+    return courantFrom(sumPhi, perV, deltaT);
+}
+
+
+CourantNumber EngineImpl::courantFrom
+(
+    const scalar* sumPhi,
+    const scalar* perV,
+    const scalar deltaT
+)
+{
+    const MeshPtrs m = mesh_->ptrs();
+    const label nC = m.nCells;
+
+    // max(sumPhi/V), sum(sumPhi), sum(V), then one readback
+    scalar* slot = reductions_.slots(3, stream_);
+    deviceMaxTo(perV, nC, slot);
+    reductions_.sumTo(sumPhi, nC, slot + 1, stream_);
+    reductions_.sumTo(m.V, nC, slot + 2, stream_);
+    const scalar* h = reductions_.fetch(3, stream_);
 
     CourantNumber co;
-    const scalar sumAll = reductions_.sum(sumPhi, nC, stream_);
-    const scalar sumV = reductions_.sum(m.V, nC, stream_);
-    co.max = 0.5*maxPerV*deltaT;
-    co.mean = 0.5*(sumAll/sumV)*deltaT;
+    co.max = 0.5*h[0]*deltaT;
+    co.mean = 0.5*(h[1]/h[2])*deltaT;
     return co;
 }
 
@@ -1486,13 +1475,7 @@ CourantNumber EngineImpl::interfaceCourantNumber
         stream_
     );
 
-    CourantNumber co;
-    const scalar maxPerV = deviceMax(perV, nC);
-    const scalar sumAll = reductions_.sum(sumPhi, nC, stream_);
-    const scalar sumV = reductions_.sum(m.V, nC, stream_);
-    co.max = 0.5*maxPerV*deltaT;
-    co.mean = 0.5*(sumAll/sumV)*deltaT;
-    return co;
+    return courantFrom(sumPhi, perV, deltaT);
 }
 
 
@@ -1525,11 +1508,18 @@ VolumeFractionStats EngineImpl::volumeFractionStats(const int alphaId)
         stream_
     );
 
+    // The four reductions, then one readback
+    scalar* slot = reductions_.slots(4, stream_);
+    reductions_.sumTo(aV, nC, slot, stream_);
+    reductions_.sumTo(m.V, nC, slot + 1, stream_);
+    deviceMinTo(a, nC, slot + 2);
+    deviceMaxTo(a, nC, slot + 3);
+    const scalar* hs = reductions_.fetch(4, stream_);
+
     VolumeFractionStats s;
-    s.weightedAverage =
-        reductions_.sum(aV, nC, stream_)/reductions_.sum(m.V, nC, stream_);
-    s.min = deviceMin(a, nC);
-    s.max = deviceMax(a, nC);
+    s.weightedAverage = hs[0]/hs[1];
+    s.min = hs[2];
+    s.max = hs[3];
     return s;
 }
 
@@ -1587,10 +1577,16 @@ ContinuityErrors EngineImpl::continuityErrors
         stream_
     );
 
-    const scalar sumV = reductions_.sum(m.V, nC, stream_);
+    // sum(V), sum(|e|V), sum(eV), then one readback
+    scalar* slot = reductions_.slots(3, stream_);
+    reductions_.sumTo(m.V, nC, slot, stream_);
+    reductions_.sumTo(magErrV, nC, slot + 1, stream_);
+    reductions_.sumTo(errV, nC, slot + 2, stream_);
+    const scalar* hs = reductions_.fetch(3, stream_);
+    const scalar sumV = hs[0];
     ContinuityErrors ce;
-    ce.sumLocal = deltaT*reductions_.sum(magErrV, nC, stream_)/sumV;
-    ce.global = deltaT*reductions_.sum(errV, nC, stream_)/sumV;
+    ce.sumLocal = deltaT*hs[1]/sumV;
+    ce.global = deltaT*hs[2]/sumV;
     return ce;
 }
 
