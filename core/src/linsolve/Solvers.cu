@@ -1124,7 +1124,9 @@ Performance flexibleCg
     scalar* wA = hw.data();
     scalar* rA = hr.data();
 
-    enum { sRes = 2, sW, sWOld, sWrOld, sWApA, nS };
+    // beta, alpha and the singularity test (1: singular) are computed once
+    // per iteration by one thread instead of per element (the same values)
+    enum { sRes = 2, sW, sWOld, sWrOld, sWApA, sBeta, sAlpha, sSingular, nS };
     scalar* s = red.slots(nS, stream);
 
     const scalar normFactor =
@@ -1154,8 +1156,18 @@ Performance flexibleCg
             if (!first)
             {
                 red.sumProdTo(wA, rOld, n, s + sWrOld, stream);
+                parallelFor
+                (
+                    1,
+                    [=] __device__ (const label)
+                    {
+                        s[sBeta] = (s[sW] - s[sWrOld])/s[sWOld];
+                    },
+                    stream
+                );
             }
 
+            // pA = wA + beta*pA; rOld = rA (before rA is updated)
             parallelFor
             (
                 n,
@@ -1167,19 +1179,11 @@ Performance flexibleCg
                     }
                     else
                     {
-                        const scalar beta = (s[sW] - s[sWrOld])/s[sWOld];
-                        pA[i] = fv::fmaOF(beta, pA[i], wA[i]);
+                        pA[i] = fv::fmaOF(s[sBeta], pA[i], wA[i]);
                     }
+                    rOld[i] = rA[i];
                 },
                 stream
-            );
-            GPUFV_CUDA_CHECK
-            (
-                cudaMemcpyAsync
-                (
-                    rOld, rA, n*sizeof(scalar), cudaMemcpyDeviceToDevice,
-                    stream
-                )
             );
 
             if (amul)
@@ -1191,18 +1195,29 @@ Performance flexibleCg
                 Amul(A, pA, wA, stream);
             }
             red.sumProdTo(wA, pA, n, s + sWApA, stream);
+            parallelFor
+            (
+                1,
+                [=] __device__ (const label)
+                {
+                    const scalar wApA = s[sWApA];
+                    const bool singular = ::fabs(wApA)/normFactor < vsmall_;
+                    s[sSingular] = singular ? 1.0 : 0.0;
+                    s[sAlpha] = singular ? 0.0 : s[sW]/wApA;
+                },
+                stream
+            );
 
             parallelFor
             (
                 n,
                 [=] __device__ (const label i)
                 {
-                    const scalar wApA = s[sWApA];
-                    if (::fabs(wApA)/normFactor < vsmall_)
+                    if (s[sSingular] != 0)
                     {
                         return;
                     }
-                    const scalar alpha = s[sW]/wApA;
+                    const scalar alpha = s[sAlpha];
                     psi[i] = fv::fmaOF(alpha, pA[i], psi[i]);
                     rA[i] = fv::fmaOF(-alpha, wA[i], rA[i]);
                 },
