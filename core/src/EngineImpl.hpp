@@ -71,8 +71,8 @@ class EngineImpl
 
         std::unordered_map<int, MatrixEntry> matrices_;
 
-        //- Matrices of destroyed ids, reused by later fvm calls so a
-        //  repeated sequence of operators does not allocate
+        //- Matrices of destroyed ids, reused by later fvm calls of the same
+        //  field type so a repeated sequence of operators does not allocate
         std::vector<std::unique_ptr<fv::FvMatrix>> matrixPool_;
 
         int nextMatrixId_ = 0;

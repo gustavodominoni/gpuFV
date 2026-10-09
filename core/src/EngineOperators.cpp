@@ -436,7 +436,10 @@ int EngineImpl::newMatrix(const int psiId)
 {
     const Field& psi = field(psiId);
 
-    // Reuse a destroyed matrix, preferably one of the same field type
+    // Reuse a destroyed matrix of the same field type. One of the other
+    // type is not converted: its buffers would be resized (freed and
+    // allocated, and cudaFree synchronises the device) every time scalar
+    // and vector equations alternate, as momentum and energy do each step.
     std::unique_ptr<fv::FvMatrix> M;
     auto same = std::find_if
     (
@@ -451,11 +454,6 @@ int EngineImpl::newMatrix(const int psiId)
     {
         M = std::move(*same);
         matrixPool_.erase(same);
-    }
-    else if (!matrixPool_.empty())
-    {
-        M = std::move(matrixPool_.back());
-        matrixPool_.pop_back();
     }
 
     if (M)
