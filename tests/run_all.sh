@@ -46,6 +46,8 @@ step "beamWeldFoam GPU step vs foamRun, melting restart, tight solvers (Phase 6)
     env TIGHT=1 bash "$GPUFV_ROOT/tests/run_beam_step.sh" 1
 step "beamWeldFoam GPU from t = 0, 60 steps vs foamRun (Phase 6)" \
     bash "$GPUFV_ROOT/tests/run_beam_from0.sh"
+step "1-D Stefan problem, foamRun and GPU vs the exact solution (Phase 6)" \
+    bash "$GPUFV_ROOT/tests/run_stefan.sh"
 step "Isolation" \
     "$GPUFV_ROOT/scripts/check_isolation.sh"
 

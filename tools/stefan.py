@@ -38,6 +38,9 @@ USAGE
   stefan.py analyse <runDir>          front table and T-profile errors
   stefan.py compare <runA> <runB>     field-by-field at common times
   stefan.py iterations <log>          "Correcting epsilon1" statistics
+  stefan.py gate <cpuRun> <gpuRun>    pass/fail (exit code): fronts within
+                                      0.5 % of exact, GPU-CPU |dT| <= 1e-5 K,
+                                      |deps| <= 1e-7
 Only the Python standard library is needed. Fields must be ascii.
 """
 
@@ -307,6 +310,45 @@ def compare(a, b):
     return 0
 
 
+def gate(cpu, gpu, front_tol=0.5, dT_tol=1e-5, deps_tol=1e-7):
+    """Pass/fail: both fronts within front_tol % of the exact solution at
+    every written time, and the GPU fields within dT_tol K and deps_tol of
+    the CPU's."""
+    xc = cell_centres(cpu)
+    n = len(xc)
+    nm = Neumann(cpu)
+    if not nm.exact_ok:
+        print("gate: the exact mushy solution does not apply to this case")
+        return 1
+    ok = True
+    worst_front = worst_dT = worst_de = 0.0
+    tb = dict(time_dirs(gpu))
+    count = 0
+    for t, da in time_dirs(cpu):
+        if t <= 0:
+            continue
+        db = next((d for u, d in tb.items() if abs(t - u) <= 1e-9 * t), None)
+        if db is None:
+            print(f"gate: GPU run has no time {t:g}")
+            ok = False
+            continue
+        count += 1
+        TA, eA, _ = load(cpu, da, n)
+        TB, eB, _ = load(gpu, db, n)
+        se = nm.s_exact(t)
+        for e in (eA, eB):
+            worst_front = max(worst_front, abs(front(xc, e) - se) / se * 100)
+        worst_dT = max(worst_dT, max(abs(x - y) for x, y in zip(TA, TB)))
+        worst_de = max(worst_de, max(abs(x - y) for x, y in zip(eA, eB)))
+    ok = ok and count > 0 and worst_front <= front_tol and worst_dT <= dT_tol \
+        and worst_de <= deps_tol
+    print(f"gate: {count} times; front vs exact max {worst_front:.3f} % (tol {front_tol}),"
+          f" GPU-CPU max|dT| {worst_dT:.3e} K (tol {dT_tol:g}),"
+          f" max|deps| {worst_de:.3e} (tol {deps_tol:g})")
+    print("stefan gate: " + ("PASSED" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
 def iterations(log):
     its = [int(m.group(1)) for m in re.finditer(r"Correcting epsilon1: (\d+) iterations", open(log).read())]
     if not its:
@@ -326,6 +368,8 @@ def main(argv):
         analyse(argv[2])
     elif len(argv) >= 4 and argv[1] == "compare":
         return compare(argv[2], argv[3])
+    elif len(argv) >= 4 and argv[1] == "gate":
+        return gate(argv[2], argv[3])
     elif len(argv) >= 3 and argv[1] == "iterations":
         iterations(argv[2])
     else:

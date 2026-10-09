@@ -567,6 +567,7 @@ Each piece is checked against beamWeldFoam on EB_3D_coarse:
 - **One full step from the melting restart** (`tests/run_beam_step.sh`): with tight solvers, U 1.5e-8, T 5.8e-10, p_rgh 2e-11. At the case's tolerances U is 1e-5 off (the solvers' stopping points).
 - **60 steps from t = 0** (`tests/run_beam_from0.sh`): α and ε bitwise, T 2e-10, p_rgh 6e-11 against foamRun's step 60.
 - All three are in run_all, and the full suite passed on 2026-10-08 (d9eea6c).
+- **The Stefan gate** (`tests/run_stefan.sh`, below) is in run_all too. The full suite passed on 2026-10-09 (6f350ee + the gate) in 13.5 min.
 
 **Engine fix:** FMA contraction in fvMatrix relax and the source updates (release build).
 
