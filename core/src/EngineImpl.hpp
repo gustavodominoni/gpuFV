@@ -78,6 +78,41 @@ class EngineImpl
         int nextMatrixId_ = 0;
 
 
+    // Profiling (stageMark, stageReport; Engine.cpp)
+
+        struct StageMark
+        {
+            std::string what;
+            cudaEvent_t event = nullptr;
+            double hostMs = 0;          //!< steady clock, ms
+            std::size_t allocations = 0;
+        };
+
+        struct StageTotals
+        {
+            std::string what;
+            double gpuMs = 0;
+            double hostMs = 0;
+            std::size_t allocations = 0;
+            std::size_t count = 0;
+        };
+
+        //- Marks since the last report; the first is the previous
+        //  report's last mark (the start of the interval)
+        std::vector<StageMark> marks_;
+
+        //- Recorded events of earlier reports, for reuse
+        std::vector<cudaEvent_t> eventPool_;
+
+        //- Totals by stage name since the last report, in order of first
+        //  appearance
+        std::vector<StageTotals> stageTotals_;
+
+        //- Charge the completed marks to their stages (synchronises on
+        //  the last one) and keep the last mark as the new start
+        void drainStageMarks();
+
+
     // Helpers (Engine.cpp)
 
         void requireMesh(const char* what) const;
@@ -181,6 +216,10 @@ public:
         MemoryInfo memoryInfo() const override;
 
         void synchronize() override;
+
+        void stageMark(const char* what) override;
+
+        std::string stageReport(int nSteps) override;
 
         void setMesh(const MeshView& view) override;
 

@@ -3,7 +3,13 @@
 
 #include "EngineImpl.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
+#include <iterator>
+
+#include <nvtx3/nvToolsExt.h>
 
 #include "mesh/MeshChecks.hpp"
 
@@ -159,6 +165,14 @@ EngineImpl::~EngineImpl()
     {
         cudaStreamSynchronize(stream_);
     }
+    for (const StageMark& m : marks_)
+    {
+        cudaEventDestroy(m.event);
+    }
+    for (cudaEvent_t e : eventPool_)
+    {
+        cudaEventDestroy(e);
+    }
     matrices_.clear();
     matrixPool_.clear();
     amgx_ = linsolve::AmgxCache();
@@ -196,6 +210,116 @@ MemoryInfo EngineImpl::memoryInfo() const
 void EngineImpl::synchronize()
 {
     GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream_));
+}
+
+
+// * * * * * * * * * * * * * * * * * Profiling  * * * * * * * * * * * * * * //
+
+void EngineImpl::stageMark(const char* what)
+{
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    StageMark m;
+    m.what = what ? what : "";
+    if (eventPool_.empty())
+    {
+        GPUFV_CUDA_CHECK(cudaEventCreate(&m.event));
+    }
+    else
+    {
+        m.event = eventPool_.back();
+        eventPool_.pop_back();
+    }
+    GPUFV_CUDA_CHECK(cudaEventRecord(m.event, stream_));
+    m.hostMs =
+        std::chrono::duration<double, std::milli>
+        (
+            std::chrono::steady_clock::now().time_since_epoch()
+        ).count();
+    m.allocations = DeviceAllocationStats::count();
+    nvtxMarkA(m.what.c_str());
+    marks_.push_back(std::move(m));
+
+    // Bound the pending events (one synchronisation per 4096 marks)
+    if (marks_.size() >= 4096)
+    {
+        drainStageMarks();
+    }
+}
+
+
+void EngineImpl::drainStageMarks()
+{
+    if (marks_.empty())
+    {
+        return;
+    }
+    GPUFV_CUDA_CHECK(cudaEventSynchronize(marks_.back().event));
+    for (std::size_t i = 1; i < marks_.size(); i++)
+    {
+        const StageMark& a = marks_[i - 1];
+        const StageMark& b = marks_[i];
+        float ms = 0;
+        GPUFV_CUDA_CHECK(cudaEventElapsedTime(&ms, a.event, b.event));
+        auto iter = std::find_if
+        (
+            stageTotals_.begin(), stageTotals_.end(),
+            [&](const StageTotals& t) { return t.what == b.what; }
+        );
+        if (iter == stageTotals_.end())
+        {
+            stageTotals_.push_back(StageTotals());
+            stageTotals_.back().what = b.what;
+            iter = std::prev(stageTotals_.end());
+        }
+        iter->gpuMs += ms;
+        iter->hostMs += b.hostMs - a.hostMs;
+        iter->allocations += b.allocations - a.allocations;
+        iter->count++;
+    }
+    for (std::size_t i = 0; i + 1 < marks_.size(); i++)
+    {
+        eventPool_.push_back(marks_[i].event);
+    }
+    StageMark last = std::move(marks_.back());
+    marks_.clear();
+    marks_.push_back(std::move(last));
+}
+
+
+std::string EngineImpl::stageReport(const int nSteps)
+{
+    drainStageMarks();
+    const double n = nSteps > 0 ? nSteps : 1;
+    std::string out;
+    char line[256];
+    std::snprintf
+    (
+        line, sizeof(line), "%-36s %9s %9s %8s %7s\n",
+        "stage (per step)", "GPU ms", "host ms", "allocs", "calls"
+    );
+    out += line;
+    double gpu = 0, host = 0, allocs = 0;
+    for (const StageTotals& t : stageTotals_)
+    {
+        std::snprintf
+        (
+            line, sizeof(line), "%-36s %9.2f %9.2f %8.1f %7.1f\n",
+            t.what.c_str(), t.gpuMs/n, t.hostMs/n, t.allocations/n,
+            t.count/n
+        );
+        out += line;
+        gpu += t.gpuMs;
+        host += t.hostMs;
+        allocs += t.allocations;
+    }
+    std::snprintf
+    (
+        line, sizeof(line), "%-36s %9.2f %9.2f %8.1f  (%d steps)\n",
+        "total", gpu/n, host/n, allocs/n, nSteps
+    );
+    out += line;
+    stageTotals_.clear();
+    return out;
 }
 
 

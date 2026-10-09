@@ -48,6 +48,7 @@ Description
 #include "schemesAdapter.H"
 #include "solverLog.H"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -197,27 +198,44 @@ protected:
             return engine_.fieldOp(call);
         }
 
-        //- GPUFV_STAGE_TIMING: the wall time since the previous mark, with
-        //  the device synchronised (to stderr; it adds synchronisations)
+        //- GPUFV_STAGE_TIMING=N: per-stage GPU time, host time and device
+        //  allocations since the previous mark (Engine::stageMark: CUDA
+        //  events, no synchronisation), a table on stderr every N steps.
+        //  stepMark_ starts a step; the interval it closes is the end of the
+        //  previous step (write, Courant number, deltaT, old times).
         void mark(const char* what)
         {
-            static const bool on = std::getenv("GPUFV_STAGE_TIMING");
-            if (!on)
+            static const char* env = std::getenv("GPUFV_STAGE_TIMING");
+            static const int every = env ? std::max(std::atoi(env), 1) : 0;
+            if (!every)
             {
                 return;
             }
-            engine_.synchronize();
-            const auto now = std::chrono::steady_clock::now();
-            std::fprintf
-            (
-                stderr, "stage %-28s %8.2f ms\n", what,
-                std::chrono::duration<double, std::milli>(now - lastMark_)
-               .count()
-            );
-            lastMark_ = now;
+            engine_.stageMark(what);
+            if (what == stepMark_)
+            {
+                if (stageSteps_ < 0)
+                {
+                    // Drop the start-up before the first step
+                    engine_.stageReport(1);
+                    stageSteps_ = 0;
+                }
+                else if (stageSteps_ == every)
+                {
+                    std::fprintf
+                    (
+                        stderr, "%s", engine_.stageReport(every).c_str()
+                    );
+                    stageSteps_ = 0;
+                }
+                stageSteps_++;
+            }
         }
 
-        std::chrono::steady_clock::time_point lastMark_;
+        static constexpr const char* stepMark_ =
+            "(end of step: write, Co, deltaT)";
+
+        int stageSteps_ = -1;
 
         //- getRefCellValue: a field's value in a cell, or 0 for cell -1
         //  (downloads the internal values)
@@ -403,6 +421,7 @@ public:
         fvc(gpufv::Fvc::interpolate, "rAUf", "rAU");
 
         surfaceTensionForce();
+        mark("p_rgh: rAU, rAUf, surface tension");
 
         for (label corr = 1; corr <= nCorrPiso_; corr++)
         {
@@ -943,7 +962,7 @@ void incompressibleVoFSolver::prePredictor()
         }
     }
 
-    mark("(step start)");
+    mark(stepMark_);
     alphaPredictor();
     mark("alpha predictor");
     correctMixture();
@@ -1112,6 +1131,7 @@ void incompressibleVoFSolver::momentumPredictor()
         engine_.matrixAdd(UEqn_, div);
         engine_.destroyMatrix(div);
     }
+    mark("momentum: ddt, div");
 
     // + divDevTau(U): laminar Stokes with rho, alphaRhoNuEff_f =
     // interpolate(rho*nu)
@@ -1142,6 +1162,7 @@ void incompressibleVoFSolver::momentumPredictor()
         engine_.matrixAdd(UEqn_, tau);
         engine_.destroyMatrix(tau);
     }
+    mark("momentum: divDevTau");
 
     momentumSources();
 
@@ -1150,7 +1171,7 @@ void incompressibleVoFSolver::momentumPredictor()
     {
         engine_.matrixRelax(UEqn_, alpha);
     }
-    mark("momentum assembly");
+    mark("momentum: sources, relax");
 }
 
 
@@ -1165,6 +1186,7 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     engine_.matrixField(UEqn_, MatrixField::H, "H(U)");
     op(FieldOp::multiply, "HbyA", "rAU", "H(U)");
     engine_.assignValues(id("HbyA"), U_, false, UNotAssignable_.data());
+    mark("p_rgh: H, HbyA");
 
     // phiHbyA = flux(HbyA) + interpolate(rho*rAU)*ddtCorr(U, phi)
     fvc(Fvc::flux, "flux(HbyA)", "HbyA");
@@ -1180,6 +1202,7 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     {
         engine_.adjustPhi(phiHbyA0, UFixedForAdjust_.data());
     }
+    mark("p_rgh: phiHbyA, ddtCorr");
 
     // phig = (surfaceTensionForce - ghf*snGrad(rho))*rAUf*magSf
     buoyancyFlux();
@@ -1192,6 +1215,7 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
 
     // constrainPressure(p_rgh, U, phiHbyA, rAUf)
     engine_.constrainPressure(p_rgh_, U_, phiHbyA, id("rAUf"));
+    mark("p_rgh: phig, constrainPressure");
 
     // fvc::div(phiHbyA) - fvm::laplacian(rAUf, p_rgh)
     const int pEqn = fvm(Fvm::laplacian, "p_rgh", "rAUf");
@@ -1206,7 +1230,7 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
             pEqn, refCell_, cellValue(p_rgh_, refCell_)
         );
     }
-    mark("p_rgh: assembly");
+    mark("p_rgh: pEqn (laplacian, div)");
 
     const gpufv::SolveResult r =
         engine_.solve(pEqn, finalPiso ? "p_rghFinal" : "p_rgh");
@@ -1227,6 +1251,7 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     op(FieldOp::add, "U.new", "HbyA", "rAU*reconstruct");
     engine_.assignValues(U_, id("U.new"), true, UAssignable_.data());
     engine_.evaluateBoundaries(U_);
+    mark("p_rgh: phi, U");
 
     // Continuity errors
     {
@@ -1241,6 +1266,7 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
         }
         Info<< endl;
     }
+    mark("p_rgh: continuity errors");
 
     // p == p_rgh + rho*gh
     op(FieldOp::multiply, "rho*gh", "rho", "gh");
@@ -1261,7 +1287,7 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
             p_rgh_, id("p_rgh.new"), true, pRghAssignable_.data()
         );
     }
-    mark("p_rgh: phi, U, p");
+    mark("p_rgh: p");
 }
 
 

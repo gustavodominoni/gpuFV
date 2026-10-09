@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "gpufv/FieldView.hpp"
@@ -74,6 +75,18 @@ public:
 
         //- Wait for all queued GPU work of this engine
         virtual void synchronize() = 0;
+
+        //- Profiling mark: records a CUDA event on the engine's stream, the
+        //  host time, the device allocation count and an NVTX marker named
+        //  what. The interval since the previous mark is charged to what.
+        //  No synchronisation.
+        virtual void stageMark(const char* what) = 0;
+
+        //- Per-stage table of the intervals since the last report: GPU time
+        //  (between the marks' events, idle gaps included), host time and
+        //  device allocations, divided by nSteps, in order of first
+        //  appearance. Synchronises; starts a new interval.
+        virtual std::string stageReport(int nSteps) = 0;
 
 
     // Mesh

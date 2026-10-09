@@ -559,6 +559,7 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     }
     engine_.matrixAddSource(TEqnConst_, "ViscousDissipation", -1);
     engine_.matrixAddSource(TEqnConst_, "sourceTerm", -1);
+    mark("thermal: viscous dissipation, TEqnConst");
 
     gpufv::BeamThermoCall tc;
     tc.T = "Temperature";
@@ -614,6 +615,7 @@ void beamWeldFoamSolver::thermophysicalPredictor()
         op(FieldOp::multiply, "TRHS", "LatentHeat", "TRHS.sum");
 
         engine_.beamThermoSources(tc);
+        mark("thermal eps-loop: TRHS, sources");
 
         // TEqn = TEqnConst == (source - Qv*magGradAlpha - TRHS) (H57)
         const int TEqn = engine_.copyMatrix(TEqnConst_);
@@ -642,12 +644,15 @@ void beamWeldFoamSolver::thermophysicalPredictor()
         {
             engine_.matrixRelax(TEqn, relax);
         }
+        mark("thermal eps-loop: TEqn copy, terms, relax");
 
         const gpufv::SolveResult r = engine_.solve(TEqn, "TemperatureFinal");
         engine_.destroyMatrix(TEqn);
+        mark("thermal eps-loop: T solve");
         printSolverPerformance(Info, r);
 
         residual = engine_.beamEpsilonUpdate(ec);
+        mark("thermal eps-loop: epsilon update");
     }
     while ((iter < minTCorr_ || residual > epsilonTol_) && iter <= maxTCorr_);
 
@@ -675,5 +680,5 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     }
 
     fvc(Fvc::grad, "gradT", "Temperature");
-    mark("beam: thermophysicalPredictor");
+    mark("thermal: mean residual, maxima, ddte1, gradT");
 }

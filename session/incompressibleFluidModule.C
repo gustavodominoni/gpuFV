@@ -56,6 +56,7 @@ Description
 #include "schemesAdapter.H"
 #include "solverLog.H"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -153,27 +154,44 @@ class incompressibleFluidSolver
             return engine_.fvm(c);
         }
 
-        //- GPUFV_STAGE_TIMING: the wall time since the previous mark, with
-        //  the device synchronised (to stderr; it adds synchronisations)
+        //- GPUFV_STAGE_TIMING=N: per-stage GPU time, host time and device
+        //  allocations since the previous mark (Engine::stageMark: CUDA
+        //  events, no synchronisation), a table on stderr every N steps.
+        //  stepMark_ starts a step; the interval it closes is the end of the
+        //  previous step (write, Courant number, deltaT, old times).
         void mark(const char* what)
         {
-            static const bool on = std::getenv("GPUFV_STAGE_TIMING");
-            if (!on)
+            static const char* env = std::getenv("GPUFV_STAGE_TIMING");
+            static const int every = env ? std::max(std::atoi(env), 1) : 0;
+            if (!every)
             {
                 return;
             }
-            engine_.synchronize();
-            const auto now = std::chrono::steady_clock::now();
-            std::fprintf
-            (
-                stderr, "stage %-28s %8.2f ms\n", what,
-                std::chrono::duration<double, std::milli>(now - lastMark_)
-               .count()
-            );
-            lastMark_ = now;
+            engine_.stageMark(what);
+            if (what == stepMark_)
+            {
+                if (stageSteps_ < 0)
+                {
+                    // Drop the start-up before the first step
+                    engine_.stageReport(1);
+                    stageSteps_ = 0;
+                }
+                else if (stageSteps_ == every)
+                {
+                    std::fprintf
+                    (
+                        stderr, "%s", engine_.stageReport(every).c_str()
+                    );
+                    stageSteps_ = 0;
+                }
+                stageSteps_++;
+            }
         }
 
-        std::chrono::steady_clock::time_point lastMark_;
+        static constexpr const char* stepMark_ =
+            "(end of step: write, Co, deltaT)";
+
+        int stageSteps_ = -1;
 
         int op(gpufv::FieldOp o, const char* result, const char* a,
             const char* b = nullptr, const char* c = nullptr)
@@ -496,7 +514,7 @@ void incompressibleFluidSolver::momentumPredictor()
     using gpufv::Fvm;
     using gpufv::FieldOp;
 
-    mark("(step start)");
+    mark(stepMark_);
 
     // fvm::ddt(U) + fvm::div(phi, U)
     UEqn_ = fvm(Fvm::ddt, "U");

@@ -177,6 +177,35 @@ Re-measure after each item and append to `benchmarks/results.csv`.
   - CUDA API calls take ~85% of the wall time. This is the per-step floor that does not shrink with the mesh; on EB_3D_coarse (~6,600 launches/step) the launch calls alone are ~60 ms of the 234 ms step, so milestone 1 (80 ms) needs P5.
 - **Consequence for the plan:** launch and sync overhead (P5) is probably as large as the pressure solve. Proposal: P0 counts launches and readbacks per stage; then do P5 (fewer readbacks, fused kernels, graphs) alongside P1, not after.
 
+## 8. P0 results (2026-10-09)
+
+**Instrumentation** (no effect on results; run_beam_from0 unchanged):
+- `GPUFV_STAGE_TIMING=N`: the engine records a CUDA event, the host time, the device allocation count and an NVTX mark at each stage mark (`Engine::stageMark`, no synchronisation) and prints a per-stage table every N steps (`Engine::stageReport`). It replaces the old synchronising timer.
+- Finer marks: momentum (3 parts), thermal (TEqnConst + 4 parts per ε iteration + tail), p_rgh corrector (7 parts).
+- `benchmarks/EB_3D_coarse/profile_melt.sh [steps] [every]`: a plain run for the table, then an nsys run; `tools/nsys_stages.py` charges every CUDA API call to its stage.
+
+**Melting regime, steady state** (steps 11–30 from 0.059; 218 ms/step):
+
+| Stage (per step) | GPU timeline ms | Launches | Readbacks + syncs | Notes |
+|---|---|---|---|---|
+| p_rgh solve (3 × GMG) | 70.5 | 3,722 | 139 | ~1,240 launches per solve, ~80 per V-cycle; host 88 ms > GPU: launch-bound |
+| α (3 sub-cycles) | 57 | 573 | ~150 | MULESCorr predictor: 29 syncs, 39 memsets |
+| thermal (6 ε iterations) | 41 | 497 | ~120 | TEqn copy: 102 memsets, 6 cudaMalloc + 6 cudaFree per step |
+| p_rgh rest (3 correctors) | 28 | 300 | ~70 | |
+| momentum | 15.5 | 67 | 4 | 3 cudaMalloc + 3 cudaFree per step |
+| properties, mixture, end of step | 5 | 135 | ~40 | |
+| **total** | **218** | **5,294** | **~500** | 12 allocations/step remain (0 expected) |
+
+Reading the table:
+- The GPU column is the time between the stage's events on the GPU timeline, idle gaps included. The host column (in the log) also includes waiting at a readback for work queued by earlier stages (for example "continuity errors" waits for "phi, U"), so it is not a per-stage cost.
+- ~5,300 launches at ~9 µs is ~46 ms/step of host launch time. Where kernels are short (GMG coarse levels, small reductions), the GPU waits for the host.
+
+**Revised order (P1 and P5 merge):**
+1. **GMG solve: CUDA graph of the V-cycle** (one launch per cycle instead of ~80) and fewer residual readbacks. Target: p_rgh solve 70 → ~25 ms/step.
+2. **Allocations in the loop:** the matrix copy of the ε loop and the vector momentum matrices allocate and free each step (`cudaFree` synchronises the device).
+3. **MULESCorr predictor and the T solve:** syncs per sweep/iteration (smoothSolver residual checks, DILU set-up).
+4. Then P2/P3 fusion, measured with the same table.
+
 ## 7. Questions for the user (review on 2026-10-09)
 
 1. **Rounding policy for the release build.** Today it mostly reproduces OpenFOAM's rounding, so results match to round-off. Fusing and reordering kernels, and FP32 preconditioning, will move results by round-off amounts and solver paths (as multicolour DILU already does). Is that acceptable if all the gates above hold? (The oracle build stays bitwise for the operators.)

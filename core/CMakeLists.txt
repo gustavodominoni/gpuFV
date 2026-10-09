@@ -33,6 +33,10 @@ target_include_directories(gpuFVcore
 
 target_link_libraries(gpuFVcore PUBLIC CUDA::cudart)
 
+# NVTX v3 (header-only; profiling marks, Engine::stageMark) loads its
+# injection library with dlopen
+target_link_libraries(gpuFVcore PRIVATE ${CMAKE_DL_LIBS})
+
 # AmgX (built into third_party/install by scripts/build_amgx.sh), found at
 # run time through RUNPATH. The conda (cross) linker does not follow
 # RUNPATH when linking executables against gpuFVcore: give it the paths
