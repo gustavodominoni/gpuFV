@@ -294,3 +294,31 @@ Sources: SPUMA (arXiv 2512.22215); Oo & Vogel, arXiv 2007.07539; mixed-precision
 2. **Speed reference.** Use the user's 6-rank 0.92 s/step, or measure an 8-rank EB_3D_coarse CPU baseline (needs a CPU run; about 15–30 min niced for a few hundred steps)?
 3. **Order.** Pressure first (largest share, offline tuning possible), as proposed?
 4. **Mixed precision (FP32 multigrid inside an FP64 Krylov solver).** In scope for milestone 1, or later?
+
+## 10. Plan for the next work day (written 2026-10-09 after v11, 0e52904)
+
+**Start point (v11 run, 35 melting steps):**
+- 0.155 s/step plain; 150 ms on the GPU timeline.
+- The per-kernel table times 106 ms. The V-cycle graph's kernels are not in it; the rest is idle gaps and memsets/copies.
+- That run's GPU was ~14% slower than the v10 run on unchanged kernels, so compare per stage, not only s/step.
+
+**Gains below are estimates.** Measure before and after each item with `build/vN_s6.sh` (stage table and kernel table).
+
+| # | Item | Type | Est. gain ms/step | Effort | Why |
+|---|---|---|---|---|---|
+| 0 | **Measure the idle gaps per stage**: `profile_melt` nsys pass with `tools/nsys_stages.py`, syncs and readbacks per stage at v11 | – | 0 (decides 1 vs 2) | 15 min | The GPU timeline is 150 ms but the kernels add up to ~106 + ~25 (V-cycle); ~20 ms is idle. This shows where. |
+| 1 | **Solver loops without a sync per iteration:** MULESCorr predictor smoothSolver (GPU 10.8, host 30.4 ms), T PBiCGStab in the ε loop (GPU 7.4, host 34.8 ms), FCG checks. Batches of k iterations guarded by a device flag: once converged, the remaining iterations in the batch do nothing, so results are bitwise identical to checking every iteration. The host reads the flag once per batch. | S | 8–15 | 2–3 h | The GPU waits for the host at every residual check. |
+| 2 | **Fuse the session's element-wise chains:** `elementwise#6/#4/#2` + `addArrays#2`, ~420 launches and ~13 ms per step. Fused kernels keep each operation's rounding (no FMA contraction, same order). | S | 6–9 | 2 h | Many full-field passes, each re-reading its inputs. |
+| 3 | **p_rgh outside the solve** (~25 ms over 3 correctors): fuse phiHbyA + ddtCorr, phig + constrainPressure, phi/U/p updates; assemble the Laplacian straight into the GMG's 7-point storage (pEqn 6.1 ms). | S | 8–12 | 3 h | Several face passes per corrector over the same data. |
+| 4 | **Thermal ε loop:** keep TEqnConst and apply the per-iteration diagonal/source changes and relax in one kernel instead of a full matrix copy (6.97 ms); fuse TRHS with the thermo sources (6.39 ms). | S | 6–8 | 2 h | The matrix copy is 6 full matrix writes per step. |
+| 5 | **Momentum:** fuse grad(U) → dev2 → dotInterpolate → divDevTau (6.99 ms) and Sp(DC) + Marangoni. | S | 3–4 | 1–2 h | |
+| 6 | **CUDA graphs** for the α sub-cycle and momentum, once 1 has removed their syncs. | S | 3–8 (uncertain) | 2 h | ~2,000 launches per step at ~9 µs of host time each. |
+
+**Expected result:** the bitwise-safe items 1–6 would bring the step from ~150 ms to roughly 100–115 ms (0.10–0.115 s/step). That is real progress, but probably **not milestone 1 (80 ms)** on its own.
+
+**Decision for the user (the lever beyond that):**
+- The top kernels are FP64-arithmetic bound (divisions, sqrt and exp at 1/64 of the FP32 rate). They are interfaceNormal (913 µs/call), interfaceCompressionFlux (1041 µs/call), gaussGrad, the MULES lambdas and the thermo sources, about 35 ms per step together.
+- Running only their arithmetic in FP32 (inputs and outputs stay FP64) is type A. It would be judged by the same §7a rule as the FP32 V-cycle: same residuals, a saving of at least 30%, and the 1 ms melt check passed.
+- The alternative is structured 7-point storage for the T/U matrices (Phase 8 brought forward; S, larger effort).
+
+**Order:** 0 → 1 → 2 → 3 → 4 → 5 → 6. After item 3, re-profile, then ask the user about FP32 arithmetic before continuing. Each batch goes to gpufv-runner (`mk_vN.sh` → `vN_s{1,2,3,6,4,7}.sh`); commit locally only after it passes; run the 1 ms melt check when 0.08 s/step is in reach.
