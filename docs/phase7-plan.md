@@ -200,7 +200,35 @@ Reading the table:
 - The GPU column is the time between the stage's events on the GPU timeline, idle gaps included. The host column (in the log) also includes waiting at a readback for work queued by earlier stages (for example "continuity errors" waits for "phi, U"), so it is not a per-stage cost.
 - ~5,300 launches at ~9 µs is ~46 ms/step of host launch time. Where kernels are short (GMG coarse levels, small reductions), the GPU waits for the host.
 
-**Revised order (P1 and P5 merge):**
+**Done on 2026-10-09** (each bitwise identical to before: `benchmarks/EB_3D_coarse/ab_melt.sh` / `build/cmp_time_dirs.sh` compare every written file of a 35-step melting run; gates pass):
+
+| Change | Effect (EB_3D_coarse melting) |
+|---|---|
+| GMG V-cycle as a CUDA graph (`GPUFV_GMG_GRAPH`, default on) | p_rgh solve launches 3,722 → 584 per step; solve 70.5 → 57 ms; step 0.235 → 0.221 s |
+| Matrix pool: no conversion between scalar and vector matrices | 12 → 0 device allocations per step (and their `cudaFree` syncs); momentum 15.4 → 12.7 ms, ε-loop matrix copy 8.3 → 6.1 ms; step 0.218 s |
+| Heat-source count readback removed (earlier today) | one sync less per step |
+
+Steady-state profile now: 202.6 ms/step on the GPU timeline, 2,155 launches, 0 allocations.
+
+**GMG settings re-tuned with the graph** (`benchmarks/EB_3D_coarse/gmg_settings.sh`; pre/post sweeps, coarse-correction scale; one run each):
+
+| pre post scale | s/step | p_rgh iterations min/mean/max | p_rgh solve ms/step |
+|---|---|---|---|
+| **3 3 1.5 (default)** | **0.212** | 10/14.8/19 | **55.2** |
+| 2 2 1.5 | 0.217 | 13/19.0/25 | 57.8 |
+| 4 4 1.5 | 0.224 | 9/13.1/17 | 60.9 |
+| 2 2 1.0 | 0.233 | 18/25.2/34 | 74.8 |
+| 1 1 1.5 | 0.235 | 25/33.5/46 | 74.9 |
+| 1 1 1.0 | 0.237 | 25/34.9/48 | 78.6 |
+
+The default stays. One FCG iteration (V-cycle + Amul + reductions) costs ~1.2 ms, about what 12 Gauss–Seidel half-sweeps over 364k cells cost at ~200 GB/s: **the solve is now bandwidth-bound**. Further pressure gains need less memory traffic per cycle: an FP32 V-cycle inside the FP64 FCG (the gated mixed-precision experiment) or the structured 7-point storage of Phase 8 (the solvers read the matrix through the face-indexed gather, ~190 B/cell per product).
+
+**Next (proposal):**
+1. FP32 V-cycle experiment on the dumped p_rgh systems, then in the solver (gate: same 1e-12 normalised residual, ≥ 30% saving, 1 ms melt metrics).
+2. α step (57 ms): fuse the compression flux and the MULES limiter passes; the MULESCorr predictor's 29 syncs per step (smoothSolver residual checks).
+3. Thermal (41 ms): fuse TRHS with the pointwise sources; keep TEqnConst and apply the per-iteration diagonal/source changes in one kernel instead of a full matrix copy (102 memsets per step).
+
+**Revised order (P1 and P5 merge), as planned before the measurements above:**
 1. **GMG solve: CUDA graph of the V-cycle** (one launch per cycle instead of ~80) and fewer residual readbacks. Target: p_rgh solve 70 → ~25 ms/step.
 2. **Allocations in the loop:** the matrix copy of the ε loop and the vector momentum matrices allocate and free each step (`cudaFree` synchronises the device).
 3. **MULESCorr predictor and the T solve:** syncs per sweep/iteration (smoothSolver residual checks, DILU set-up).

@@ -625,6 +625,13 @@ Each piece is checked against beamWeldFoam on EB_3D_coarse:
 
 **Not supported yet:** damperSwitch, writeDiagnostics off, parallel runs, starting from a time with a moving mesh.
 
+## Phase 7: performance (started 2026-10-09)
+
+Plan, measurements and results: `docs/phase7-plan.md` (§8).
+- P0: event-based stage profiling (`GPUFV_STAGE_TIMING=N`, no added syncs), NVTX marks and `tools/nsys_stages.py` (CUDA API calls per stage), `benchmarks/EB_3D_coarse/profile_melt.sh`, A/B bitwise check `ab_melt.sh`.
+- Done, bitwise identical: GMG V-cycle as a CUDA graph; no device allocations in the time loop; no heat-source readback.
+- EB_3D_coarse melting: **0.235 → 0.212–0.218 s/step** (4.2–4.3× the user's 6-rank run). Launches per step 5,294 → 2,155. The pressure solve is now bandwidth-bound; next: FP32 V-cycle experiment, α and thermal fusion.
+
 **Next:**
 1. Phase 7 (performance), after reviewing `docs/phase7-plan.md` with the user.
 2. Still open from the plan's Phase 6 list: the case schema and `tools/gpufv-case`, runtime-modifiable heat-source parameters through commands, and (e) the full LasSim_1 against the experiment (the case first needs fixing, per the user).
