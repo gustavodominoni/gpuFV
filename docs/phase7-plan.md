@@ -87,7 +87,7 @@ The matrix is the same in all 3 correctors of a step (rAUf is fixed per step).
 ### P5. Launch and sync overhead (cross-cutting; about 2 h)
 
 - **Remove per-step syncs that are not needed:**
-  - beamHeatSource's deposit count readback (keep it for gpuFVBeamCheck only);
+  - beamHeatSource's deposit count readback (keep it for gpuFVBeamCheck only); **done 2026-10-09**;
   - per-solve log formatting that waits on the device; batch the residuals into one readback per stage.
 - **CUDA Graphs** for the fixed sequences: momentum assembly, the pressure-corrector pre-solve part, the α sub-cycle.
 - The step's unavoidable syncs: Δt (Courant), solver convergence checks, the ε-loop decision, MULES passes (unless graphed).

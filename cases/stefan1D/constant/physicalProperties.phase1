@@ -1,0 +1,50 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  13
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      physicalProperties.phase1;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// The metal of cases/EB_3D_coarse, with the solid cp and kappa set equal
+// to the liquid ones (single-property Neumann problem) and beta = 0.
+
+viscosityModel  constant;
+
+nu              2.0e-06;
+
+rho             4500;
+
+// Liquid specific heat capacity [J/kg/K]
+cp              1100;
+
+// Solid specific heat capacity [J/kg/K] (EB_3D_coarse: 520)
+cpsolid         1100;
+
+// Liquid thermal conductivity [W/m/K]
+kappa           35.0;
+
+// Solid thermal conductivity [W/m/K] (EB_3D_coarse: 20)
+kappasolid      35.0;
+
+// Solidus temperature [K]
+Tsolidus        1878;
+
+// Liquidus temperature [K]
+Tliquidus       1933;
+
+// Latent heat of fusion [J/kg]
+LatentHeat      360000;
+
+// Thermal expansion coefficient [1/K] (EB_3D_coarse: 8e-6)
+beta            0;
+
+// ************************************************************************* //

@@ -563,6 +563,19 @@ scalar EngineImpl::beamEpsilonUpdate(const BeamEpsilonCall& call)
         );
     }
 
+    if (call.delta)
+    {
+        Field& D = field(resultField(call.delta, FieldKind::volScalar, {&eps}));
+        GPUFV_CUDA_CHECK
+        (
+            cudaMemcpyAsync
+            (
+                D.internal.data(), r1, std::size_t(n)*sizeof(scalar),
+                cudaMemcpyDeviceToDevice, stream_
+            )
+        );
+    }
+
     const scalar a = deviceMax(r1, n);
     const scalar b = deviceMax(r2, n);
     return (a > b) ? a : b;
@@ -614,9 +627,13 @@ label EngineImpl::beamHeatSource(const BeamHeatSourceCall& call)
     // sourceTerm_ = 0
     parallelFor(n, [=] __device__ (const label c) { s[c] = 0; }, stream_);
 
-    deposits_.resize(1);
-    label* count = deposits_.data();
-    GPUFV_CUDA_CHECK(cudaMemsetAsync(count, 0, sizeof(label), stream_));
+    label* count = nullptr;
+    if (call.count)
+    {
+        deposits_.resize(1);
+        count = deposits_.data();
+        GPUFV_CUDA_CHECK(cudaMemsetAsync(count, 0, sizeof(label), stream_));
+    }
 
     const scalar cutoff = call.cutoff;
     const scalar Q = call.Q;
@@ -663,7 +680,10 @@ label EngineImpl::beamHeatSource(const BeamHeatSourceCall& call)
                 (
                     beamIntensity(bp, m.Cx[hit], m.Cy[hit], m.Cz[hit]), yd[hit]
                 );
-            atomicAdd(reinterpret_cast<int*>(count), 1);
+            if (count)
+            {
+                atomicAdd(reinterpret_cast<int*>(count), 1);
+            }
         },
         stream_
     );
@@ -686,6 +706,10 @@ label EngineImpl::beamHeatSource(const BeamHeatSourceCall& call)
         );
     }
 
+    if (!count)
+    {
+        return -1;
+    }
     label hostCount = 0;
     GPUFV_CUDA_CHECK
     (

@@ -109,8 +109,9 @@ enum class FieldOp : std::int32_t
     divide,            //!< a/b, b scalar
     clamp01,           //!< min(max(a, 0), 1), a scalar
     maxZero,           //!< max(a, 0), a scalar
-    mag                //!< mag(a) = sqrt((x*x + y*y) + z*z), a vector,
+    mag,               //!< mag(a) = sqrt((x*x + y*y) + z*z), a vector,
                        //   every operation rounded (no FMA)
+    maximum            //!< max(a, b), a and b scalars
 };
 
 struct FieldOpCall
@@ -209,6 +210,10 @@ struct BeamHeatSourceCall
     //- If set: also the BeamProfile diagnostic, beamIntensity at every
     //  cell centre (internal values), into this vol scalar
     const char* profile = nullptr;
+
+    //- Count the depositing columns (a device-to-host readback that
+    //  synchronises); off, the call returns -1
+    bool count = false;
 };
 
 
@@ -327,6 +332,10 @@ struct BeamEpsilonCall
     const char* TLiquidus = nullptr;
     scalar relax = 1;                  //!< epsilonRelaxation
     scalar small = 0;
+
+    //- If set: |epsilon - epsilon_old| of the internal values into this
+    //  vol scalar (created on first use), for the log's mean residual
+    const char* delta = nullptr;
 };
 
 

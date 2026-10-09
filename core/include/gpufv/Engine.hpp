@@ -201,7 +201,8 @@ public:
         ) = 0;
 
         //- beamWeldFoam's heat source (see BeamHeatSourceCall); returns
-        //  the number of columns that deposit energy
+        //  the number of columns that deposit energy with call.count, else
+        //  -1 (no synchronisation)
         virtual label beamHeatSource(const BeamHeatSourceCall& call) = 0;
 
         //- beamWeldFoam's viscous dissipation tau && gradU with

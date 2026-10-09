@@ -1,0 +1,85 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  13
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      blockMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// 1-D Stefan slab: 4 mm along x, 200 cells (dx = 20 um), one cell of
+// 20 um in y and z. x = 0 is the hot wall, x = 4 mm the far (adiabatic) end.
+
+convertToMeters 0.001;
+
+vertices
+(
+    (0    0    0)
+    (4    0    0)
+    (4    0.02 0)
+    (0    0.02 0)
+    (0    0    0.02)
+    (4    0    0.02)
+    (4    0.02 0.02)
+    (0    0.02 0.02)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (200 1 1) simpleGrading (1 1 1)
+);
+
+edges
+(
+);
+
+boundary
+(
+    hotWall
+    {
+        type wall;
+        faces
+        (
+            (0 4 7 3)
+        );
+    }
+    coldWall
+    {
+        type wall;
+        faces
+        (
+            (1 2 6 5)
+        );
+    }
+    topAndBottom
+    {
+        type empty;
+        faces
+        (
+            (0 1 5 4)
+            (3 7 6 2)
+        );
+    }
+    frontAndBack
+    {
+        type empty;
+        faces
+        (
+            (0 3 2 1)
+            (4 5 6 7)
+        );
+    }
+);
+
+mergePatchPairs
+(
+);
+
+// ************************************************************************* //

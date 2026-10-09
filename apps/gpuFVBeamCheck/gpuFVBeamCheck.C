@@ -1298,6 +1298,7 @@ int main(int argc, char *argv[])
         c.zc = HS_velocity*t + HS_lg;
         c.a = HS_a;
         c.YR = Y_R;
+        c.count = true;
         const label nDeposit = engine->beamHeatSource(c);
 
         std::vector<scalar> g(mesh.nCells());

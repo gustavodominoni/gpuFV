@@ -30,8 +30,9 @@ Description
     tests/run_beam_step.sh TIGHT=1); 60 steps from t = 0 equal foamRun's
     (tests/run_beam_from0.sh). Missing fields (start from t = 0) are
     created. Diagnostics: ddte1 every step, nneps1, Num_divU and BeamProfile
-    at write times. Not supported: damperSwitch, writeDiagnostics off, the
-    epsilon1 mean residual in the log, parallel runs.
+    at write times. gpuFV additions: fusionZone and Tmax, the running
+    maxima of alpha1*epsilon1 and T. Not supported: damperSwitch, writeDiagnostics
+    off, parallel runs.
 
 \*---------------------------------------------------------------------------*/
 
@@ -216,6 +217,21 @@ class beamWeldFoamSolver
     }
 
 
+    //- gpuFV's fusionZone = running max of alpha1*epsilon1 (the metal's
+    //  liquid fraction: epsilon1 is 1 in the gas) and Tmax = running max of
+    //  T since the start time (not in beamWeldFoam; for melt-pool and
+    //  fusion-zone extraction)
+    void updateRunningMaxima()
+    {
+        using gpufv::FieldOp;
+        op(FieldOp::multiply, "alpha1*epsilon1", alpha1Name_.c_str(), "epsilon1");
+        op(FieldOp::maximum, "fusionZone.new", "fusionZone", "alpha1*epsilon1");
+        assign(id("fusionZone"), "fusionZone.new");
+        op(FieldOp::maximum, "Tmax.new", "Tmax", "Temperature");
+        assign(id("Tmax"), "Tmax.new");
+    }
+
+
     // Hooks
 
         void surfaceTensionForce() override
@@ -335,7 +351,7 @@ public:
                 "epsilon1", "cp", "kappa", "TSolidus", "TLiquidus",
                 "LatentHeat", "beta", "rhok", "DC", "pVap", "Qv", "TRHS",
                 "ViscousDissipation", "sourceTerm", "ddte1", "Num_divU",
-                "BeamProfile"
+                "BeamProfile", "fusionZone", "Tmax"
             }
         )
         {
@@ -452,6 +468,10 @@ public:
         op(FieldOp::multiply, "rho*gh", "rho", "gh");
         op(FieldOp::add, "p.new", "p_rgh", "rho*gh");
         assign(p_, "p.new");
+
+        // fusionZone and Tmax include the start time's values (created
+        // with 0 when the start time has none)
+        updateRunningMaxima();
     }
 
     void prePredictor() override
@@ -570,6 +590,7 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     ec.TLiquidus = "TLiquidus";
     ec.relax = epsilonRel_;
     ec.small = small;
+    ec.delta = "gpuFV:depsilon1";
 
     const scalar relax = equationRelaxationFactor("Temperature");
 
@@ -633,8 +654,16 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     engine_.destroyMatrix(TEqnConst_);
     TEqnConst_ = -1;
 
-    Info<< "Correcting epsilon1: " << iter << " iterations, max residual = "
-        << residual << endl;
+    // Mean residual: sum(|epsilon1 - prevIter|*V)/sum(V) of the last
+    // iteration (the GPU sums in a tree, not in cell order)
+    const scalar meanResidual =
+        engine_.volumeFractionStats(id("gpuFV:depsilon1")).weightedAverage;
+
+    Info<< "Correcting epsilon1: " << iter << " iterations"
+        << ", mean residual = " << meanResidual
+        << ", max residual = " << residual << endl;
+
+    updateRunningMaxima();
 
     // ddte1 = fvc::ddt(epsilon1) (diagnostic, every step)
     {

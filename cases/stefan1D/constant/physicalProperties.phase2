@@ -1,0 +1,41 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  13
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      physicalProperties.phase2;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// The gas of cases/EB_3D_coarse (absent here: alpha.phase1 = 1), beta = 0.
+
+viscosityModel  constant;
+
+nu              1.48e-05;
+
+rho             0.1;
+
+cp              500;
+
+cpsolid         500;
+
+kappa           0.016;
+
+kappasolid      0.016;
+
+Tsolidus        1.0;
+
+Tliquidus       10.0;
+
+LatentHeat      1.0;
+
+beta            0;
+
+// ************************************************************************* //

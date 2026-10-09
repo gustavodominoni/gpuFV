@@ -10,7 +10,9 @@ of the cell centres along x (width), y (depth direction: the beam enters
 from y = 0) and z (length, the travel direction), and the peak temperature.
 C is the cell-centre field written by `postProcess -func writeCellCentres`.
 The extents are between cell centres (add one cell size for the full
-extent; the mesh is uniform).
+extent; the mesh is uniform). When the time directory has gpuFV's
+fusionZone and Tmax (running maxima of alpha1*epsilon1 and T), the fusion
+zone is reported by both definitions as well.
 """
 
 import os
@@ -76,6 +78,20 @@ def main():
         print(f"  peak T {max(T):.4f} K; metal cells {len(metal)}")
         print(f"  molten (epsilon1 > 0.5): {fmt(metrics(by_eps, C))}")
         print(f"  molten (T > {TSOLIDUS:g} K): {fmt(metrics(by_T, C))}")
+        # gpuFV's running maxima since the run's start time. fusionZone is
+        # the max of alpha1*epsilon1 (epsilon1 is 1 in the gas), so all
+        # cells count; Tmax is unmasked, so only the current metal counts
+        fz = os.path.join(d, "fusionZone")
+        if os.path.exists(fz):
+            f = [v[0] for v in internal(fz)]
+            fused = [i for i in range(len(f)) if f[i] > 0.5]
+            print(f"  fusion zone (max alpha1*epsilon1 > 0.5): {fmt(metrics(fused, C))}")
+        tm = os.path.join(d, "Tmax")
+        if os.path.exists(tm):
+            t = [v[0] for v in internal(tm)]
+            hot = [i for i in metal if t[i] > TSOLIDUS]
+            print(f"  peak Tmax {max(t):.4f} K;"
+                  f" fusion zone (max T > {TSOLIDUS:g} K): {fmt(metrics(hot, C))}")
 
 
 if __name__ == "__main__":

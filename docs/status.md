@@ -577,7 +577,7 @@ Each piece is checked against beamWeldFoam on EB_3D_coarse:
   - depth, width and length equal or within one cell (ε: depth 1.800 = 1.800 mm, width 1.067 vs 1.000, length 3.000 vs 2.967);
   - peak T 3756.3 vs 3726.7 K (+0.8%).
 - Point fields differ strongly by then (U up to 43 m/s): the Marangoni-driven melt flow decorrelates over 4,800 steps, and the GPU run restarted at 0.058 (H48) while the CPU run did not. The metrics are the gate, as planned.
-- The plan's 1% on fusion-zone width and depth is below this mesh's resolution (1 cell = 3.7% of depth, 6.7% of width). The fusionZone field (running max of ε) is still to add.
+- The plan's 1% on fusion-zone width and depth is below this mesh's resolution (1 cell = 3.7% of depth, 6.7% of width). The fusionZone field was added on 2026-10-09 (below).
 - Speed: about 4.2× the user's 6-rank run over the same window (0.92 s/step).
 
 **First speed number, melting regime** (`benchmarks/EB_3D_coarse/run_gpu_melt.sh`; GPU only, from the user's t = 0.059, 2026-10-08):
@@ -601,9 +601,29 @@ Each piece is checked against beamWeldFoam on EB_3D_coarse:
 
 - Pressure and α together take about three quarters of the step: those are the targets for Phase 7. The pressure targets are fewer GMG iterations and AmgX tuning; the α target is fusing the MULES passes.
 
-**Not supported yet:** damperSwitch, writeDiagnostics off, the ε mean residual in the log, parallel runs, starting from a time with a moving mesh.
+**Validation (c): the 1-D Stefan problem** (`cases/stefan1D`, `benchmarks/stefan1D/run_cpu.sh` + `run_gpu.sh`, `tools/stefan.py`; 2026-10-09):
+- **Case:** a 4 mm slab, 200 × 1 × 1 cells (dx 20 µm, empty sides), metal only (α = 1), the EB_3D_coarse metal with solid properties = liquid ones (ρ 4500, cp 1100, κ 35, L 3.6e5), the case's 55 K mushy range (Ts 1878, Tl 1933 K). No beam, no gravity, β = 0. Initially T = Ts; the wall at x = 0 is at Tl + 300 K. Fixed Δt 1e-5 s, 4000 steps to 0.04 s; the front crosses ~32 cells.
+- **Analytic references:**
+  - the exact similarity solution of the model's enthalpy method with its linear mushy range (a liquid region plus an erfc mushy region; λ = 0.5224);
+  - the classic one-phase Neumann solution with Tm at mid-mushy (λ = 0.6202), which ignores the mushy range.
+- **Results** (front = ε1 = 0.5, interpolated between cell centres):
+  - Against the exact solution: within 0.31% at 10 cells, ≤ 0.07% from 20 cells on; T profile within 0.15 K (rms 0.025 K over a 355 K range).
+  - Against classic Neumann: −3.5% throughout, the cost of collapsing the 55 K mushy range, not a numerical error.
+  - GPU vs foamRun: front identical to 6 digits, T within 5.5e-7 K, ε within 8e-9; U and p_rgh stay exactly 0 on both. ε iterations: 6–8 per step (mean 6.18), same distribution on both.
+- **Speed:** 200 cells are far too few for the GPU: 117 s for 4000 steps (29 ms/step, launch and sync latency) against 7–10 s serial on the CPU. It confirms Phase 7's launch/sync overhead item (P5).
+
+**fusionZone and Tmax** (2026-10-09; gpuFV additions, not in beamWeldFoam):
+- `fusionZone` = running max of α1·ε1 (ε1 is 1 in the gas, so the metal's liquid fraction); `Tmax` = running max of T. Both are maxima since the run's start time (written fields; created with 0 when the start time has none) and are updated after each thermal step.
+- `tools/meltpool.py` reports the fusion zone by both (fusionZone > 0.5; Tmax > Tsolidus in the current metal).
+- 20 steps from the user's 0.059: fusion zone 5807 cells vs 5805 molten now; bounding boxes equal.
+
+**Small items (2026-10-09):**
+- The ε log line now has foamRun's mean residual (V-weighted mean of |Δε| of the last iteration): `Correcting epsilon1: 6 iterations, mean residual = 7.21669e-14, max residual = 4.68161e-10` vs foamRun's 7.21667e-14 in the tight restart step, max residual identical. The 1.8e-6 relative difference is the step's ε difference (≤ 1e-14, the size of the |Δε| being averaged), not the summation order.
+- The heat-source deposit count is no longer read back each step (one sync less); `BeamHeatSourceCall::count` turns it on (gpuFVBeamCheck).
+- Gates unchanged: beam check, tight step and 60 steps from t = 0 all pass with the same numbers.
+
+**Not supported yet:** damperSwitch, writeDiagnostics off, parallel runs, starting from a time with a moving mesh.
 
 **Next:**
-1. Longer runs (melt-pool metrics against the CPU).
-2. Validation (b)–(d) of the plan.
-3. Performance: per-step host syncs (ε loop, heat-source count, residual checks) and AmgX/GMG tuning.
+1. Phase 7 (performance), after reviewing `docs/phase7-plan.md` with the user.
+2. Still open from the plan's Phase 6 list: the case schema and `tools/gpufv-case`, runtime-modifiable heat-source parameters through commands, and (e) the full LasSim_1 against the experiment (the case first needs fixing, per the user).
