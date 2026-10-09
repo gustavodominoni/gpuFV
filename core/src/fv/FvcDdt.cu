@@ -3,6 +3,7 @@
 #include "device/Cuda.hpp"
 #include "fv/Fv.hpp"
 #include "fv/FvMath.cuh"
+#include "mesh/FaceLoops.cuh"
 
 namespace gpufv
 {
@@ -105,13 +106,11 @@ void ddtCorr
     // phiCorr = phi.oldTime() - (Sf & linearInterpolate(U.oldTime()))
     // ddtCouplingCoeff = 1 - min(mag(phiCorr)/(mag(phi) + small), 1)
     // ddtCorr = ddtCouplingCoeff*rDeltaT*phiCorr
-    parallelFor
+    parallelForInternalFaces
     (
-        nI,
-        [=] __device__ (const label f)
+        m,
+        [=] __device__ (const label f, const label P, const label Nb)
         {
-            const label P = m.owner[f];
-            const label Nb = m.neighbour[f];
             const scalar w = m.weights[f];
             scalar Uf[3];
             for (int d = 0; d < 3; d++)

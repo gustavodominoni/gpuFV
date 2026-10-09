@@ -70,6 +70,8 @@ struct MeshSummary
     label nPatches = 0;
     label maxFacesPerCell = 0;
     double totalVolume = 0;
+    bool structured = false;           //!< structured backend in use
+    label blockSize[3] = {0, 0, 0};    //!< its cells per direction
 };
 
 //- Cells grouped into straight columns along an axis (used by the beam

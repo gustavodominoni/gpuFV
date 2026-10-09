@@ -122,6 +122,12 @@ public:
 
     //- Copy the first n slots to the host (synchronises the stream)
     const scalar* fetch(int n, cudaStream_t stream);
+
+    //- The host copy made by the last fetch (no synchronisation)
+    const scalar* fetched() const
+    {
+        return hostSlots_.data();
+    }
 };
 
 

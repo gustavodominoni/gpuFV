@@ -11,6 +11,7 @@
 #include "device/Cuda.hpp"
 #include "fv/FvMath.cuh"
 #include "mesh/CellFaces.cuh"
+#include "mesh/FaceLoops.cuh"
 
 namespace gpufv
 {
@@ -974,16 +975,17 @@ void FvMatrix::flux
     const scalar* bc = boundaryCoeffs_.data();
 
     // faceH: Upper*psi[u] - Lower*psi[l] (not fused in OpenFOAM's code)
-    parallelFor
+    parallelForInternalFaces
     (
-        nc*nI,
-        [=] __device__ (const label i)
+        m,
+        [=] __device__ (const label f, const label P, const label Nb)
         {
-            const label f = i % nI;
-            const label d = i / nI;
-            out.in[i] =
-                U[f]*psi[d*nC + m.neighbour[f]]
-              - L[f]*psi[d*nC + m.owner[f]];
+            for (int d = 0; d < nc; d++)
+            {
+                out.in[d*nI + f] =
+                    U[f]*psi[d*nC + Nb]
+                  - L[f]*psi[d*nC + P];
+            }
         },
         stream
     );

@@ -627,21 +627,26 @@ void Session::initialize()
     gpufv::EngineOptions eo;
     eo.device = options_.device;
 
-    // GPUFV_MESH_BACKEND=structured: the engine computes the cell->face
-    // addressing of a single-block blockMesh from (i, j, k) instead of
-    // reading it (same faces in the same order, so the same results; the
-    // operator oracle checks both backends). Phase 7 experiment.
+    // Mesh backend (GPUFV_MESH_BACKEND, default auto): on a single-block
+    // blockMesh the structured backend computes the cell->face addressing
+    // from (i, j, k) instead of reading it (same faces in the same order,
+    // so the same results; the operator oracle checks both backends).
+    eo.meshBackend = gpufv::MeshBackend::automatic;
     if (const char* backend = std::getenv("GPUFV_MESH_BACKEND"))
     {
         if (std::strcmp(backend, "structured") == 0)
         {
             eo.meshBackend = gpufv::MeshBackend::structured;
         }
-        else if (std::strcmp(backend, "unstructured") != 0)
+        else if (std::strcmp(backend, "unstructured") == 0)
+        {
+            eo.meshBackend = gpufv::MeshBackend::unstructured;
+        }
+        else if (std::strcmp(backend, "auto") != 0)
         {
             FatalErrorInFunction
-                << "GPUFV_MESH_BACKEND: structured or unstructured, not "
-                << backend << exit(FatalError);
+                << "GPUFV_MESH_BACKEND: auto, structured or unstructured,"
+                << " not " << backend << exit(FatalError);
         }
     }
     engine_ = gpufv::Engine::create(eo);
@@ -651,6 +656,19 @@ void Session::initialize()
         engine_->setMesh(ma.view());
     }
     meshClosure_ = engine_->maxCellClosure();
+    {
+        const gpufv::MeshSummary s = engine_->meshSummary();
+        if (s.structured)
+        {
+            Info<< "gpuFV: structured mesh backend (single block "
+                << s.blockSize[0] << " x " << s.blockSize[1] << " x "
+                << s.blockSize[2] << ")" << endl;
+        }
+        else
+        {
+            Info<< "gpuFV: unstructured mesh backend" << endl;
+        }
+    }
 
     auto add = [&](FieldEntry e, const gpufv::FieldView& view)
     {
@@ -1825,6 +1843,7 @@ json Session::meshJson() const
         j["max_faces_per_cell"] = s.maxFacesPerCell;
         j["total_volume"] = s.totalVolume;
         j["max_cell_closure"] = meshClosure_;
+        j["backend"] = s.structured ? "structured" : "unstructured";
     }
     return j;
 }

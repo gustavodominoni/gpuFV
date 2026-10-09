@@ -7,6 +7,7 @@ add_library(gpuFVcore SHARED
     src/bc/BoundarySet.cpp
     src/bc/BoundaryEvaluate.cu
     src/control/Dictionary.cpp
+    src/device/KernelTiming.cpp
     src/fv/FvcDdt.cu
     src/fv/FvcGrad.cu
     src/fv/FvcIntegrate.cu

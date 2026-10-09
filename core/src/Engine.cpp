@@ -11,6 +11,7 @@
 
 #include <nvtx3/nvToolsExt.h>
 
+#include "device/KernelTiming.hpp"
 #include "mesh/MeshChecks.hpp"
 
 namespace gpufv
@@ -319,6 +320,9 @@ std::string EngineImpl::stageReport(const int nSteps)
     );
     out += line;
     stageTotals_.clear();
+
+    // GPUFV_KERNEL_TIMING: the parallelFor kernels of the same steps
+    out += kernelTiming::report(n);
     return out;
 }
 
@@ -333,7 +337,12 @@ void EngineImpl::setMesh(const MeshView& view)
     }
     GPUFV_CUDA_CHECK(cudaSetDevice(device_));
     auto mesh = std::make_unique<UnstructuredMesh>(view);
-    if (meshBackend_ == MeshBackend::structured)
+    label n[3];
+    if
+    (
+        meshBackend_ == MeshBackend::structured
+     || (meshBackend_ == MeshBackend::automatic && mesh->structuredBlock(n))
+    )
     {
         mesh->enableStructured();
     }
@@ -344,7 +353,13 @@ void EngineImpl::setMesh(const MeshView& view)
 MeshSummary EngineImpl::meshSummary() const
 {
     requireMesh("meshSummary");
-    return mesh_->summary();
+    MeshSummary s = mesh_->summary();
+    s.structured = mesh_->structured();
+    if (s.structured)
+    {
+        mesh_->structuredSize(s.blockSize[0], s.blockSize[1], s.blockSize[2]);
+    }
+    return s;
 }
 
 

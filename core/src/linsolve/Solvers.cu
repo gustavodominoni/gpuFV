@@ -966,8 +966,9 @@ Performance pbicgstab
         Preconditioner precon;
         setupPreconditioner(precon, pk, A, pool, stream);
 
-        // Device scalars as of the last fetch
-        const scalar* h = red.fetch(nS, stream);
+        // Device scalars as startResidual fetched them (unchanged since; no
+        // second synchronisation)
+        const scalar* h = red.fetched();
 
         do
         {

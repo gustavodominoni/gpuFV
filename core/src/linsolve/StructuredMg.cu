@@ -613,7 +613,7 @@ StructuredMg::StructuredMg(const label n[3])
     scale_ = envScalar("GPUFV_GMG_SCALE", 1.5);
     nK_ = envInt("GPUFV_GMG_KCYCLE", 0);
     useGraph_ = envInt("GPUFV_GMG_GRAPH", 1) != 0;
-    fp32_ = envInt("GPUFV_GMG_FP32", 0) != 0;
+    fp32_ = envInt("GPUFV_GMG_FP32", 1) != 0;
 
     if (fp32_)
     {

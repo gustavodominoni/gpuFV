@@ -19,9 +19,10 @@
 // default 1.5), GPUFV_GMG_KCYCLE (coarse levels solved by the K-cycle,
 // default 0: it saved few iterations and cost more than it saved),
 // GPUFV_GMG_GRAPH (0: launch the V-cycle's kernels one by one instead of
-// replaying it as a CUDA graph; same results), GPUFV_GMG_FP32 (1: the
-// V-cycle in single precision inside the FP64 flexible CG; experimental,
-// changes the iteration path).
+// replaying it as a CUDA graph; same results), GPUFV_GMG_FP32 (default 1:
+// the V-cycle in single precision inside the FP64 flexible CG, which
+// changes the iteration path but not the FP64 convergence test; 0: FP64
+// V-cycle).
 
 #pragma once
 
@@ -89,7 +90,7 @@ private:
     DeviceBuffer<scalar> coarsestInverse_;
     DeviceBuffer<float> coarsestInverse32_;
 
-    //- The V-cycle in FP32 (GPUFV_GMG_FP32=1, default 0): the levels'
+    //- The V-cycle in FP32 (GPUFV_GMG_FP32, default 1): the levels'
     //  matrices are built in FP64 and rounded to float; apply rounds r to
     //  float and returns w in double. The flexible CG around it stays FP64,
     //  so the solve's tolerance applies to the FP64 residual.

@@ -18,6 +18,7 @@
 
 #include "fv/FvMath.cuh"
 #include "mesh/CellFaces.cuh"
+#include "mesh/FaceLoops.cuh"
 
 namespace gpufv
 {
@@ -1049,13 +1050,11 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
         // With a tolerance, each face's |lambda - lambda0|*res where
         // res = |phiCorr|/phiCorrNorm > tol (else 0), phiCorrNorm =
         // V*rDeltaT and its min over the two cells of an internal face
-        parallelFor
+        parallelForInternalFaces
         (
-            nI,
-            [=] __device__ (const label f)
+            m,
+            [=] __device__ (const label f, const label own, const label nei)
             {
-                const label own = m.owner[f];
-                const label nei = m.neighbour[f];
                 const scalar l0 = lambdaIn[f];
                 const scalar l =
                     pcIn[f] > 0

@@ -4,6 +4,7 @@
 #include "device/Cuda.hpp"
 #include "fv/ConstraintEval.cuh"
 #include "mesh/CellFaces.cuh"
+#include "mesh/FaceLoops.cuh"
 #include "fv/Fv.hpp"
 #include "fv/FvMath.cuh"
 
@@ -196,13 +197,11 @@ void snGradUncorrectedN
     const label nB = m.nBoundaryFaces;
     const scalar* dcs = nonOrth ? m.nonOrthDeltaCoeffs : m.deltaCoeffs;
 
-    parallelFor
+    parallelForInternalFaces
     (
-        nI,
-        [=] __device__ (const label f)
+        m,
+        [=] __device__ (const label f, const label P, const label Nb)
         {
-            const label P = m.owner[f];
-            const label Nb = m.neighbour[f];
             const scalar dc = dcs[f];
             for (int d = 0; d < N; d++)
             {

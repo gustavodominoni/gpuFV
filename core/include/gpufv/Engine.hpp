@@ -23,8 +23,10 @@ namespace gpufv
 enum class MeshBackend : std::int32_t
 {
     unstructured = 0,  //!< OpenFOAM polyMesh addressing (any mesh)
-    structured = 1     //!< (test) arithmetic addressing of a single
-                       //  blockMesh block; setMesh fails on other meshes
+    structured = 1,    //!< arithmetic addressing of a single blockMesh
+                       //  block; setMesh fails on other meshes
+    automatic = 2      //!< structured if the mesh is a single blockMesh
+                       //  block (checked face by face), else unstructured
 };
 
 struct EngineOptions

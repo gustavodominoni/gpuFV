@@ -5,6 +5,7 @@
 #include "fv/ConstraintEval.cuh"
 #include "fv/Fv.hpp"
 #include "fv/FvMath.cuh"
+#include "mesh/FaceLoops.cuh"
 
 namespace gpufv
 {
@@ -75,13 +76,11 @@ void interpolateN
     const label nC = m.nCells;
     const label nB = m.nBoundaryFaces;
 
-    parallelFor
+    parallelForInternalFaces
     (
-        nI,
-        [=] __device__ (const label f)
+        m,
+        [=] __device__ (const label f, const label P, const label Nb)
         {
-            const label P = m.owner[f];
-            const label Nb = m.neighbour[f];
             const scalar w = wIn[f];
             for (int d = 0; d < N; d++)
             {
@@ -124,13 +123,12 @@ void linearUpwindCorrectionN
     const label nC = m.nCells;
     const label nB = m.nBoundaryFaces;
 
-    parallelFor
+    parallelForInternalFaces
     (
-        nI,
-        [=] __device__ (const label f)
+        m,
+        [=] __device__ (const label f, const label P, const label Nb)
         {
-            const label celli =
-                (flux.in[f] > 0) ? m.owner[f] : m.neighbour[f];
+            const label celli = (flux.in[f] > 0) ? P : Nb;
 
             // (Cf - C[celli]) & grad[celli]
             const scalar delta[3] =
@@ -195,13 +193,11 @@ void dotInterpolateLinearN
     const label nC = m.nCells;
     const label nB = m.nBoundaryFaces;
 
-    parallelFor
+    parallelForInternalFaces
     (
-        nI,
-        [=] __device__ (const label f)
+        m,
+        [=] __device__ (const label f, const label P, const label Nb)
         {
-            const label P = m.owner[f];
-            const label Nb = m.neighbour[f];
             const scalar w = m.weights[f];
             const scalar v[3] = {vx[f], vy[f], vz[f]};
 
@@ -328,14 +324,11 @@ void schemeWeights
             );
         }
 
-        parallelFor
+        parallelForInternalFaces
         (
-            nI,
-            [=] __device__ (const label f)
+            m,
+            [=] __device__ (const label f, const label own, const label nei)
             {
-                const label own = m.owner[f];
-                const label nei = m.neighbour[f];
-
                 const scalar gradcP[3] =
                     {gradVf[own], gradVf[nC + own], gradVf[2*nC + own]};
                 const scalar gradcN[3] =

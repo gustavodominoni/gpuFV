@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <string>
+#include <typeinfo>
 
 #include <cuda_runtime.h>
 
+#include "device/KernelTiming.hpp"
 #include "gpufv/Error.hpp"
 #include "gpufv/Types.hpp"
 
@@ -56,9 +58,16 @@ __global__ void parallelForKernel(const label n, F f)
     }
 }
 
-//- Run f(i) for i in [0, n) on the device, like OpenFOAM's forAll
+//- parallelFor with the name the kernel timer charges it to (launch helpers
+//  that wrap a caller's lambda pass the caller's lambda type name)
 template<class F>
-void parallelFor(const label n, F f, cudaStream_t stream = nullptr)
+void parallelForNamed
+(
+    const label n,
+    F f,
+    const char* timingKey,
+    cudaStream_t stream
+)
 {
     if (n <= 0)
     {
@@ -68,8 +77,21 @@ void parallelFor(const label n, F f, cudaStream_t stream = nullptr)
     constexpr int blockSize = 256;
     const label nBlocks = std::min<label>((n + blockSize - 1)/blockSize, 1 << 20);
 
+    const int timing =
+        kernelTiming::enabled() ? kernelTiming::begin(timingKey, stream) : -1;
     parallelForKernel<<<nBlocks, blockSize, 0, stream>>>(n, f);
     GPUFV_CUDA_CHECK(cudaGetLastError());
+    if (timing >= 0)
+    {
+        kernelTiming::end(timing, stream);
+    }
+}
+
+//- Run f(i) for i in [0, n) on the device, like OpenFOAM's forAll
+template<class F>
+void parallelFor(const label n, F f, cudaStream_t stream = nullptr)
+{
+    parallelForNamed(n, f, typeid(F).name(), stream);
 }
 
 #endif
