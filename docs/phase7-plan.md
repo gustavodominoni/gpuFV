@@ -240,6 +240,37 @@ The default stays. One FCG iteration (V-cycle + Amul + reductions) costs ~1.2 ms
 2. α step (57 ms): fuse the compression flux and the MULES limiter passes; the MULESCorr predictor's 29 syncs per step (smoothSolver residual checks).
 3. Thermal (41 ms): fuse TRHS with the pointwise sources; keep TEqnConst and apply the per-iteration diagonal/source changes in one kernel instead of a full matrix copy (102 memsets per step).
 
+## 9. Road to milestone 2 (≤ 0.05 s/step): ideas and budget (2026-10-09, for review)
+
+**Budget.** Today's 203 ms/step (GPU timeline) against a 50 ms target. Cell field 2.9 MB, face field 8.6 MB; at ~200 GB/s a full read of one costs 15 µs / 43 µs.
+
+| Stage | Now ms | Target ms | Main levers |
+|---|---|---|---|
+| p_rgh solve (3 × ~15 FCG iterations) | 57 | 15–18 | FP32 V-cycle; fused red-black sweeps; device-side convergence loop |
+| α (3 sub-cycles) | 57 | 12–15 | fused compression-flux and MULES kernels; graph per sub-cycle |
+| thermal (6 ε iterations) | 41 | 10–12 | no matrix copy per iteration; fused TRHS + sources; structured T matrix |
+| p_rgh rest (3 correctors) | 28 | 6–8 | fused HbyA/phiHbyA/phig/constrainPressure; assemble the Laplacian straight into the multigrid's 7-point storage |
+| momentum | 13 | 4–5 | fused grad(U) → dev2 → dotInterpolate → div |
+| properties, mixture, end of step | 7 | 3 | fusion |
+| **total** | **203** | **50–61** | plus: ~500 syncs/step cost ~15–25 ms of GPU idle today |
+
+Reading: milestone 2 needs nearly every lever; the sum of the targets lands at 50–60 ms, so it is at the edge on this laptop. Milestone 1 (80 ms) has margin.
+
+**Ideas, by type** (S = bitwise-safe, P = changes the solver's iteration path only, A = changes the algorithm, needs the user's opt-in):
+
+1. **Fusion (S).** OpenFOAM evaluates one operation per pass with a temporary each; fused kernels that keep each operation's rounding (no FMA, same order) give the same bits with a fraction of the traffic. Literature: 1.2–1.35× for whole memory-bound apps from fusion alone (Wahib & Maruyama, SC14), 3–4× when the design is built around it (Trojak et al. 2021). Brae (a CUDA OpenFOAM-compatible solver) credits keeping the whole loop on the device plus fusion for 5–30× over AmgX/PETSc offloads.
+2. **Sync removal (S/P).** Readbacks into pinned host memory (S; today's `fetch` and `deviceMax` copy into pageable memory). Device-side solver loops with CUDA conditional WHILE graph nodes (CUDA ≥ 12.3; the convergence test runs on the device, the host reads the residuals once per stage for the log) (S). Alternative: unrolled batches of k iterations per graph, check between batches (P: up to k−1 extra iterations; ~1.4× in arXiv 2501.09398, "kernel batching with CUDA graphs").
+3. **Mixed precision in the pressure multigrid (P, gated).** FP32 levels and smoother inside the FP64 FCG: the V-cycle's traffic halves; reported gains 1.6–2.5× on the multigrid part (Glimberg et al.; Oo & Vogel 2020, FP16) and 16% on a whole ocean-model Poisson solver (Yamagishi & Matsumura). The FP64 outer loop keeps the 1e-12 criterion.
+4. **Smoother kernels (S or P).** Red and black half-sweeps in one kernel on shared-memory tiles (8×8×8 tiles, one block each, as in the 2026 octree multigrid preprint); residual + restriction fused. Same arithmetic per cell (S) if the update order within a colour is kept.
+5. **Structured storage for every matrix (S).** The multigrid already keeps its levels by direction; the T and U matrices and the p_rgh assembly still go through the face-indexed gather (~190 B/cell per product). This pulls part of Phase 8 forward.
+6. **Overlap (S).** Independent stages on a second stream (e.g. viscous dissipation and TEqnConst need U^n only and can run beside the momentum assembly); helps small, latency-bound kernels.
+7. **ε loop (A).** 6 iterations per step take ~35 ms. Better liquid-fraction updates reach the same tolerance in fewer iterations (an "optimum enthalpy" scheme needs 1/7–1/9 of the source-based method's iterations, Energies 2019/2021). This changes beamWeldFoam's algorithm, so it would be an opt-in physics option with its own validation (Stefan gate, 1 ms melt metrics).
+8. Out of scope: Δt (maxCo 0.2, maxAlphaCo 0.1, nAlphaSubCycles 3) is the user's case setting; it is the largest lever but not ours.
+
+**Proposed order:** pinned readbacks (S, small) → pressure (FP32 V-cycle experiment, fused smoother) → α fusion → thermal (no copy, fusion) → device-side solver loops → p_rgh rest and momentum fusion → structured T/U storage. Re-profile after each; milestone 1 should fall out on the way.
+
+Sources: SPUMA (arXiv 2512.22215); Oo & Vogel, arXiv 2007.07539; mixed-precision survey arXiv 2007.06674; Wahib & Maruyama SC14; arXiv 2501.09398 (graph batching); NVIDIA, "Dynamic control flow in CUDA graphs with conditional nodes"; matrix-free octree multigrid arXiv 2604.18886; Energies 12(5):868 and 14(2):354 (enthalpy methods); brae (github.com/simd-ai/brae).
+
 **Revised order (P1 and P5 merge), as planned before the measurements above:**
 1. **GMG solve: CUDA graph of the V-cycle** (one launch per cycle instead of ~80) and fewer residual readbacks. Target: p_rgh solve 70 → ~25 ms/step.
 2. **Allocations in the loop:** the matrix copy of the ε loop and the vector momentum matrices allocate and free each step (`cudaFree` synchronises the device).
