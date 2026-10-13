@@ -537,26 +537,20 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     using gpufv::FieldOp;
     using constant::mathematical::pi;
 
-    const char* a1 = alpha1Name_.c_str();
-
     // rhoCp (a temporary: its old time is itself), rhophicp
     op(FieldOp::multiply, "rhoCp", "rho", "cp");
     fvc(Fvc::interpolate, "interpolate(cp)", "cp");
     op(FieldOp::multiply, "rhophicp", "interpolate(cp)", "rhoPhi");
 
-    // mu = ((la*rho1)*nu1) + (((1 - la)*rho2)*nu2)
-    op(FieldOp::clamp01, "limitedAlpha1", a1);
-    op(FieldOp::scale, "mu.1a", "limitedAlpha1", nullptr, nullptr, phase1_.rho);
-    op(FieldOp::scale, "mu.1", "mu.1a", nullptr, nullptr, phase1_.nu);
-    op(FieldOp::oneMinus, "mu.2l", "limitedAlpha1");
-    op(FieldOp::scale, "mu.2a", "mu.2l", nullptr, nullptr, phase2_.rho);
-    op(FieldOp::scale, "mu.2", "mu.2a", nullptr, nullptr, phase2_.nu);
-    op(FieldOp::add, "mu", "mu.1", "mu.2");
+    // mu = ((la*rho1)*nu1) + (((1 - la)*rho2)*nu2): the same operations in
+    // the same order as nu.num of correctMixture, from the same alpha1 (the
+    // alpha step is over), so nu.num is mu bit for bit
+    const char* mu = "nu.num";
 
     // Viscous dissipation from U^n and phi^n
     fvc(Fvc::grad, "gradU", "U");
     fvc(Fvc::div, "div(phi)", "phi");
-    engine_.beamViscousDissipation("ViscousDissipation", "mu", "gradU", "div(phi)");
+    engine_.beamViscousDissipation("ViscousDissipation", mu, "gradU", "div(phi)");
 
     // TEqnConst
     TEqnConst_ = fvm(Fvm::ddt, "Temperature", "rhoCp");

@@ -134,6 +134,9 @@ protected:
         label refCell_ = -1;
         scalar refValue_ = 0;
 
+        //- The field added to p_rgh to give p in this step (pressureGh)
+        const char* pressureGh_ = "rho*gh";
+
     // Engine fields
 
         int U_ = -1;
@@ -344,6 +347,10 @@ protected:
         //- twoPhaseSolver::alphaSolve with time step deltaT
         void alphaSolve(scalar deltaT, bool lastSubCycle = true);
 
+        //- The terms of correctPressure that are the same in every
+        //  corrector of a step (phig, rhorAUf*ddtCorr, the gh term of p)
+        void pressureStepConstants();
+
         void correctPressure(bool finalPiso);
 
         //- fv::correctPhi at construction (pcorr)
@@ -429,6 +436,9 @@ public:
 
         surfaceTensionForce();
         mark("p_rgh: rAU, rAUf, surface tension");
+
+        pressureStepConstants();
+        mark("p_rgh: step constants");
 
         for (label corr = 1; corr <= nCorrPiso_; corr++)
         {
@@ -1207,6 +1217,36 @@ void incompressibleVoFSolver::momentumPredictor()
 }
 
 
+void incompressibleVoFSolver::pressureStepConstants()
+{
+    using gpufv::Fvc;
+    using gpufv::FieldOp;
+
+    // The terms of correctPressure whose operands do not change while the
+    // correctors run: rho, rhok, gh, ghf, rAU, rAUf and the surface tension
+    // force are set before them, and ddtCorr reads only the old-time U and
+    // phi. OpenFOAM evaluates them in every corrector; computing them once
+    // with the same operations gives the same values.
+
+    // interpolate(rho*rAU)*ddtCorr(U, phi)
+    op(FieldOp::multiply, "rho*rAU", "rho", "rAU");
+    fvc(Fvc::interpolate, "interpolate(rho*rAU)", "rho*rAU");
+    fvc(Fvc::ddtCorr, "ddtCorr(U,phi)", "U", "phi");
+    op(FieldOp::multiply, "rhorAUf*ddtCorr", "interpolate(rho*rAU)",
+        "ddtCorr(U,phi)");
+
+    // phig = (surfaceTensionForce - ghf*snGrad(rho))*rAUf*magSf
+    buoyancyFlux();
+    op(FieldOp::subtract, "phig.1", "surfaceTensionForce", "phig.buoyancy");
+    op(FieldOp::multiply, "phig.2", "rAUf", "phig.1");
+    op(FieldOp::multiply, "phig", "magSf", "phig.2");
+
+    // The gh term of p = p_rgh + rho*gh
+    op(FieldOp::multiply, "rho*gh", "rho", "gh");
+    pressureGh_ = pressureGh();
+}
+
+
 void incompressibleVoFSolver::correctPressure(const bool finalPiso)
 {
     using gpufv::Fvc;
@@ -1221,12 +1261,8 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     mark("p_rgh: H, HbyA");
 
     // phiHbyA = flux(HbyA) + interpolate(rho*rAU)*ddtCorr(U, phi)
+    // (rhorAUf*ddtCorr from pressureStepConstants)
     fvc(Fvc::flux, "flux(HbyA)", "HbyA");
-    op(FieldOp::multiply, "rho*rAU", "rho", "rAU");
-    fvc(Fvc::interpolate, "interpolate(rho*rAU)", "rho*rAU");
-    fvc(Fvc::ddtCorr, "ddtCorr(U,phi)", "U", "phi");
-    op(FieldOp::multiply, "rhorAUf*ddtCorr", "interpolate(rho*rAU)",
-        "ddtCorr(U,phi)");
     const int phiHbyA0 =
         op(FieldOp::add, "phiHbyA.0", "flux(HbyA)", "rhorAUf*ddtCorr");
 
@@ -1236,13 +1272,7 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     }
     mark("p_rgh: phiHbyA, ddtCorr");
 
-    // phig = (surfaceTensionForce - ghf*snGrad(rho))*rAUf*magSf
-    buoyancyFlux();
-    op(FieldOp::subtract, "phig.1", "surfaceTensionForce", "phig.buoyancy");
-    op(FieldOp::multiply, "phig.2", "rAUf", "phig.1");
-    op(FieldOp::multiply, "phig", "magSf", "phig.2");
-
-    // phiHbyA += phig
+    // phiHbyA += phig (phig from pressureStepConstants)
     const int phiHbyA = op(FieldOp::add, "phiHbyA", "phiHbyA.0", "phig");
 
     // constrainPressure(p_rgh, U, phiHbyA, rAUf)
@@ -1300,9 +1330,8 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     }
     mark("p_rgh: continuity errors");
 
-    // p == p_rgh + rho*gh
-    op(FieldOp::multiply, "rho*gh", "rho", "gh");
-    const char* gh = pressureGh();
+    // p == p_rgh + rho*gh (the gh term from pressureStepConstants)
+    const char* gh = pressureGh_;
     op(FieldOp::add, "p.new", "p_rgh", gh);
     assign(p_, "p.new");
 
