@@ -384,3 +384,12 @@ The α gradient was dropped from the list: gaussGrad moves ~280 B/cell and runs 
 - The molten-cell drift and the α undershoot (−1e-11 to −1e-10) come with the MULES bit; bits 3 matches the FP64 GPU's count (5810), its ε distribution and FP64-level α bounds.
 - **bits 3 passes §7a** (same residuals, interface kernels 12.6 → 4.7 ms/step = −63%, melt check within one cell, peak T inside 1%). Proposal: make 3 the default (as `GPUFV_GMG_FP32` was), after the standard batch with the s2 reference run at `GPUFV_FP32_KERNELS=0`. Saving about 8 ms/step.
 - **MULES limiter (bit 4):** stays opt-in. A safer variant: limiter sums in FP64 (or float lambdas rounded down, so the limited fluxes never exceed the bounds), keeping the float lambda storage that carries most of the 8 ms gain.
+
+**v19 (2026-10-13):** default 3 (`EngineOptions::fp32Kernels`, -1 = env or default; the oracle forces 0; the VoF gate scripts default to 0). MULES FP32 lambdas reduced by 2^-18 towards the bounds. FP64 path bitwise, backends bitwise with the default, gates pass on the FP64 path and also with 3 (beam_step U 1.8e-7, dambreak U 1.3e-7), oracle 14/14.
+
+| 1 ms melt check | Molten cells | Peak T | Width / depth / length | ε at 6 | α min |
+|---|---|---|---|---|---|
+| bits 4, new MULES | 5816 | +0.09% | +1 cell / equal / equal | 98.0% | −2e-26 |
+| bits 7, new MULES | 5822 | −0.34% | +1 cell / equal / +1 cell | 98.0% | −2e-26 |
+
+The undershoot is gone (−6e-11 → −2e-26) and the molten-cell drift halved. 40 steps with 7: same iterations, fields within ~1e-5 of FP64 (the margin's small bias; 3 alone: ~1e-7). MULES limiter kernel 8.7 → 1.35 ms/step. 7 meets §7a; making it the default is the user's call.
