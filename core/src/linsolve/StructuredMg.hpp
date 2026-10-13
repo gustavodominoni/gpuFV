@@ -22,7 +22,9 @@
 // replaying it as a CUDA graph; same results), GPUFV_GMG_FP32 (default 1:
 // the V-cycle in single precision inside the FP64 flexible CG, which
 // changes the iteration path but not the FP64 convergence test; 0: FP64
-// V-cycle).
+// V-cycle), GPUFV_GMG_FUSED (1: the FP32 cycle's full sweeps as one kernel
+// each, same results; default 0: two half-sweep kernels, faster while a
+// level fits in L2, e.g. EB_3D_coarse: docs/phase8-plan.md).
 
 #pragma once
 
@@ -78,6 +80,10 @@ public:
         DeviceBuffer<float> l32;
         DeviceBuffer<float> x32;
         DeviceBuffer<float> b32;
+
+        //- The fused sweeps' second solution buffer (they write the other
+        //  one)
+        DeviceBuffer<float> x32b;
     };
 
 private:
@@ -95,6 +101,17 @@ private:
     //  float and returns w in double. The flexible CG around it stays FP64,
     //  so the solve's tolerance applies to the FP64 residual.
     bool fp32_ = false;
+
+    //- The FP32 cycle's full red-black sweeps as one kernel each
+    //  (GPUFV_GMG_FUSED, default 0), from one solution buffer into the
+    //  other; the same per-cell arithmetic as the two half-sweeps
+    bool fused_ = false;
+
+    //- Experiments: fused sweeps only on levels < fusedLevels_
+    //  (GPUFV_GMG_FUSED_LEVELS, default all), z-chunk per block
+    //  (GPUFV_GMG_FUSED_TZ, default 8)
+    int fusedLevels_ = 99;
+    int fusedTz_ = 8;
 
     //- The K-cycle's inner products
     Reductions reductions_;
@@ -142,8 +159,9 @@ private:
 
     void cycle(std::size_t level, scalar* x, const scalar* b, cudaStream_t);
 
-    //- The FP32 V-cycle on the levels' float copies (no K-cycle)
-    void cycle32(std::size_t level, float* x, const float* b, cudaStream_t);
+    //- The FP32 V-cycle on the levels' float copies (no K-cycle), from x
+    //  (the level's x32 or x32b); returns the buffer holding the result
+    float* cycle32(std::size_t level, float* x, const float* b, cudaStream_t);
 
     //- One V-cycle as apply does it (FP64 or FP32), without the graph
     void applyDirect(const scalar* r, scalar* w, cudaStream_t);

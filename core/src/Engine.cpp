@@ -5,10 +5,15 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <set>
+#include <string>
+#include <vector>
 
 #include <nvtx3/nvToolsExt.h>
 
@@ -21,6 +26,204 @@ namespace detail
 {
 
 // * * * * * * * * * * * * * * * * * Helpers  * * * * * * * * * * * * * * * //
+
+namespace
+{
+
+std::uint64_t bitsOf(const scalar x)
+{
+    std::uint64_t b;
+    std::memcpy(&b, &x, sizeof(b));
+    return b;
+}
+
+
+//- Whether a per-face quantity has the same bits for every face sharing an
+//  index (the faces' 1-D or 2-D index of one direction)
+struct IndexFunction
+{
+    std::vector<std::uint64_t> first;
+    std::vector<char> seen;
+    bool holds = true;
+
+    explicit IndexFunction(const label n) : first(n), seen(n, 0) {}
+
+    void add(const label idx, const scalar x)
+    {
+        const std::uint64_t b = bitsOf(x);
+        if (!seen[idx])
+        {
+            seen[idx] = 1;
+            first[idx] = b;
+        }
+        else if (first[idx] != b)
+        {
+            holds = false;
+        }
+    }
+};
+
+
+//- GPUFV_MESH_REPORT (Phase 8 step 0): geometry facts of a single
+//  structured block, printed at setMesh; no behaviour change
+void meshReport(const MeshView& v, const label n[3])
+{
+    const label nC = v.nCells;
+    const label nF = v.nFaces;
+    const label nI = v.nInternalFaces;
+    const char* dirName = "xyz";
+    const char* qName[4] = {"magSf", "weights", "deltaCoeffs", "nonOrthDeltaCoeffs"};
+    const scalar* q[4] = {v.faceMagAreas, v.weights, v.deltaCoeffs, v.nonOrthDeltaCoeffs};
+
+    struct Dir
+    {
+        label faces = 0;
+        label offAxis = 0;        // a cross-direction Sf component not exactly 0
+        label negZeroSf = 0;      // ... exactly -0
+        label nonPositive = 0;    // the Sf component along it <= 0
+        label corrNonZero = 0;    // a correction vector component not exactly 0
+        label corrNegZero = 0;    // ... exactly -0
+        std::vector<IndexFunction> along, across;  // per quantity
+        std::set<std::uint64_t> distinct[4];
+    } dir[3];
+    for (int d = 0; d < 3; d++)
+    {
+        const label nAcross = nC/n[d];
+        for (int k = 0; k < 4; k++)
+        {
+            dir[d].along.emplace_back(n[d]);
+            dir[d].across.emplace_back(nAcross);
+        }
+    }
+
+    // Internal faces in blockMesh's upper-triangular order (checked by
+    // structuredBlock): each cell owns its +x, +y, +z faces
+    label f = 0;
+    for (label c = 0; c < nC; c++)
+    {
+        const label ijk[3] = {c % n[0], (c/n[0]) % n[1], c/(n[0]*n[1])};
+        for (int d = 0; d < 3; d++)
+        {
+            if (ijk[d] == n[d] - 1)
+            {
+                continue;
+            }
+            Dir& D = dir[d];
+            D.faces++;
+            const int a = (d + 1) % 3, b = (d + 2) % 3;
+            const label across =
+                d == 0 ? ijk[1] + n[1]*ijk[2]
+              : d == 1 ? ijk[0] + n[0]*ijk[2]
+              : ijk[0] + n[0]*ijk[1];
+            const scalar sa = v.faceAreas[3*f + a], sb = v.faceAreas[3*f + b];
+            if (sa != 0 || sb != 0) D.offAxis++;
+            if ((sa == 0 && std::signbit(sa)) || (sb == 0 && std::signbit(sb)))
+            {
+                D.negZeroSf++;
+            }
+            if (!(v.faceAreas[3*f + d] > 0)) D.nonPositive++;
+            bool nz = false, neg = false;
+            for (int e = 0; e < 3; e++)
+            {
+                const scalar x = v.nonOrthCorrectionVectors[3*f + e];
+                nz = nz || x != 0;
+                neg = neg || (x == 0 && std::signbit(x));
+            }
+            D.corrNonZero += nz;
+            D.corrNegZero += neg;
+            for (int k = 0; k < 4; k++)
+            {
+                D.along[k].add(ijk[d], q[k][f]);
+                D.across[k].add(across, q[k][f]);
+                D.distinct[k].insert(bitsOf(q[k][f]));
+            }
+            f++;
+        }
+    }
+
+    std::string out = "gpuFV mesh report (GPUFV_MESH_REPORT)\n";
+    char line[256];
+    std::snprintf
+    (
+        line, sizeof(line), "  block %d x %d x %d, %d internal faces%s\n",
+        int(n[0]), int(n[1]), int(n[2]), int(nI),
+        f == nI ? "" : "  (face walk MISMATCH)"
+    );
+    out += line;
+    for (int d = 0; d < 3; d++)
+    {
+        const Dir& D = dir[d];
+        std::snprintf
+        (
+            line, sizeof(line),
+            "  %c faces %d: Sf off-axis %d (-0 %d), Sf.%c <= 0 %d,"
+            " nonOrthCorr nonzero %d (-0 %d)\n",
+            dirName[d], int(D.faces), int(D.offAxis), int(D.negZeroSf),
+            dirName[d], int(D.nonPositive), int(D.corrNonZero),
+            int(D.corrNegZero)
+        );
+        out += line;
+        for (int k = 0; k < 4; k++)
+        {
+            std::snprintf
+            (
+                line, sizeof(line),
+                "    %-19s distinct %8zu  f(1-D along %c) %-3s"
+                "  f(2-D across) %s\n",
+                qName[k], D.distinct[k].size(), dirName[d],
+                D.along[k].holds ? "yes" : "no",
+                D.across[k].holds ? "yes" : "no"
+            );
+            out += line;
+        }
+    }
+
+    // Boundary faces
+    label bOff = 0, bCorr = 0;
+    std::set<std::uint64_t> bDelta;
+    for (label g = nI; g < nF; g++)
+    {
+        int zeros = 0;
+        for (int e = 0; e < 3; e++)
+        {
+            zeros += v.faceAreas[3*g + e] == 0;
+            bCorr += v.nonOrthCorrectionVectors[3*g + e] != 0;
+        }
+        bOff += zeros < 2;
+        bDelta.insert(bitsOf(v.deltaCoeffs[g]));
+    }
+    std::snprintf
+    (
+        line, sizeof(line),
+        "  boundary faces %d: Sf off-axis %d, nonOrthCorr nonzero components"
+        " %d, deltaCoeffs distinct %zu\n",
+        int(nF - nI), int(bOff), int(bCorr), bDelta.size()
+    );
+    out += line;
+
+    // Cell volumes: distinct values, and whether V is a function of k only
+    // or of (i, j) only
+    std::set<std::uint64_t> vDistinct;
+    IndexFunction vK(n[2]), vIJ(n[0]*n[1]);
+    for (label c = 0; c < nC; c++)
+    {
+        vDistinct.insert(bitsOf(v.cellVolumes[c]));
+        vK.add(c/(n[0]*n[1]), v.cellVolumes[c]);
+        vIJ.add(c % (n[0]*n[1]), v.cellVolumes[c]);
+    }
+    std::snprintf
+    (
+        line, sizeof(line),
+        "  V: distinct %zu, f(k) %s, f(i, j) %s\n",
+        vDistinct.size(), vK.holds ? "yes" : "no", vIJ.holds ? "yes" : "no"
+    );
+    out += line;
+    std::fputs(out.c_str(), stdout);
+    std::fflush(stdout);
+}
+
+} // namespace
+
 
 void EngineImpl::requireMesh(const char* what) const
 {
@@ -362,6 +565,19 @@ void EngineImpl::setMesh(const MeshView& view)
     )
     {
         mesh->enableStructured();
+    }
+    const char* report = std::getenv("GPUFV_MESH_REPORT");
+    if (report && *report && std::string(report) != "0")
+    {
+        if (mesh->structuredBlock(n))
+        {
+            meshReport(view, n);
+        }
+        else
+        {
+            std::puts("gpuFV mesh report: not a single structured block");
+            std::fflush(stdout);
+        }
     }
     mesh->setFp32Kernels(fp32Kernels_);
     mesh_ = std::move(mesh);

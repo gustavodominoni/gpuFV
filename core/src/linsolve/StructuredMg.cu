@@ -2,10 +2,13 @@
 
 #include "linsolve/StructuredMg.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <utility>
 
 #include "device/Cuda.hpp"
+#include "device/KernelTiming.hpp"
 #include "mesh/UnstructuredMesh.hpp"
 
 namespace gpufv
@@ -272,6 +275,151 @@ void sweep
         },
         stream
     );
+}
+
+
+//- neighbourSum with the neighbours' values from x(di, dj, dk)
+template<class Real, class X>
+__device__ inline Real neighbourSumAt
+(
+    const LevelPtrsT<Real>& L,
+    const X& x,
+    const label c,
+    const label i,
+    const label j,
+    const label k
+)
+{
+    const label nxy = L.nx*L.ny;
+    Real s = 0;
+    if (i > 0) s += L.lx[c - 1]*x(-1, 0, 0);
+    if (i < L.nx - 1) s += L.ux[c]*x(1, 0, 0);
+    if (j > 0) s += L.ly[c - L.nx]*x(0, -1, 0);
+    if (j < L.ny - 1) s += L.uy[c]*x(0, 1, 0);
+    if (k > 0) s += L.lz[c - nxy]*x(0, 0, -1);
+    if (k < L.nz - 1) s += L.uz[c]*x(0, 0, 1);
+    return s;
+}
+
+
+// The fused sweep's x-y tile per block (plus a one-cell halo); its z-chunk
+// is a launch parameter (GPUFV_GMG_FUSED_TZ)
+constexpr int fsTx = 16;
+constexpr int fsTy = 16;
+
+//- One full Gauss-Seidel sweep (colour first, then the other) in one
+//  kernel, xOut from xIn. Every neighbour of a cell has the other colour,
+//  so the first colour reads only xIn and the second only the first
+//  colour's new values: each block recomputes the first colour on a
+//  one-cell halo around its x-y tile and on the plane below its z-chunk,
+//  keeps three planes of it in shared memory and marches up the chunk.
+//  No block reads what another writes. Same per-cell arithmetic as two
+//  sweep() calls (colour first, then the other), so the same bits.
+template<class Real>
+__global__ void __launch_bounds__((fsTx + 2)*(fsTy + 2)) fullSweepKernel
+(
+    const LevelPtrsT<Real> L,
+    const Real* __restrict__ xIn,
+    Real* __restrict__ xOut,
+    const Real* __restrict__ b,
+    const int first,
+    const bool zeroGuess,
+    const int tz
+)
+{
+    __shared__ Real p[3][fsTy + 2][fsTx + 2];
+    const int tx = threadIdx.x;
+    const int ty = threadIdx.y;
+    const label i = label(blockIdx.x)*fsTx + tx - 1;
+    const label j = label(blockIdx.y)*fsTy + ty - 1;
+    const label k0 = label(blockIdx.z)*tz;
+    const label k1 = ::min(k0 + label(tz), L.nz);
+    const label nxy = L.nx*L.ny;
+    const bool inBlock = i >= 0 && i < L.nx && j >= 0 && j < L.ny;
+    const bool owned =
+        inBlock && tx >= 1 && tx <= fsTx && ty >= 1 && ty <= fsTy;
+
+    // The first colour's new value at (i, j, k) into plane k's slot
+    const auto firstColour = [&](const label k)
+    {
+        if (inBlock && ((i + j + k + first) & 1) == 0)
+        {
+            const label c = i + L.nx*(j + L.ny*k);
+            Real s = b[c];
+            if (!zeroGuess)
+            {
+                s -= neighbourSum(L, xIn, c, i, j, k);
+            }
+            p[k % 3][ty][tx] = s/L.D[c];
+        }
+    };
+
+    if (k0 > 0)
+    {
+        firstColour(k0 - 1);
+    }
+    firstColour(k0);
+    for (label k = k0; k < k1; k++)
+    {
+        if (k + 1 < L.nz)
+        {
+            firstColour(k + 1);
+        }
+        __syncthreads();
+        if (owned)
+        {
+            const label c = i + L.nx*(j + L.ny*k);
+            if (((i + j + k + first) & 1) == 0)
+            {
+                xOut[c] = p[k % 3][ty][tx];
+            }
+            else
+            {
+                const auto x = [&](const int di, const int dj, const int dk)
+                {
+                    return p[(k + dk + 3) % 3][ty + dj][tx + di];
+                };
+                Real s = b[c];
+                s -= neighbourSumAt(L, x, c, i, j, k);
+                xOut[c] = s/L.D[c];
+            }
+        }
+        __syncthreads();
+    }
+}
+
+
+template<class Real>
+void fullSweep
+(
+    const LevelPtrsT<Real> L,
+    const Real* xIn,
+    Real* xOut,
+    const Real* b,
+    const int first,
+    const bool zeroGuess,
+    const int tz,
+    cudaStream_t stream
+)
+{
+    const dim3 grid
+    (
+        (L.nx + fsTx - 1)/fsTx,
+        (L.ny + fsTy - 1)/fsTy,
+        (L.nz + tz - 1)/tz
+    );
+    const int slot =
+        kernelTiming::enabled()
+      ? kernelTiming::begin("linsolve::fullSweep", stream) : -1;
+    fullSweepKernel<<<grid, dim3(fsTx + 2, fsTy + 2), 0, stream>>>
+    (
+        L, xIn, xOut, b, first, zeroGuess, tz
+    );
+    GPUFV_CUDA_CHECK(cudaGetLastError());
+    if (slot >= 0)
+    {
+        kernelTiming::end(slot, stream);
+    }
 }
 
 
@@ -614,6 +762,9 @@ StructuredMg::StructuredMg(const label n[3])
     nK_ = envInt("GPUFV_GMG_KCYCLE", 0);
     useGraph_ = envInt("GPUFV_GMG_GRAPH", 1) != 0;
     fp32_ = envInt("GPUFV_GMG_FP32", 1) != 0;
+    fused_ = envInt("GPUFV_GMG_FUSED", 0) != 0;
+    fusedLevels_ = envInt("GPUFV_GMG_FUSED_LEVELS", 99);
+    fusedTz_ = std::max(envInt("GPUFV_GMG_FUSED_TZ", 8), 1);
 
     if (fp32_)
     {
@@ -623,6 +774,10 @@ StructuredMg::StructuredMg(const label n[3])
             L.u32.resize(3*std::size_t(L.n));
             L.x32.resize(L.n);
             L.b32.resize(L.n);
+            if (fused_)
+            {
+                L.x32b.resize(L.n);
+            }
         }
         coarsestInverse32_.resize(std::size_t(nc)*nc);
     }
@@ -752,7 +907,7 @@ void StructuredMg::cycle
 }
 
 
-void StructuredMg::cycle32
+float* StructuredMg::cycle32
 (
     const std::size_t level,
     float* x,
@@ -760,14 +915,18 @@ void StructuredMg::cycle32
     cudaStream_t stream
 )
 {
-    const Level& L = levels_[level];
+    Level& L = levels_[level];
     const LevelPtrsT<float> P = ptrs32(L, symmetric_);
 
     if (level + 1 == levels_.size())
     {
         denseSolve(coarsestInverse32_.data(), L.n, x, b, stream);
-        return;
+        return x;
     }
+
+    // The fused sweeps write the other buffer
+    const bool fused = fused_ && int(level) < fusedLevels_;
+    float* y = x == L.x32.data() ? L.x32b.data() : L.x32.data();
 
     if (nPre_ <= 0)
     {
@@ -778,20 +937,37 @@ void StructuredMg::cycle32
     }
     for (int s = 0; s < nPre_; s++)
     {
-        sweep(P, x, b, 0, s == 0, stream);
-        sweep(P, x, b, 1, false, stream);
+        if (fused)
+        {
+            fullSweep(P, x, y, b, 0, s == 0, fusedTz_, stream);
+            std::swap(x, y);
+        }
+        else
+        {
+            sweep(P, x, b, 0, s == 0, stream);
+            sweep(P, x, b, 1, false, stream);
+        }
     }
 
     Level& C = levels_[level + 1];
     restrictResidual(P, x, b, C.nx, C.ny, C.nz, C.b32.data(), stream);
-    cycle32(level + 1, C.x32.data(), C.b32.data(), stream);
-    prolong(P, x, C.nx, C.ny, C.x32.data(), float(scale_), stream);
+    const float* xc = cycle32(level + 1, C.x32.data(), C.b32.data(), stream);
+    prolong(P, x, C.nx, C.ny, xc, float(scale_), stream);
 
     for (int s = 0; s < nPost_; s++)
     {
-        sweep(P, x, b, 1, false, stream);
-        sweep(P, x, b, 0, false, stream);
+        if (fused)
+        {
+            fullSweep(P, x, y, b, 1, false, fusedTz_, stream);
+            std::swap(x, y);
+        }
+        else
+        {
+            sweep(P, x, b, 1, false, stream);
+            sweep(P, x, b, 0, false, stream);
+        }
     }
+    return x;
 }
 
 
@@ -809,8 +985,8 @@ void StructuredMg::applyDirect
     }
     Level& F = levels_[0];
     convert(F.n, r, F.b32.data(), stream);
-    cycle32(0, F.x32.data(), F.b32.data(), stream);
-    convert(F.n, F.x32.data(), w, stream);
+    const float* x = cycle32(0, F.x32.data(), F.b32.data(), stream);
+    convert(F.n, x, w, stream);
 }
 
 

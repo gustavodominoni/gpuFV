@@ -218,7 +218,13 @@ std::string report(const double nSteps)
         "share"
     );
     out += line;
-    const std::size_t nRows = std::min<std::size_t>(rows.size(), 50);
+    // GPUFV_KERNEL_TIMING_ROWS: rows listed (default 50)
+    std::size_t maxRows = 50;
+    if (const char* e = std::getenv("GPUFV_KERNEL_TIMING_ROWS"))
+    {
+        maxRows = std::strtoul(e, nullptr, 10);
+    }
+    const std::size_t nRows = std::min<std::size_t>(rows.size(), maxRows);
     for (std::size_t r = 0; r < nRows; r++)
     {
         const Totals& t = rows[r].second;
