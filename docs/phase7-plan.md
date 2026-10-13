@@ -348,3 +348,39 @@ Every batch was bitwise identical to `ab_ref_7bb49ec` (FP64 path) and between th
 **Where the time is:** p_rgh solve ~34 ms (FCG + FP32 V-cycle, already tuned); FP64-arithmetic-bound kernels ~35 ms (mulesCorrect 9.7, interfaceNormal 6.5, interfaceCompressionFlux 6.3, gaussGrad<1> 5.9, beamThermoSources 2.9); T solve 7.3 ms.
 
 **Decision for the user (unchanged, now more pressing):** milestone 1 (0.08 s/step) needs either FP32 arithmetic in the FP64-bound kernels (type A, §7a rule; start with interfaceNormal/compression flux/α gradient) or a datacenter GPU. A bitwise long shot: interfaceNormal divides three components by one denominator; one reciprocal plus an FMA correction per component can reproduce correctly rounded division, but that needs a careful proof and edge-case tests before use.
+
+## 12. FP32 arithmetic trial (v18, 2026-10-13, 36feb74)
+
+The user chose the FP32 route. `GPUFV_FP32_KERNELS` (bits, default 0 = the unchanged FP64 path) runs part of a kernel's arithmetic in FP32; inputs and outputs stay FP64 (type A):
+
+| Bit | Kernel | In FP32 |
+|---|---|---|
+| 1 | interfaceNormal | 1/(\|gradAlphaf\| + deltaN): no FP64 sqrt or division |
+| 2 | interfaceCompressionFlux | the vanLeer limiter (r, limiter, weight) and the compression term |
+| 4 | mulesCorrect, limiter iterations | float copies of phiCorr and the cell bounds/sums; float lambdas (runs without a tolerance) |
+
+The α gradient was dropped from the list: gaussGrad moves ~280 B/cell and runs near the bandwidth limit, so FP32 arithmetic does not help it (nor beamThermoSources, ~120 B/cell).
+
+**Default path:** bitwise vs `ab_ref_7bb49ec`, backends bitwise, oracle 14/14, all 5 gates pass.
+
+**With 7 (all three):**
+- Kernels: interfaceNormal 6.4 → 1.9, compression flux 6.2 → 2.8, MULES limiter 9.5 → 1.4 ms/step (22.0 → 6.1, −72%). Plain runs 0.143/0.144 → 0.129/0.135 s/step (about −8%).
+- 40 steps from 0.059: identical solver iterations, every solve at 1e-12; fields within ~1e-7 of FP64 (U 1e-6); α min −3e-14 (FP64 −6e-24), max unchanged; FP32 runs repeat bitwise.
+- 1 ms melt check: molten cells 5833 vs CPU 5809 (FP64 GPU 5810, FP32 V-cycle default 5812); depth and length equal, width +1 cell; peak T 3764.0 K vs 3726.7 (+1.0%; FP64 GPU +0.8%, default +0.4%); ε at 6 iterations 97.2% of steps (97.7% before); α min over the 1 ms −1.0e-10.
+- §7a: residuals and the ≥ 30% saving pass; the melt check is borderline (extents within one cell, but the molten-cell count drifts ~8× more than earlier variants and peak T sits on the 1% line), so the mode is not the default.
+
+**Bisect (1 ms melt check per subset, same restart from 0.058):**
+
+| Run | Molten cells | Peak T | Width / depth / length | ε at 6 iterations | α min |
+|---|---|---|---|---|---|
+| CPU (user's 6 ranks) | 5809 | 3726.7 K | 1.000 / 1.800 / 2.967 mm | – | – |
+| FP64 GPU (2026-10-09) | 5810 | +0.8% | within one cell | 97.7% | – |
+| Default, FP32 V-cycle (2026-10-09) | 5812 | +0.4% | within one cell | 97.7% | – |
+| bits 3 (interface) | 5810 | +0.87% | +1 cell / equal / equal | 97.7% | −2.2e-21 |
+| bits 4 (MULES limiter) | 5824 | +0.33% | +1 cell / +1 cell / equal | 96.7% | −6.4e-11 |
+| bits 7 (all) | 5833 | +1.0% | +1 cell / equal / equal | 97.2% | −1.0e-10 |
+
+- Peak T (one cell near the beam) moves by ±0.5% between variants that differ only in rounding, in no order of "more FP32" (bits 4 is the closest to the CPU), so it is noise at that level.
+- The molten-cell drift and the α undershoot (−1e-11 to −1e-10) come with the MULES bit; bits 3 matches the FP64 GPU's count (5810), its ε distribution and FP64-level α bounds.
+- **bits 3 passes §7a** (same residuals, interface kernels 12.6 → 4.7 ms/step = −63%, melt check within one cell, peak T inside 1%). Proposal: make 3 the default (as `GPUFV_GMG_FP32` was), after the standard batch with the s2 reference run at `GPUFV_FP32_KERNELS=0`. Saving about 8 ms/step.
+- **MULES limiter (bit 4):** stays opt-in. A safer variant: limiter sums in FP64 (or float lambdas rounded down, so the limited fluxes never exceed the bounds), keeping the float lambda storage that carries most of the 8 ms gain.
