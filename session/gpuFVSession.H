@@ -102,6 +102,12 @@ private:
     std::string workerError_;
     int workerErrorCode_ = 0;
 
+    // Held by the time loop while it steps, writes or applies commands (not
+    // while it waits in a pause), and by the API calls that read OpenFOAM
+    // or engine state (get_field, queries). Recursive, so an event callback
+    // on the loop thread may query. Lock order: stepMutex_ before mutex_.
+    mutable std::recursive_mutex stepMutex_;
+
     // OpenFOAM objects
     std::vector<std::string> argStorage_;
     std::vector<char*> argPtrs_;
@@ -134,12 +140,21 @@ private:
     label nOuterCorrectors_ = 1;
     double meshClosure_ = -1;
 
+    // The current step writes (scheduled or requested); set after
+    // runTime++, before the solver runs
+    bool writingThisStep_ = false;
+    // Time index whose write-time-only diagnostics are on the GPU
+    label diagnosticsTimeIndex_ = -1;
+
 
     // Private member functions
 
         void setState(gpufv_state s);
         gpufv_state state() const;
         void requireState(std::initializer_list<gpufv_state> allowed, const char* what) const;
+
+        //- READY and no asynchronous run active (before starting a loop)
+        void requireIdle(const char* what) const;
 
         void readFields();
         void prepareBoundaryCheckInputs();
@@ -152,7 +167,9 @@ private:
         bool transient() const;
 
         void processCommands();
-        void handleCommand(const nlohmann::json& command);
+        //- Apply one command and emit its acknowledgement; false if it was
+        //  rejected. Never throws on a malformed command.
+        bool handleCommand(const nlohmann::json& command);
         void waitWhilePaused();
 
         void syncFieldsToHost();
@@ -228,6 +245,14 @@ public:
         EventBus& events()
         {
             return events_;
+        }
+
+        //- Whether the current step writes its fields: OpenFOAM's
+        //  writeTime() or a requested write. Solver modules use it for
+        //  write-time-only diagnostics instead of runTime().writeTime().
+        bool writingThisStep() const
+        {
+            return writingThisStep_;
         }
 
         const std::vector<FieldEntry>& fields() const

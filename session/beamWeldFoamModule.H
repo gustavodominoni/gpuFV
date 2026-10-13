@@ -145,17 +145,10 @@ class beamWeldFoamSolver
         op(FieldOp::maxZero, "rhok.m", "rhok.x");
         op(FieldOp::oneMinus, "rhok", "rhok.m");
 
-        // Write time only (writeDiagnostics): nneps1 =
-        // grad(epsilon1)/(mag(grad(epsilon1)) + deltaN)
-        if (runTime_.writeTime())
+        // Write time only (writeDiagnostics)
+        if (session_.writingThisStep())
         {
-            fvc(Fvc::grad, "grad(epsilon1)", "epsilon1");
-            op(FieldOp::mag, "mag(grad(epsilon1))", "grad(epsilon1)");
-            op(FieldOp::scale, "gpuFV:deltaN", "gpuFV:one", nullptr, nullptr, deltaN_);
-            op(FieldOp::add, "mag(grad(epsilon1))+deltaN", "mag(grad(epsilon1))",
-                "gpuFV:deltaN");
-            op(FieldOp::divide, "nneps1", "grad(epsilon1)",
-                "mag(grad(epsilon1))+deltaN");
+            updateNneps1();
         }
 
         // The mask, DC, magGradAlpha, Marangoni, pVap
@@ -188,8 +181,24 @@ class beamWeldFoamSolver
         op(FieldOp::multiply, "ghf", "interpolate(epsilon1mask)", "gpuFV:g&Cf");
     }
 
-    //- heatSource.C's updateHeatSource at the current (new) time
-    void updateHeatSource()
+    //- Write-time diagnostic nneps1 =
+    //  grad(epsilon1)/(mag(grad(epsilon1)) + deltaN)
+    void updateNneps1()
+    {
+        using gpufv::Fvc;
+        using gpufv::FieldOp;
+        fvc(Fvc::grad, "grad(epsilon1)", "epsilon1");
+        op(FieldOp::mag, "mag(grad(epsilon1))", "grad(epsilon1)");
+        op(FieldOp::scale, "gpuFV:deltaN", "gpuFV:one", nullptr, nullptr, deltaN_);
+        op(FieldOp::add, "mag(grad(epsilon1))+deltaN", "mag(grad(epsilon1))",
+            "gpuFV:deltaN");
+        op(FieldOp::divide, "nneps1", "grad(epsilon1)",
+            "mag(grad(epsilon1))+deltaN");
+    }
+
+    //- heatSource.C's updateHeatSource at the current (new) time; the
+    //  BeamProfile diagnostic too when writing
+    void updateHeatSource(const bool profile)
     {
         using constant::mathematical::pi;
         const scalar t = runTime_.value();
@@ -212,7 +221,7 @@ class beamWeldFoamSolver
         c.a = HS_a_;
         c.YR = Y_R_;
         // BeamProfile at write times (writeDiagnostics)
-        c.profile = runTime_.writeTime() ? "BeamProfile" : nullptr;
+        c.profile = profile ? "BeamProfile" : nullptr;
         engine_.beamHeatSource(c);
     }
 
@@ -292,10 +301,12 @@ public:
         {
             unsupported("MELTING writeDiagnostics no");
         }
-        minTCorr_ = melting.lookupOrDefault<label>("minTempCorrector", 1);
-        maxTCorr_ = melting.lookupOrDefault<label>("maxTempCorrector", 100);
-        epsilonTol_ = melting.lookupOrDefault<scalar>("epsilonTolerance", 1e-9);
-        epsilonRel_ = melting.lookupOrDefault<scalar>("epsilonRelaxation", 1);
+        // Required, as in beamWeldFoam.C (a case without them fails on the
+        // CPU too)
+        minTCorr_ = melting.lookup<label>("minTempCorrector");
+        maxTCorr_ = melting.lookup<label>("maxTempCorrector");
+        epsilonTol_ = melting.lookup<scalar>("epsilonTolerance");
+        epsilonRel_ = melting.lookup<scalar>("epsilonRelaxation");
         latentLin_ =
             melting.lookupOrDefault<bool>("latentHeatLinearisation", true);
         evapLin_ =
@@ -488,7 +499,7 @@ public:
 
         fvc(gpufv::Fvc::grad, "gradAlpha1", alpha1Name_.c_str());
         updateProperties();
-        updateHeatSource();
+        updateHeatSource(session_.writingThisStep());
         mark("beam: properties, heat source");
     }
 
@@ -499,10 +510,22 @@ public:
         incompressibleVoFSolver::pressureCorrector();
 
         // Write time only (writeDiagnostics): Num_divU = fvc::div(phi)
-        if (runTime_.writeTime())
+        if (session_.writingThisStep())
         {
             fvc(gpufv::Fvc::div, "Num_divU", "phi");
         }
+    }
+
+    void prepareWrite() override
+    {
+        // A write between steps: the diagnostics from the current state.
+        // BeamProfile and Num_divU equal what a write step computes (same
+        // time, alpha and phi); nneps1 uses the current epsilon1, the one
+        // written with it (a write step uses the epsilon1 from before its
+        // temperature corrector)
+        updateNneps1();
+        updateHeatSource(true);
+        fvc(gpufv::Fvc::div, "Num_divU", "phi");
     }
 };
 

@@ -137,6 +137,7 @@ Re-measure after each item and append to `benchmarks/results.csv`.
 - **nsys under WSL2** may not trace everything (WDDM). Fallback: CUDA-event timers and `cudaProfilerStart/Stop` regions.
 - **The 30 W laptop GPU** throttles: log clocks and power during benchmarks (nvidia-smi showed 2175 MHz and 25 W during today's runs).
 - **FP32 multigrid** may stall at 1e-12 normalised residuals; the outer FP64 Krylov solver must carry the last digits. Test on the dumped systems first.
+- **FP32 V-cycle range (review, 2026-10-13).** `StructuredMg::applyDirect` rounds the FP64 residual straight to float, with no scaling. Fine at EB_3D_coarse's magnitudes, but a case with much smaller coefficients or residuals could underflow (float min normal ≈ 1.2e-38) and stall or break the FCG solve. Not seen so far. Way out: `GPUFV_GMG_FP32=0`. A fix would scale the residual by its max norm before the cast (changes the FP32 path's results, so it needs the §7a gates).
 - **Graphs and conditional nodes need CUDA ≥ 12.3.** The toolkit here is 12.4; check the driver's support (552.74).
 
 ## 7a. User's answers (2026-10-08, end of day)

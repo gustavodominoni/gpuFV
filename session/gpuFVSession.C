@@ -394,6 +394,41 @@ void Session::loadCase(const std::string& caseDir)
             {"command_file", commandChannel_.path()}
         }
     );
+
+    // Settings that run but where gpuFV differs from OpenFOAM
+    std::vector<std::pair<std::string, std::string>> warnings;
+    if (options_.functionObjects)
+    {
+        warnings.push_back
+        ({
+            "function_objects_stale_fields",
+            "function objects read the OpenFOAM fields, which gpuFV updates"
+            " only at write times: probes, fieldMinMax etc. report the last"
+            " written values between writes"
+        });
+    }
+    if (nOuterCorrectors_ > 1)
+    {
+        warnings.push_back
+        ({
+            "outer_correctors_unvalidated",
+            "PIMPLE nOuterCorrectors " + std::to_string(nOuterCorrectors_)
+          + ": gpuFV runs a fixed number of outer correctors (no"
+            " outerCorrectorResidualControl) and this path is not validated"
+            " against OpenFOAM"
+        });
+    }
+    for (const auto& w : warnings)
+    {
+        Info<< "gpuFV warning (" << w.first.c_str() << "): "
+            << w.second.c_str() << nl << endl;
+        m["warnings"].push_back({{"code", w.first}, {"message", w.second}});
+        events_.emit("warning", {{"code", w.first}, {"message", w.second}});
+    }
+    if (!warnings.empty())
+    {
+        manifest_.write();
+    }
 }
 
 
@@ -1139,70 +1174,109 @@ void Session::adjustDeltaT()
 }
 
 
+void Session::requireIdle(const char* what) const
+{
+    // Only READY may start a time loop: PAUSED means a loop is blocked in
+    // waitWhilePaused and would be stepped by two threads after resume
+    requireState({GPUFV_STATE_READY}, what);
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (workerActive_)
+    {
+        throw gpufv::Error
+        (
+            gpufv::ErrorCode::invalidState,
+            std::string(what) + ": an asynchronous run is in progress"
+        );
+    }
+}
+
+
 void Session::step(const long long n)
 {
-    requireState({GPUFV_STATE_READY, GPUFV_STATE_PAUSED}, "step");
+    requireIdle("step");
     runLoop(n);
 }
 
 
 void Session::run()
 {
-    requireState({GPUFV_STATE_READY, GPUFV_STATE_PAUSED}, "run");
+    requireIdle("run");
     runLoop(-1);
 }
 
 
 void Session::runAsync()
 {
-    requireState({GPUFV_STATE_READY, GPUFV_STATE_PAUSED}, "run_async");
-
-    if (worker_.joinable())
-    {
-        worker_.join();
-    }
+    requireState({GPUFV_STATE_READY}, "run_async");
 
     {
+        // Check and claim the worker in one critical section, so that two
+        // concurrent calls cannot both start a loop
         std::lock_guard<std::mutex> lock(mutex_);
+        if (workerActive_)
+        {
+            throw gpufv::Error
+            (
+                gpufv::ErrorCode::invalidState,
+                "run_async: an asynchronous run is in progress"
+            );
+        }
         workerActive_ = true;
         workerError_.clear();
         workerErrorCode_ = 0;
     }
 
-    worker_ = std::thread
-    (
-        [this]()
-        {
-            try
-            {
-                runLoop(-1);
-            }
-            catch (const gpufv::Error& e)
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                workerErrorCode_ = int(e.code());
-                workerError_ = e.what();
-            }
-            catch (const Foam::error& e)
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                workerErrorCode_ = GPUFV_ERR_OPENFOAM;
-                workerError_ = e.message();
-            }
-            catch (const std::exception& e)
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                workerErrorCode_ = GPUFV_ERR_INTERNAL;
-                workerError_ = e.what();
-            }
+    // The previous worker has finished (workerActive_ was false)
+    if (worker_.joinable())
+    {
+        worker_.join();
+    }
 
+    try
+    {
+        worker_ = std::thread
+        (
+            [this]()
             {
-                std::lock_guard<std::mutex> lock(mutex_);
-                workerActive_ = false;
+                try
+                {
+                    runLoop(-1);
+                }
+                catch (const gpufv::Error& e)
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    workerErrorCode_ = int(e.code());
+                    workerError_ = e.what();
+                }
+                catch (const Foam::error& e)
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    workerErrorCode_ = GPUFV_ERR_OPENFOAM;
+                    workerError_ = e.message();
+                }
+                catch (const std::exception& e)
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    workerErrorCode_ = GPUFV_ERR_INTERNAL;
+                    workerError_ = e.what();
+                }
+
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    workerActive_ = false;
+                }
+                cv_.notify_all();
             }
-            cv_.notify_all();
-        }
-    );
+        );
+    }
+    catch (...)
+    {
+        // The thread did not start: release the claim
+        std::lock_guard<std::mutex> lock(mutex_);
+        workerActive_ = false;
+        throw;
+    }
 }
 
 
@@ -1258,6 +1332,8 @@ void Session::runLoop(const long long nSteps)
 
     try
     {
+        std::unique_lock<std::recursive_mutex> stepLock(stepMutex_);
+
         if (!loopStarted_)
         {
             setInitialDeltaT();
@@ -1282,12 +1358,16 @@ void Session::runLoop(const long long nSteps)
         }
 
         setState(GPUFV_STATE_RUNNING);
+        stepLock.unlock();
 
         long long done = 0;
         for (;;)
         {
             processCommands();
             waitWhilePaused();
+
+            // Released at the end of the iteration, or on return/throw
+            stepLock.lock();
 
             bool stopNow, stopWrite;
             {
@@ -1330,6 +1410,8 @@ void Session::runLoop(const long long nSteps)
 
             timeStep();
             done++;
+
+            stepLock.unlock();
         }
     }
     catch (const gpufv::Error& e)
@@ -1361,6 +1443,21 @@ void Session::timeStep()
     adjustDeltaT();
     runTime++;
 
+    // Whether this step writes is known before the solver runs, as with
+    // OpenFOAM's writeNow (Time::operator++), so write-time-only
+    // diagnostics are computed for requested writes too
+    bool forceWrite;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        forceWrite = writeRequested_;
+        writeRequested_ = false;
+    }
+    writingThisStep_ = runTime.writeTime() || forceWrite;
+    if (writingThisStep_)
+    {
+        diagnosticsTimeIndex_ = runTime.timeIndex();
+    }
+
     Info<< "Time = " << runTime.userTimeName() << nl << endl;
 
     for (label outer = 0; outer < nOuterCorrectors_; outer++)
@@ -1374,14 +1471,8 @@ void Session::timeStep()
     solver_->postSolve();
     engine_->synchronize();
 
-    bool forceWrite;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        forceWrite = writeRequested_;
-        writeRequested_ = false;
-    }
-
-    const bool writing = runTime.writeTime() || forceWrite;
+    const bool writing = writingThisStep_;
+    writingThisStep_ = false;
     if (writing)
     {
         syncFieldsToHost();
@@ -1470,6 +1561,15 @@ void Session::syncFieldsToHost()
 
 void Session::writeNow()
 {
+    // A write between steps (stop with write, write at end): unless the
+    // step that ran was a write step, it did not compute the
+    // write-time-only diagnostics
+    if (solver_.valid() && runTime_->timeIndex() != diagnosticsTimeIndex_)
+    {
+        solver_->prepareWrite();
+        engine_->synchronize();
+        diagnosticsTimeIndex_ = runTime_->timeIndex();
+    }
     syncFieldsToHost();
     runTime_->writeNow();
     events_.emit
@@ -1517,6 +1617,7 @@ void Session::finishRun(const std::string& reason)
 
 void Session::failRun(const int code, const std::string& message)
 {
+    std::lock_guard<std::recursive_mutex> stepLock(stepMutex_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         snapshot_.last_error = code;
@@ -1627,10 +1728,20 @@ void Session::command(const std::string& jsonText)
 
     // Flow commands take effect immediately (thread-safe flags); the rest
     // are applied by the loop at the next step boundary
-    const std::string name = c.value("command", "");
+    const std::string name =
+        c.contains("command") && c["command"].is_string()
+      ? c["command"].get<std::string>()
+      : std::string();
     if (name == "pause" || name == "resume" || name == "stop")
     {
-        handleCommand(c);
+        if (!handleCommand(c))
+        {
+            throw gpufv::Error
+            (
+                gpufv::ErrorCode::invalidArgument,
+                "command '" + name + "' rejected (see the command event)"
+            );
+        }
         return;
     }
 
@@ -1644,6 +1755,9 @@ void Session::command(const std::string& jsonText)
 
 void Session::processCommands()
 {
+    // Commands may change OpenFOAM state (set_end_time)
+    std::lock_guard<std::recursive_mutex> stepLock(stepMutex_);
+
     std::vector<json> commands;
     if (commandChannel_.isOpen())
     {
@@ -1664,11 +1778,18 @@ void Session::processCommands()
 }
 
 
-void Session::handleCommand(const json& c)
+bool Session::handleCommand(const json& c)
 {
-    const std::string id = c.contains("id") ? c["id"].dump() : "null";
-    const std::string name = c.value("command", "");
-    const json args = c.value("args", json::object());
+    // Every field is type-checked: a malformed command (e.g. a typo in
+    // commands.jsonl during an overnight run) is rejected with an
+    // acknowledgement event and never throws into the time loop
+    const json id = c.is_object() && c.contains("id") ? c["id"] : json();
+    const json* nameValue =
+        c.is_object() && c.contains("command") ? &c["command"] : nullptr;
+    const std::string name =
+        nameValue && nameValue->is_string()
+      ? nameValue->get<std::string>()
+      : std::string();
 
     auto ack = [&](const bool accepted, const std::string& message)
     {
@@ -1676,64 +1797,103 @@ void Session::handleCommand(const json& c)
         (
             "command",
             {
-                {"id", c.contains("id") ? c["id"] : json()},
+                {"id", id},
                 {"command", name},
                 {"status", accepted ? "accepted" : "rejected"},
                 {"message", message}
             }
         );
+        if (!accepted)
+        {
+            Info<< "Command rejected: " << message << endl;
+        }
+        return accepted;
     };
 
+    if (!c.is_object())
+    {
+        return ack(false, "not a JSON object");
+    }
     if (c.contains("invalid"))
     {
-        ack(false, "not a JSON object: " + c["invalid"].get<std::string>());
-        return;
+        const json& line = c["invalid"];
+        return ack
+        (
+            false,
+            "not a JSON object: "
+          + (line.is_string() ? line.get<std::string>() : line.dump())
+        );
+    }
+    if (!nameValue || !nameValue->is_string())
+    {
+        return ack(false, "'command' must be a string");
     }
 
-    if (name == "pause")
+    json args = json::object();
+    if (c.contains("args"))
     {
-        pause();
-        ack(true, "");
-    }
-    else if (name == "resume")
-    {
-        resume();
-        ack(true, "");
-    }
-    else if (name == "stop")
-    {
-        stop(args.value("write", true));
-        ack(true, "");
-    }
-    else if (name == "write")
-    {
-        requestWrite();
-        ack(true, "");
-    }
-    else if (name == "set_end_time")
-    {
-        if (!args.contains("value") || !args["value"].is_number())
+        if (!c["args"].is_object())
         {
-            ack(false, "set_end_time needs args.value (number)");
-            return;
+            return ack(false, "'args' must be an object");
         }
-        if (!runTime_)
+        args = c["args"];
+    }
+
+    try
+    {
+        if (name == "pause")
         {
-            ack(false, "no case loaded");
-            return;
+            pause();
+            return ack(true, "");
         }
-        runTime_->setEndTime(args["value"].get<double>());
-        updateSnapshot();
-        ack(true, "");
+        else if (name == "resume")
+        {
+            resume();
+            return ack(true, "");
+        }
+        else if (name == "stop")
+        {
+            bool write = true;
+            if (args.contains("write"))
+            {
+                if (!args["write"].is_boolean())
+                {
+                    return ack(false, "stop: args.write must be true or false");
+                }
+                write = args["write"].get<bool>();
+            }
+            stop(write);
+            return ack(true, "");
+        }
+        else if (name == "write")
+        {
+            requestWrite();
+            return ack(true, "");
+        }
+        else if (name == "set_end_time")
+        {
+            if (!args.contains("value") || !args["value"].is_number())
+            {
+                return ack(false, "set_end_time needs args.value (number)");
+            }
+            if (!runTime_)
+            {
+                return ack(false, "no case loaded");
+            }
+            runTime_->setEndTime(args["value"].get<double>());
+            updateSnapshot();
+            return ack(true, "");
+        }
+        else if (name == "status")
+        {
+            events_.emit("status", statusJson());
+            return ack(true, "");
+        }
+        return ack(false, "unknown command '" + name + "'");
     }
-    else if (name == "status")
+    catch (const json::exception& e)
     {
-        events_.emit("status", statusJson());
-        ack(true, "");
-    }
-    else
-    {
-        ack(false, "unknown command '" + name + "'");
+        return ack(false, std::string("malformed command: ") + e.what());
     }
 }
 
@@ -1948,9 +2108,16 @@ std::string Session::query(const std::string& what) const
     json j;
     if (what == "status")
     {
+        // From the lock-free snapshot
         j = statusJson();
+        return j.dump();
     }
-    else if (what == "mesh")
+
+    // The other queries read OpenFOAM objects, the engine or the manifest,
+    // which the loop changes while it steps: wait for a step boundary
+    std::lock_guard<std::recursive_mutex> stepLock(stepMutex_);
+
+    if (what == "mesh")
     {
         requireState
         (
@@ -1995,6 +2162,15 @@ void Session::getField
     const std::size_t n
 )
 {
+    requireState
+    (
+        {GPUFV_STATE_READY, GPUFV_STATE_PAUSED, GPUFV_STATE_FINISHED},
+        "get_field"
+    );
+
+    // A resume between the check and the download must not let the loop
+    // write the field while it is copied: hold the step lock and check again
+    std::lock_guard<std::recursive_mutex> stepLock(stepMutex_);
     requireState
     (
         {GPUFV_STATE_READY, GPUFV_STATE_PAUSED, GPUFV_STATE_FINISHED},

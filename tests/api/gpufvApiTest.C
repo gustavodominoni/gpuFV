@@ -225,6 +225,26 @@ int main(int argc, char* argv[])
     CHECK(gpufv_session_get_field(s, "Temperature", T1.data(), T1.size()) == GPUFV_OK);
     CHECK(T0 == T1);
 
+    // No second time loop while one is paused (it would step the same
+    // engine from two threads after resume; run_async used to hang)
+    CHECK(gpufv_session_step(s, 1) == GPUFV_ERR_INVALID_STATE);
+    CHECK(gpufv_session_run(s) == GPUFV_ERR_INVALID_STATE);
+    CHECK(gpufv_session_run_async(s) == GPUFV_ERR_INVALID_STATE);
+    CHECK(stateOf(s) == GPUFV_STATE_PAUSED);
+
+    // A badly typed flow command through the API: an error code, the run
+    // goes on
+    CHECK
+    (
+        gpufv_session_command
+        (
+            s, R"({"id": "api-2", "command": "stop", "args": {"write": "yes"}})"
+        )
+     == GPUFV_ERR_INVALID_ARGUMENT
+    );
+    CHECK(std::string(gpufv_last_error(s)).find("rejected") != std::string::npos);
+    CHECK(stateOf(s) == GPUFV_STATE_PAUSED);
+
     // Write request through a JSON command, then resume
     CHECK
     (
@@ -242,7 +262,24 @@ int main(int argc, char* argv[])
     appendCommand(commandFile, {{"id", "file-2"}, {"command", "resume"}});
     CHECK(waitForState(s, GPUFV_STATE_RUNNING, 10));
     appendCommand(commandFile, {{"id", "file-3"}, {"command", "frobnicate"}});
+
+    // Badly typed lines in the command file: rejected, the run survives
+    appendCommand
+    (
+        commandFile,
+        {{"id", "file-4"}, {"command", "stop"}, {"args", {{"write", "yes"}}}}
+    );
+    appendCommand(commandFile, {{"id", "file-5"}, {"command", "write"}, {"args", 5}});
+    appendCommand(commandFile, {{"id", "file-6"}, {"command", 5}});
+    appendCommand(commandFile, {{"id", "file-7"}, {"invalid", 3}});
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(stateOf(s) == GPUFV_STATE_RUNNING);
+
+    // Queries that read OpenFOAM state while running (wait for a step
+    // boundary)
+    CHECK(query(s, "case").value("solver", "") == "none");
+    CHECK(query(s, "run").value("status", "") == "running");
+    CHECK(query(s, "fields").is_array());
 
     // Stop with a final write
     CHECK(gpufv_session_stop(s, 1) == GPUFV_OK);
@@ -265,6 +302,11 @@ int main(int argc, char* argv[])
     CHECK(accepted.count("file-1") == 1);
     CHECK(accepted.count("file-2") == 1);
     CHECK(rejected.count("file-3") == 1);
+    CHECK(rejected.count("api-2") == 1);
+    CHECK(rejected.count("file-4") == 1);
+    CHECK(rejected.count("file-5") == 1);
+    CHECK(rejected.count("file-6") == 1);
+    CHECK(rejected.count("file-7") == 1);
 
     // Writes: the requested one and the final forced one
     const std::vector<json> writes = eventsOf(events, "write");

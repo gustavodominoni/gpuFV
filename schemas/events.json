@@ -10,7 +10,8 @@
     "seq": {"type": "integer", "minimum": 1, "description": "Contiguous sequence number within a session"},
     "type": {
       "enum": ["case_loaded", "initialized", "check", "state", "run_started",
-               "step", "write", "command", "status", "run_finished", "error"]
+               "step", "write", "command", "status", "run_finished", "error",
+               "warning"]
     },
     "wall_time": {"type": "number", "description": "Unix time in seconds"}
   },
@@ -80,6 +81,13 @@
       "then": {
         "required": ["code", "message"],
         "properties": {"code": {"$ref": "#/$defs/errorCode"}}
+      }
+    },
+    {
+      "if": {"properties": {"type": {"const": "warning"}}},
+      "then": {
+        "required": ["code", "message"],
+        "properties": {"code": {"type": "string", "description": "Stable warning id, e.g. function_objects_stale_fields, outer_correctors_unvalidated"}}
       }
     }
   ],

@@ -68,6 +68,13 @@ public:
     virtual void postSolve()
     {}
 
+    //- Before a write between steps (stop with write, write at end):
+    //  compute the write-time-only diagnostics from the current state.
+    //  During a write step they are computed in the step itself
+    //  (Session::writingThisStep()).
+    virtual void prepareWrite()
+    {}
+
     //- Solver-specific data for the per-step event (Courant numbers,
     //  residuals, ...)
     virtual nlohmann::json stepInfo() const

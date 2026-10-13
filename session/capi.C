@@ -119,8 +119,15 @@ const char* gpufv_last_error(const gpufv_session* session)
     {
         return "invalid session";
     }
-    std::lock_guard<std::mutex> lock(session->errorMutex);
-    return session->lastError.c_str();
+    // A per-thread copy: another thread's failure may replace lastError
+    // while the caller reads the returned text. Valid until this thread's
+    // next gpufv_last_error call.
+    thread_local std::string copy;
+    {
+        std::lock_guard<std::mutex> lock(session->errorMutex);
+        copy = session->lastError;
+    }
+    return copy.c_str();
 }
 
 

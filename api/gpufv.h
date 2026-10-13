@@ -13,8 +13,12 @@
  *    exchanged as UTF-8 JSON text; the schemas are in schemas/.
  *  - A session runs one OpenFOAM case on one GPU. Calls on one session must
  *    not be made concurrently from several threads, except: get_status,
- *    command, pause, resume, stop and request_write, which are safe while an
- *    asynchronous run is in progress.
+ *    command, pause, resume, stop, request_write, query, get_field and
+ *    last_error, which are safe while an asynchronous run is in progress.
+ *    query (other than "status") and get_field wait for the current step to
+ *    finish; get_field is rejected unless the run is paused or not running.
+ *  - step, run and run_async start a time loop only from the READY state
+ *    (not while another loop is running or paused).
  *  - Event callbacks run on the solver thread: keep them short.
  */
 
@@ -91,7 +95,11 @@ gpufv_code gpufv_session_create(gpufv_session** session);
 /* Stops a running session if needed and releases everything */
 void gpufv_session_destroy(gpufv_session* session);
 
-/* Message of the most recent failure on this session ("" if none) */
+/*
+ * Message of the most recent failure on this session ("" if none). The
+ * text is a copy owned by the calling thread, valid until that thread calls
+ * gpufv_last_error again.
+ */
 const char* gpufv_last_error(const gpufv_session* session);
 
 /*
