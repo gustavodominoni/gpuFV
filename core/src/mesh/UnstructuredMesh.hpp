@@ -14,6 +14,24 @@
 namespace gpufv
 {
 
+//- Kernels that run part of their arithmetic in FP32 (GPUFV_FP32_KERNELS,
+//  a sum of these bits; 0, the default, is the FP64 path). Inputs and
+//  outputs stay FP64; results move by about float round-off (type A).
+namespace Fp32Kernel
+{
+    //- interfaceNormal: 1/(|gradAlphaf| + deltaN) in FP32
+    constexpr unsigned interfaceNormal = 1;
+
+    //- interfaceCompressionFlux: the vanLeer limiter and the compression
+    //  term in FP32
+    constexpr unsigned compressionFlux = 2;
+
+    //- mulesCorrect: the limiter iterations (lambdas, limited flux sums)
+    //  in FP32 (iterations without a tolerance only)
+    constexpr unsigned mulesLimiter = 4;
+}
+
+
 //- Raw device pointers of the mesh, passed by value to kernels
 struct MeshPtrs
 {
@@ -21,6 +39,9 @@ struct MeshPtrs
     label nInternalFaces = 0;
     label nFaces = 0;
     label nBoundaryFaces = 0;
+
+    //- Fp32Kernel bits of the engine (GPUFV_FP32_KERNELS)
+    unsigned fp32 = 0;
 
     const label* owner = nullptr;              //!< [nFaces]
     const label* neighbour = nullptr;          //!< [nInternalFaces]
@@ -151,6 +172,7 @@ class UnstructuredMesh
     std::unique_ptr<Columns> columns_;
     label solutionD_[3] = {1, 1, 1};
     bool hasEmptyPatches_ = false;
+    unsigned fp32_ = 0;
 
     // Device data
     DeviceBuffer<label> owner_;
@@ -229,6 +251,12 @@ public:
     }
 
     MeshPtrs ptrs() const;
+
+    //- Fp32Kernel bits passed to the kernels in ptrs()
+    void setFp32Kernels(const unsigned bits)
+    {
+        fp32_ = bits;
+    }
 
     const std::vector<label>& hostOwner() const
     {

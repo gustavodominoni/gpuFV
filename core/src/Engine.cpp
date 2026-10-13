@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 
@@ -135,6 +136,12 @@ EngineImpl::EngineImpl(const EngineOptions& options)
           + " does not exist (" + std::to_string(nDevices)
           + " device(s) found)"
         );
+    }
+
+    // Kernels with FP32 arithmetic (Fp32Kernel bits, e.g. 7 for all)
+    if (const char* e = std::getenv("GPUFV_FP32_KERNELS"))
+    {
+        fp32Kernels_ = unsigned(std::strtoul(e, nullptr, 0));
     }
 
     GPUFV_CUDA_CHECK(cudaSetDevice(device_));
@@ -347,6 +354,7 @@ void EngineImpl::setMesh(const MeshView& view)
     {
         mesh->enableStructured();
     }
+    mesh->setFp32Kernels(fp32Kernels_);
     mesh_ = std::move(mesh);
 }
 

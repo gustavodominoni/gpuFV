@@ -32,6 +32,10 @@ class EngineImpl
 {
     int device_ = 0;
     MeshBackend meshBackend_ = MeshBackend::unstructured;
+
+    //- Fp32Kernel bits (GPUFV_FP32_KERNELS; 0: the FP64 path)
+    unsigned fp32Kernels_ = 0;
+
     cudaStream_t stream_ = nullptr;
     DeviceInfo info_;
 

@@ -482,68 +482,141 @@ void interfaceCompressionFlux
     const label nB = m.nBoundaryFaces;
     const bool withFlux = A.flux.in != nullptr;
 
-    parallelForInternalFaces
-    (
-        m,
-        [=] __device__ (const label f, const label own, const label nei)
-        {
-            const scalar phiF = A.phi.in[f];
-            const scalar vP = A.alpha[own];
-            const scalar vN = A.alpha[nei];
-
-            // schemeWeights (vanLeer)
-            const scalar gradcP[3] =
-                {A.grad[own], A.grad[nC + own], A.grad[2*nC + own]};
-            const scalar gradcN[3] =
-                {A.grad[nei], A.grad[nC + nei], A.grad[2*nC + nei]};
-            const scalar d[3] =
+    if (m.fp32 & Fp32Kernel::compressionFlux)
+    {
+        // The same face values with the vanLeer limiter (r, the limiter and
+        // the weight) and the compression term in FP32: within about 1e-7
+        // of the jump across the face of the FP64 path's values
+        const float cAlpha = float(A.cAlpha);
+        parallelForInternalFaces
+        (
+            m,
+            [=] __device__ (const label f, const label own, const label nei)
             {
-                m.Cx[nei] - m.Cx[own],
-                m.Cy[nei] - m.Cy[own],
-                m.Cz[nei] - m.Cz[own]
-            };
-            const scalar r = nvdtvdR(phiF, vP, vN, gradcP, gradcN, d);
-            // r <= 0 (r is never -inf): r + |r| is +0 and lim = +0 without
-            // the division (the same bits)
-            const scalar lim =
-                (r <= 0) ? 0.0 : (r + ofMag(r))/(1 + ofMag(r));
-            const scalar wv =
-                fmaOF(lim, m.weights[f], (1.0 - lim)*ofPos0(phiF));
+                const scalar phiF = A.phi.in[f];
+                const scalar vP = A.alpha[own];
+                const scalar vN = A.alpha[nei];
+                const scalar dv = vP - vN;
 
-            // interpolate (fused) with the vanLeer weights
-            scalar x = fmaOF(wv, vP - vN, vN);
+                // NVDTVD::r from the upwind cell's gradient: the dot
+                // product in FP64, the rest in FP32 (where gradf underflows
+                // in float, the limited part of the face value, w*(vP - vN),
+                // is negligible)
+                const label u = phiF > 0 ? own : nei;
+                const scalar d[3] =
+                {
+                    m.Cx[nei] - m.Cx[own],
+                    m.Cy[nei] - m.Cy[own],
+                    m.Cz[nei] - m.Cz[own]
+                };
+                const scalar gc[3] =
+                    {A.grad[u], A.grad[nC + u], A.grad[2*nC + u]};
+                const float gradcf = float(dot(d, gc));
+                const float gradf = float(vN - vP);
+                const float r =
+                    fabsf(gradcf) >= 1000*fabsf(gradf)
+                  ? float
+                    (
+                        2*1000*(gradcf >= 0 ? 1 : -1)*(gradf >= 0 ? 1 : -1)
+                      - 1
+                    )
+                  : 2*(gradcf/gradf) - 1;
+                const float lim =
+                    (r <= 0) ? 0.0f : (r + fabsf(r))/(1 + fabsf(r));
+                const float wv =
+                    lim*float(m.weights[f])
+                  + (1 - lim)*(phiF >= 0 ? 1.0f : 0.0f);
+                scalar x = fmaOF(scalar(wv), dv, vN);
 
-            // vff: the linear interpolate
-            const scalar wl = m.weights[f];
-            const scalar v =
-                A.fusedLinear ? fmaOF(wl, vP - vN, vN) : wl*(vP - vN) + vN;
+                // vfc = cAlpha*sign(phi)*vff*(1 - vff)*nHatf/magSf with the
+                // linear vff in FP64
+                const float v = float(fmaOF(m.weights[f], dv, vN));
+                const float c =
+                    cAlpha*(phiF >= 0 ? 1.0f : -1.0f)*v*(1 - v)
+                   *(float(A.nHatf[f])/float(m.magSf[f]));
+                x = x + scalar(c);
+                x = (x > 0.0) ? x : 0.0;
+                x = (x < 1.0) ? x : 1.0;
+                A.result.in[f] = x;
 
-            // vfc = cAlpha*sign(phi)*vff*(1 - vff)*nHatf/magSf, then
-            // (x + vfc).maxMin(0, 1) (EngineImpl::interfaceCompression)
-            scalar c = __dmul_rn(A.cAlpha, phiF >= 0 ? 1.0 : -1.0);
-            c = __dmul_rn(c, v);
-            c = __dmul_rn(c, 1.0 - v);
-            c = __dmul_rn(c, A.nHatf[f]);
-            // Away from the interface c is a signed zero, and c/|Sf| is c
-            const scalar magSf = m.magSf[f];
-            if (!(c == 0 && magSf > 0 && ::isfinite(magSf)))
+                if (withFlux)
+                {
+                    const scalar un = __dmul_rn(phiF, x);
+                    A.flux.in[f] = un;
+                    A.corr.in[f] = un - A.base.in[f];
+                }
+            },
+            stream
+        );
+    }
+    else
+    {
+        parallelForInternalFaces
+        (
+            m,
+            [=] __device__ (const label f, const label own, const label nei)
             {
-                c = c/magSf;
-            }
-            x = __dadd_rn(x, c);
-            x = (x > 0.0) ? x : 0.0;
-            x = (x < 1.0) ? x : 1.0;
-            A.result.in[f] = x;
+                const scalar phiF = A.phi.in[f];
+                const scalar vP = A.alpha[own];
+                const scalar vN = A.alpha[nei];
 
-            if (withFlux)
-            {
-                const scalar un = __dmul_rn(phiF, x);
-                A.flux.in[f] = un;
-                A.corr.in[f] = un - A.base.in[f];
-            }
-        },
-        stream
-    );
+                // schemeWeights (vanLeer)
+                const scalar gradcP[3] =
+                    {A.grad[own], A.grad[nC + own], A.grad[2*nC + own]};
+                const scalar gradcN[3] =
+                    {A.grad[nei], A.grad[nC + nei], A.grad[2*nC + nei]};
+                const scalar d[3] =
+                {
+                    m.Cx[nei] - m.Cx[own],
+                    m.Cy[nei] - m.Cy[own],
+                    m.Cz[nei] - m.Cz[own]
+                };
+                const scalar r = nvdtvdR(phiF, vP, vN, gradcP, gradcN, d);
+                // r <= 0 (r is never -inf): r + |r| is +0 and lim = +0
+                // without the division (the same bits)
+                const scalar lim =
+                    (r <= 0) ? 0.0 : (r + ofMag(r))/(1 + ofMag(r));
+                const scalar wv =
+                    fmaOF(lim, m.weights[f], (1.0 - lim)*ofPos0(phiF));
+
+                // interpolate (fused) with the vanLeer weights
+                scalar x = fmaOF(wv, vP - vN, vN);
+
+                // vff: the linear interpolate
+                const scalar wl = m.weights[f];
+                const scalar v =
+                    A.fusedLinear
+                  ? fmaOF(wl, vP - vN, vN)
+                  : wl*(vP - vN) + vN;
+
+                // vfc = cAlpha*sign(phi)*vff*(1 - vff)*nHatf/magSf, then
+                // (x + vfc).maxMin(0, 1) (EngineImpl::interfaceCompression)
+                scalar c = __dmul_rn(A.cAlpha, phiF >= 0 ? 1.0 : -1.0);
+                c = __dmul_rn(c, v);
+                c = __dmul_rn(c, 1.0 - v);
+                c = __dmul_rn(c, A.nHatf[f]);
+                // Away from the interface c is a signed zero, and c/|Sf|
+                // is c
+                const scalar magSf = m.magSf[f];
+                if (!(c == 0 && magSf > 0 && ::isfinite(magSf)))
+                {
+                    c = c/magSf;
+                }
+                x = __dadd_rn(x, c);
+                x = (x > 0.0) ? x : 0.0;
+                x = (x < 1.0) ? x : 1.0;
+                A.result.in[f] = x;
+
+                if (withFlux)
+                {
+                    const scalar un = __dmul_rn(phiF, x);
+                    A.flux.in[f] = un;
+                    A.corr.in[f] = un - A.base.in[f];
+                }
+            },
+            stream
+        );
+    }
 
     parallelFor
     (

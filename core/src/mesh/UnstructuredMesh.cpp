@@ -290,6 +290,7 @@ MeshPtrs UnstructuredMesh::ptrs() const
     p.nInternalFaces = summary_.nInternalFaces;
     p.nFaces = summary_.nFaces;
     p.nBoundaryFaces = summary_.nBoundaryFaces;
+    p.fp32 = fp32_;
 
     p.owner = owner_.data();
     p.neighbour = neighbour_.data();

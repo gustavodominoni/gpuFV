@@ -67,6 +67,31 @@ __device__ inline scalar clampedRatio(const scalar num, const scalar den)
 }
 
 
+//- ofMinS and clampedRatio in FP32 (Fp32Kernel::mulesLimiter)
+__device__ inline float ofMinF(const float a, const float b)
+{
+    return (a < b) ? a : b;
+}
+
+__device__ inline float clampedRatioF(const float num, const float den)
+{
+    if (den > 0 && ::isfinite(den))
+    {
+        if (num >= den)
+        {
+            return 1.0f;
+        }
+        if (num <= 0)
+        {
+            return 0.0f;
+        }
+    }
+    const float r = num/den;
+    const float rMin = (r < 1.0f) ? r : 1.0f;
+    return (rMin > 0.0f) ? rMin : 0.0f;
+}
+
+
 //- calculateK's (gradAlphaf/(mag(gradAlphaf) + deltaN)) & Sf of one face:
 //  tail is the scalar epilogue's form of the contiguous loops (see
 //  EngineImpl::interfaceNormal)
@@ -89,6 +114,21 @@ __device__ inline scalar normalFlux
     const scalar den = __dadd_rn(::sqrt(ms), deltaN);
     const scalar n[3] = {v[0]/den, v[1]/den, v[2]/den};
     return tail ? fv::dot(n, s) : fv::dotSeq(n, s);
+}
+
+
+//- normalFlux with 1/(mag(v) + deltaN) in FP32 (Fp32Kernel::
+//  interfaceNormal): (v & s) times the float reciprocal, about 1e-7
+//  relative from the FP64 value (no sqrt or division in FP64)
+__device__ inline scalar normalFluxFp32
+(
+    const scalar* v,
+    const scalar* s,
+    const float deltaN
+)
+{
+    const float mag = sqrtf(float(fv::dotSeq(v, v)));
+    return fv::dotSeq(v, s)*scalar(1.0f/(mag + deltaN));
 }
 
 
@@ -1021,6 +1061,19 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
     scalar* dB = dIn + nI;
     int passes = 0;
 
+    // Fp32Kernel::mulesLimiter (iterations without a tolerance): the first
+    // pass below in FP64, its cell bounds and flux sums and the internal
+    // faces' phiCorr rounded to float, then the limiter iterations in FP32
+    // (float lambdas)
+    const bool fp32 = !(tol > 0) && (m.fp32 & Fp32Kernel::mulesLimiter);
+    fv::ScratchPool::Handle hF =
+        scratch_.acquire(fp32 ? (8*std::size_t(n) + nI)/2 + 1 : 1);
+    float* psiMaxnF = reinterpret_cast<float*>(hF.data());
+    float* psiMinnF = psiMaxnF + n;
+    float* sumPhipF = psiMinnF + n;
+    float* mSumPhimF = sumPhipF + n;
+    float* pcF = mSumPhimF + 5*std::size_t(n);  // after 4 lambda arrays
+
     // limitCorr: lambda = 1; MULES::limiter, local bounds (globalBounds no):
     // per cell, its faces in ascending order as OpenFOAM's face loops reach
     // it (internal faces, then the patches in order)
@@ -1043,6 +1096,10 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
                     pmax = ofMaxS(pmax, psi[nb]);
                     pmin = ofMinS(pmin, psi[nb]);
                     const scalar pc = pcIn[f];
+                    if (fp32 && own)
+                    {
+                        pcF[f] = float(pc);
+                    }
                     if (own)
                     {
                         if (pc > 0) sp += pc; else ms -= pc;
@@ -1075,10 +1132,24 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
             // operations, not fused
             const scalar V = m.V[c];
             const scalar SuCorr = __dmul_rn(__dmul_rn(V, rDeltaT), psi[c]);
-            psiMaxn[c] = __dsub_rn(__dmul_rn(V, __dmul_rn(rDeltaT, pmax)), SuCorr);
-            psiMinn[c] = __dsub_rn(SuCorr, __dmul_rn(V, __dmul_rn(rDeltaT, pmin)));
-            sumPhip[c] = sp;
-            mSumPhim[c] = ms;
+            const scalar maxn =
+                __dsub_rn(__dmul_rn(V, __dmul_rn(rDeltaT, pmax)), SuCorr);
+            const scalar minn =
+                __dsub_rn(SuCorr, __dmul_rn(V, __dmul_rn(rDeltaT, pmin)));
+            if (fp32)
+            {
+                psiMaxnF[c] = float(maxn);
+                psiMinnF[c] = float(minn);
+                sumPhipF[c] = float(sp);
+                mSumPhimF[c] = float(ms);
+            }
+            else
+            {
+                psiMaxn[c] = maxn;
+                psiMinn[c] = minn;
+                sumPhip[c] = sp;
+                mSumPhim[c] = ms;
+            }
         },
         stream_
     );
@@ -1091,8 +1162,116 @@ int EngineImpl::mulesCorrect(const MulesCall& call)
     // values in the same order as the face-array passes below.
     const bool singlePass = !(tol > 0);
     fv::ScratchPool::Handle hPrev =
-        scratch_.acquire(singlePass ? 2*std::size_t(n) : 1);
-    if (singlePass)
+        scratch_.acquire(singlePass && !fp32 ? 2*std::size_t(n) : 1);
+    if (fp32)
+    {
+        // The single-pass iterations below in FP32: rootVSmall becomes the
+        // smallest normal float (a zero sum still gives a 0 or 1 lambda)
+        float* lmBuf[2] = {mSumPhimF + n, mSumPhimF + 2*std::size_t(n)};
+        float* lpBuf[2] =
+            {mSumPhimF + 3*std::size_t(n), mSumPhimF + 4*std::size_t(n)};
+        const float rootVSmallF = std::numeric_limits<float>::min();
+        const int nIter = call.nLimiterIter;
+
+        for (int j = 0; j < nIter; j++)
+        {
+            const float* lmOld = lmBuf[(j + 1) % 2];
+            const float* lpOld = lpBuf[(j + 1) % 2];
+            float* lmNew = lmBuf[j % 2];
+            float* lpNew = lpBuf[j % 2];
+            parallelFor
+            (
+                n,
+                [=] __device__ (const label c)
+                {
+                    float slp = 0;
+                    float mslm = 0;
+                    if (j > 0)
+                    {
+                        forEachCellFaceNb
+                        (
+                            m, c,
+                            [&](const label f, const bool own, const label nb)
+                        {
+                            if (f < nI)
+                            {
+                                const label o = own ? c : nb;
+                                const label ne = own ? nb : c;
+                                const float pc = pcF[f];
+                                const float l =
+                                    pc > 0
+                                  ? ofMinF(lpOld[o], lmOld[ne])
+                                  : ofMinF(lmOld[o], lpOld[ne]);
+                                const float q = l*pc;
+                                if (own)
+                                {
+                                    if (q > 0) slp += q; else mslm -= q;
+                                }
+                                else
+                                {
+                                    if (q > 0) mslm += q; else slp -= q;
+                                }
+                            }
+                            else
+                            {
+                                const label b = f - nI;
+                                const float l =
+                                    bdB[b] + pcB[b] > smallSqr
+                                  ? (pcB[b] > 0 ? lpOld[c] : lmOld[c])
+                                  : 1.0f;
+                                const float q = l*float(pcB[b]);
+                                if (q > 0) slp += q; else mslm -= q;
+                            }
+                        });
+                    }
+                    const float numM = j > 0 ? slp + psiMaxnF[c] : psiMaxnF[c];
+                    const float numP = j > 0 ? mslm + psiMinnF[c] : psiMinnF[c];
+                    lmNew[c] = clampedRatioF(numM, mSumPhimF[c] + rootVSmallF);
+                    lpNew[c] = clampedRatioF(numP, sumPhipF[c] + rootVSmallF);
+                },
+                stream_
+            );
+        }
+        passes = nIter;
+
+        // phiCorr *= lambda with the last iteration's lambdas (1 without
+        // iterations)
+        const float* lmLast = nIter > 0 ? lmBuf[(nIter - 1) % 2] : nullptr;
+        const float* lpLast = nIter > 0 ? lpBuf[(nIter - 1) % 2] : nullptr;
+        parallelForInternalFaces
+        (
+            m,
+            [=] __device__ (const label f, const label own, const label nei)
+            {
+                const float l =
+                    !lmLast ? 1.0f
+                  : pcIn[f] > 0
+                  ? ofMinF(lpLast[own], lmLast[nei])
+                  : ofMinF(lmLast[own], lpLast[nei]);
+                pcIn[f] = __dmul_rn(pcIn[f], scalar(l));
+            },
+            stream_
+        );
+        parallelFor
+        (
+            nB,
+            [=] __device__ (const label b)
+            {
+                if (m.boundaryFaceEmpty[b])
+                {
+                    return;
+                }
+                const label c = m.owner[nI + b];
+                const float l =
+                    lmLast && bdB[b] + pcB[b] > smallSqr
+                  ? (pcB[b] > 0 ? lpLast[c] : lmLast[c])
+                  : 1.0f;
+                pcB[b] = __dmul_rn(pcB[b], scalar(l));
+            },
+            stream_
+        );
+    }
+    else if (singlePass)
     {
         scalar* lmBuf[2] = {lambdam, hPrev.data()};
         scalar* lpBuf[2] = {lambdap, hPrev.data() + n};
@@ -1572,6 +1751,8 @@ int EngineImpl::interfaceNormal(const InterfaceNormalCall& call)
     scalar* rIn = R.internal.data();
     scalar* rB = R.boundary.data();
     const bool oddInternal = nI % 2 == 1;
+    const bool fp32 = (m.fp32 & Fp32Kernel::interfaceNormal) != 0;
+    const float deltaNf = float(deltaN);
 
     if (linear)
     {
@@ -1590,7 +1771,10 @@ int EngineImpl::interfaceNormal(const InterfaceNormalCall& call)
                     v[d] = fv::fmaOF(w, vP - vN, vN);
                 }
                 const scalar s[3] = {m.Sfx[f], m.Sfy[f], m.Sfz[f]};
-                rIn[f] = normalFlux(v, s, oddInternal && f == nI - 1, deltaN);
+                rIn[f] =
+                    fp32
+                  ? normalFluxFp32(v, s, deltaNf)
+                  : normalFlux(v, s, oddInternal && f == nI - 1, deltaN);
             },
             stream_
         );
@@ -1604,7 +1788,10 @@ int EngineImpl::interfaceNormal(const InterfaceNormalCall& call)
             {
                 const scalar v[3] = {gIn[f], gIn[nI + f], gIn[2*nI + f]};
                 const scalar s[3] = {m.Sfx[f], m.Sfy[f], m.Sfz[f]};
-                rIn[f] = normalFlux(v, s, oddInternal && f == nI - 1, deltaN);
+                rIn[f] =
+                    fp32
+                  ? normalFluxFp32(v, s, deltaNf)
+                  : normalFlux(v, s, oddInternal && f == nI - 1, deltaN);
             },
             stream_
         );
@@ -1622,7 +1809,10 @@ int EngineImpl::interfaceNormal(const InterfaceNormalCall& call)
             const scalar v[3] = {gB[b], gB[nB + b], gB[2*nB + b]};
             const label f = nI + b;
             const scalar s[3] = {m.Sfx[f], m.Sfy[f], m.Sfz[f]};
-            rB[b] = normalFlux(v, s, m.boundaryFaceTail[b], deltaN);
+            rB[b] =
+                fp32
+              ? normalFluxFp32(v, s, deltaNf)
+              : normalFlux(v, s, m.boundaryFaceTail[b], deltaN);
         },
         stream_
     );

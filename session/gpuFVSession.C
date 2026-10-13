@@ -703,6 +703,14 @@ void Session::initialize()
         {
             Info<< "gpuFV: unstructured mesh backend" << endl;
         }
+        // The core reads GPUFV_FP32_KERNELS (Fp32Kernel bits)
+        const char* fp32 = std::getenv("GPUFV_FP32_KERNELS");
+        if (fp32 && std::strtoul(fp32, nullptr, 0) != 0)
+        {
+            Info<< "gpuFV: FP32 arithmetic in kernels "
+                << label(std::strtoul(fp32, nullptr, 0))
+                << " (GPUFV_FP32_KERNELS)" << endl;
+        }
     }
 
     auto add = [&](FieldEntry e, const gpufv::FieldView& view)
