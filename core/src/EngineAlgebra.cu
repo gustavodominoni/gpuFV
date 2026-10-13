@@ -101,115 +101,171 @@ enum class Elementwise
 };
 
 
-void elementwise
+//- Value t of op(a, b, c), whose scalar operands have n values
+template<Elementwise Op>
+__device__ inline scalar elementwiseValue
 (
-    const Elementwise op,
+    const label t,
     const label n,
-    const int nc,
     const scalar* a,
     const scalar* b,
     const scalar* c,
+    const scalar s
+)
+{
+    if constexpr (Op == Elementwise::negate)
+    {
+        return -a[t];
+    }
+    else if constexpr (Op == Elementwise::scale)
+    {
+        return s*a[t];
+    }
+    else if constexpr (Op == Elementwise::reciprocal)
+    {
+        return 1.0/a[t];
+    }
+    else if constexpr (Op == Elementwise::add)
+    {
+        return a[t] + b[t];
+    }
+    else if constexpr (Op == Elementwise::subtract)
+    {
+        return a[t] - b[t];
+    }
+    else if constexpr (Op == Elementwise::multiply)
+    {
+        // a scalar, b with nc components
+        return __dmul_rn(a[t % n], b[t]);
+    }
+    else if constexpr (Op == Elementwise::subtractMultiply)
+    {
+        // a - b*c, b scalar: the product is a separate temporary in
+        // OpenFOAM, so it is rounded before the subtraction
+        return a[t] - __dmul_rn(b[t % n], c[t]);
+    }
+    else if constexpr (Op == Elementwise::oneMinus)
+    {
+        return 1.0 - a[t];
+    }
+    else if constexpr (Op == Elementwise::divide)
+    {
+        // a with nc components, b scalar
+        return a[t]/b[t % n];
+    }
+    else if constexpr (Op == Elementwise::clamp01)
+    {
+        // min(max(a, 0), 1) with Foam's ternaries
+        return ofMinS(ofMaxS(a[t], 0.0), 1.0);
+    }
+    else if constexpr (Op == Elementwise::maxZero)
+    {
+        return ofMaxS(a[t], 0.0);
+    }
+    else
+    {
+        return ofMaxS(a[t], b[t]);
+    }
+}
+
+
+//- The operands of an elementwise operation on one part of the fields
+//  (their internal or their boundary values)
+struct ElementwisePart
+{
+    label n = 0;
+    const scalar* a = nullptr;
+    const scalar* b = nullptr;
+    const scalar* c = nullptr;
+    scalar* r = nullptr;
+};
+
+
+//- r = op(a, b, c) on both parts (internal and boundary values) in one
+//  launch: per value the same arithmetic as one launch per part
+template<Elementwise Op>
+void elementwise
+(
+    const ElementwisePart p1,
+    const ElementwisePart p2,
+    const int nc,
     const scalar s,
-    scalar* r,
     cudaStream_t stream
 )
 {
-    if (n == 0)
+    const label m1 = p1.n*nc;
+    const label m = m1 + p2.n*nc;
+    if (m == 0)
     {
         return;
     }
+    parallelFor
+    (
+        m,
+        [=] __device__ (const label t)
+        {
+            if (t < m1)
+            {
+                p1.r[t] = elementwiseValue<Op>(t, p1.n, p1.a, p1.b, p1.c, s);
+            }
+            else
+            {
+                const label u = t - m1;
+                p2.r[u] = elementwiseValue<Op>(u, p2.n, p2.a, p2.b, p2.c, s);
+            }
+        },
+        stream
+    );
+}
+
+
+void elementwise
+(
+    const Elementwise op,
+    const ElementwisePart p1,
+    const ElementwisePart p2,
+    const int nc,
+    const scalar s,
+    cudaStream_t stream
+)
+{
     switch (op)
     {
         case Elementwise::negate:
-            parallelFor(n*nc, [=] __device__ (const label t) { r[t] = -a[t]; }, stream);
+            elementwise<Elementwise::negate>(p1, p2, nc, s, stream);
             break;
-
         case Elementwise::scale:
-            parallelFor(n*nc, [=] __device__ (const label t) { r[t] = s*a[t]; }, stream);
+            elementwise<Elementwise::scale>(p1, p2, nc, s, stream);
             break;
-
         case Elementwise::reciprocal:
-            parallelFor(n*nc, [=] __device__ (const label t) { r[t] = 1.0/a[t]; }, stream);
+            elementwise<Elementwise::reciprocal>(p1, p2, nc, s, stream);
             break;
-
         case Elementwise::add:
-            parallelFor(n*nc, [=] __device__ (const label t) { r[t] = a[t] + b[t]; }, stream);
+            elementwise<Elementwise::add>(p1, p2, nc, s, stream);
             break;
-
         case Elementwise::subtract:
-            parallelFor(n*nc, [=] __device__ (const label t) { r[t] = a[t] - b[t]; }, stream);
+            elementwise<Elementwise::subtract>(p1, p2, nc, s, stream);
             break;
-
         case Elementwise::multiply:
-            // a scalar, b with nc components
-            parallelFor
-            (
-                n*nc,
-                [=] __device__ (const label t)
-                {
-                    r[t] = __dmul_rn(a[t % n], b[t]);
-                },
-                stream
-            );
+            elementwise<Elementwise::multiply>(p1, p2, nc, s, stream);
             break;
-
         case Elementwise::subtractMultiply:
-            // a - b*c, b scalar: the product is a separate temporary in
-            // OpenFOAM, so it is rounded before the subtraction
-            parallelFor
-            (
-                n*nc,
-                [=] __device__ (const label t)
-                {
-                    r[t] = a[t] - __dmul_rn(b[t % n], c[t]);
-                },
-                stream
-            );
+            elementwise<Elementwise::subtractMultiply>(p1, p2, nc, s, stream);
             break;
-
         case Elementwise::oneMinus:
-            parallelFor(n*nc, [=] __device__ (const label t) { r[t] = 1.0 - a[t]; }, stream);
+            elementwise<Elementwise::oneMinus>(p1, p2, nc, s, stream);
             break;
-
         case Elementwise::divide:
-            // a with nc components, b scalar
-            parallelFor
-            (
-                n*nc,
-                [=] __device__ (const label t) { r[t] = a[t]/b[t % n]; },
-                stream
-            );
+            elementwise<Elementwise::divide>(p1, p2, nc, s, stream);
             break;
-
         case Elementwise::clamp01:
-            // min(max(a, 0), 1) with Foam's ternaries
-            parallelFor
-            (
-                n*nc,
-                [=] __device__ (const label t)
-                {
-                    r[t] = ofMinS(ofMaxS(a[t], 0.0), 1.0);
-                },
-                stream
-            );
+            elementwise<Elementwise::clamp01>(p1, p2, nc, s, stream);
             break;
-
         case Elementwise::maxZero:
-            parallelFor
-            (
-                n*nc,
-                [=] __device__ (const label t) { r[t] = ofMaxS(a[t], 0.0); },
-                stream
-            );
+            elementwise<Elementwise::maxZero>(p1, p2, nc, s, stream);
             break;
-
         case Elementwise::maximum:
-            parallelFor
-            (
-                n*nc,
-                [=] __device__ (const label t) { r[t] = ofMaxS(a[t], b[t]); },
-                stream
-            );
+            elementwise<Elementwise::maximum>(p1, p2, nc, s, stream);
             break;
     }
 }
@@ -441,35 +497,41 @@ int EngineImpl::fieldOp(const FieldOpCall& call)
                 {&a}
             );
             Field& R = field(r);
-            for (int loc = 0; loc < 2; loc++)
+
+            // Internal and boundary values in one launch
+            const label n1 = a.nInternal;
+            const label n2 = a.nBoundary;
+            if (n1 + n2 == 0)
             {
-                const label n = loc == 0 ? a.nInternal : a.nBoundary;
-                if (n == 0)
-                {
-                    continue;
-                }
-                const scalar* v = loc == 0 ? a.internal.data() : a.boundary.data();
-                scalar* m = loc == 0 ? R.internal.data() : R.boundary.data();
-                parallelFor
-                (
-                    n,
-                    [=] __device__ (const label i)
-                    {
-                        const scalar x = v[i];
-                        const scalar y = v[std::size_t(n) + i];
-                        const scalar z = v[std::size_t(2)*n + i];
-                        m[i] = ::sqrt
-                        (
-                            __dadd_rn
-                            (
-                                __dadd_rn(__dmul_rn(x, x), __dmul_rn(y, y)),
-                                __dmul_rn(z, z)
-                            )
-                        );
-                    },
-                    stream_
-                );
+                return r;
             }
+            const scalar* v1 = a.internal.data();
+            const scalar* v2 = a.boundary.data();
+            scalar* m1 = R.internal.data();
+            scalar* m2 = R.boundary.data();
+            parallelFor
+            (
+                n1 + n2,
+                [=] __device__ (const label t)
+                {
+                    const bool first = t < n1;
+                    const label i = first ? t : t - n1;
+                    const label n = first ? n1 : n2;
+                    const scalar* v = first ? v1 : v2;
+                    const scalar x = v[i];
+                    const scalar y = v[std::size_t(n) + i];
+                    const scalar z = v[std::size_t(2)*n + i];
+                    (first ? m1 : m2)[i] = ::sqrt
+                    (
+                        __dadd_rn
+                        (
+                            __dadd_rn(__dmul_rn(x, x), __dmul_rn(y, y)),
+                            __dmul_rn(z, z)
+                        )
+                    );
+                },
+                stream_
+            );
             return r;
         }
 
@@ -511,16 +573,19 @@ int EngineImpl::fieldOp(const FieldOpCall& call)
     const scalar* ci = c ? c->internal.data() : nullptr;
     const scalar* cb = c ? c->boundary.data() : nullptr;
 
-    elementwise
-    (
-        ew, R.nInternal, nc, a.internal.data(), bi, ci, call.s,
-        R.internal.data(), stream_
-    );
-    elementwise
-    (
-        ew, R.nBoundary, nc, a.boundary.data(), bb, cb, call.s,
-        R.boundary.data(), stream_
-    );
+    // Internal and boundary values in one launch
+    ElementwisePart internalPart, boundaryPart;
+    internalPart.n = R.nInternal;
+    internalPart.a = a.internal.data();
+    internalPart.b = bi;
+    internalPart.c = ci;
+    internalPart.r = R.internal.data();
+    boundaryPart.n = R.nBoundary;
+    boundaryPart.a = a.boundary.data();
+    boundaryPart.b = bb;
+    boundaryPart.c = cb;
+    boundaryPart.r = R.boundary.data();
+    elementwise(ew, internalPart, boundaryPart, nc, call.s, stream_);
     return r;
 }
 
