@@ -337,6 +337,11 @@ public:
 
         scalar beamEpsilonUpdate(const BeamEpsilonCall& call) override;
 
+        void beamTemperatureMatrix
+        (
+            const BeamTemperatureMatrixCall& call
+        ) override;
+
         CourantNumber courantNumber(int phi, scalar deltaT) override;
 
         CourantNumber interfaceCourantNumber

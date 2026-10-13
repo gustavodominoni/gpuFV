@@ -612,6 +612,24 @@ void beamWeldFoamSolver::thermophysicalPredictor()
 
     const scalar relax = equationRelaxationFactor("Temperature");
 
+    // The iteration's matrix: a copy of TEqnConst made once, whose diagonal,
+    // source and boundary coefficients beamTemperatureMatrix sets in each
+    // iteration (the source terms, relax and the solve leave the
+    // off-diagonal coefficients as TEqnConst's)
+    const int TEqn = engine_.copyMatrix(TEqnConst_);
+    gpufv::BeamTemperatureMatrixCall tm;
+    tm.target = TEqn;
+    tm.base = TEqnConst_;
+    tm.sink = tc.sink;
+    tm.TRHS = "TRHS";
+    tm.lc = tc.lc;
+    tm.lcTcorr = tc.lcTcorr;
+    if (evapLin_)
+    {
+        tm.ec = tc.ec;
+        tm.ecT = tc.ecT;
+    }
+
     label iter = 0;
     scalar residual = 1;
     do
@@ -634,37 +652,17 @@ void beamWeldFoamSolver::thermophysicalPredictor()
         engine_.beamThermoSources(tc);
         mark("thermal eps-loop: TRHS, sources");
 
-        // TEqn = TEqnConst == (source - Qv*magGradAlpha - TRHS) (H57)
-        const int TEqn = engine_.copyMatrix(TEqnConst_);
-        {
-            const int rhs = fvm(Fvm::Su, "Temperature", tc.sink);
-            const int m = fvm(Fvm::Su, "Temperature", "TRHS");
-            engine_.matrixAdd(rhs, m);
-            engine_.destroyMatrix(m);
-            engine_.matrixAdd(TEqn, rhs);
-            engine_.destroyMatrix(rhs);
-        }
-        {
-            const int m = fvm(Fvm::Sp, "Temperature", tc.lc);
-            engine_.matrixAddSource(m, tc.lcTcorr, -1);
-            engine_.matrixAdd(TEqn, m);
-            engine_.destroyMatrix(m);
-        }
-        if (evapLin_)
-        {
-            const int m = fvm(Fvm::Sp, "Temperature", tc.ec);
-            engine_.matrixAddSource(m, tc.ecT, -1);
-            engine_.matrixAdd(TEqn, m);
-            engine_.destroyMatrix(m);
-        }
+        // TEqn = TEqnConst == (source - Qv*magGradAlpha - TRHS) (H57):
+        // TEqnConst + Su(sink) + Su(TRHS) + (Sp(lc) == lcTcorr)
+        // [+ (Sp(ec) == ecT)], in one pass
+        engine_.beamTemperatureMatrix(tm);
         if (relax > 0)
         {
             engine_.matrixRelax(TEqn, relax);
         }
-        mark("thermal eps-loop: TEqn copy, terms, relax");
+        mark("thermal eps-loop: TEqn terms, relax");
 
         const gpufv::SolveResult r = engine_.solve(TEqn, "TemperatureFinal");
-        engine_.destroyMatrix(TEqn);
         mark("thermal eps-loop: T solve");
         printSolverPerformance(Info, r);
 
@@ -673,6 +671,7 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     }
     while ((iter < minTCorr_ || residual > epsilonTol_) && iter <= maxTCorr_);
 
+    engine_.destroyMatrix(TEqn);
     engine_.destroyMatrix(TEqnConst_);
     TEqnConst_ = -1;
 

@@ -641,6 +641,131 @@ scalar EngineImpl::beamEpsilonUpdate(const BeamEpsilonCall& call)
 }
 
 
+void EngineImpl::beamTemperatureMatrix(const BeamTemperatureMatrixCall& call)
+{
+    requireMesh("beamTemperatureMatrix");
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    const char* what = "beamTemperatureMatrix";
+
+    MatrixEntry& t = matrix(call.target);
+    const MatrixEntry& b = matrix(call.base);
+    if
+    (
+        call.target == call.base || t.psi != b.psi || b.M->nCmpt() != 1
+     || t.M->nCmpt() != 1 || !b.M->hasDiag() || !t.M->hasDiag()
+    )
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "beamTemperatureMatrix: target must be a copy of a scalar base"
+            " matrix with a diagonal"
+        );
+    }
+    if (!call.sink || !call.TRHS || !call.lc || !call.lcTcorr)
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "beamTemperatureMatrix: sink, TRHS, lc and lcTcorr are required"
+        );
+    }
+    if (bool(call.ec) != bool(call.ecT))
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "beamTemperatureMatrix: ec and ecT go together"
+        );
+    }
+    auto in = [&](const char* name) -> const scalar*
+    {
+        const Field& f = namedField(name, what);
+        if (f.kind != FieldKind::volScalar)
+        {
+            throw Error
+            (
+                ErrorCode::invalidArgument,
+                std::string(what) + ": " + f.name + " is not a vol scalar"
+            );
+        }
+        return f.internal.data();
+    };
+    const scalar* sink = in(call.sink);
+    const scalar* trhs = in(call.TRHS);
+    const scalar* lc = in(call.lc);
+    const scalar* lct = in(call.lcTcorr);
+    const scalar* ec = call.ec ? in(call.ec) : nullptr;
+    const scalar* ect = call.ec ? in(call.ecT) : nullptr;
+
+    // What the fvMatrix constructors of the source terms do first
+    updateCoeffs(field(t.psi));
+
+    const MeshPtrs m = mesh_->ptrs();
+    const label nC = m.nCells;
+    const label nB = m.nBoundaryFaces;
+    const scalar* D0 = b.M->diagC();
+    const scalar* S0 = b.M->sourceC();
+    scalar* D = t.M->diag(stream_);
+    scalar* S = t.M->source();
+
+    // The source matrices start from zeroed coefficients. A zero the
+    // compiler cannot see, so that "zero + V*c" is contracted (or not) as
+    // fvmSp's diag += V*c on a zeroed diagonal is.
+    const scalar zero = 0;
+
+    parallelFor
+    (
+        nC,
+        [=] __device__ (const label c)
+        {
+            const scalar V = m.V[c];
+
+            // rhs = Su(sink) + Su(TRHS) (source -= V*s, no FMA); TEqn += rhs
+            const scalar r1 = __dsub_rn(zero, __dmul_rn(V, sink[c]));
+            const scalar r2 = __dsub_rn(zero, __dmul_rn(V, trhs[c]));
+            scalar s = __dadd_rn(S0[c], __dadd_rn(r1, r2));
+
+            // TEqn += (Sp(lc) == lcTcorr)
+            const scalar dl = zero + V*lc[c];
+            scalar d = __dadd_rn(D0[c], dl);
+            s = __dadd_rn(s, __dadd_rn(zero, __dmul_rn(V, lct[c])));
+
+            // TEqn += (Sp(ec) == ecT)
+            if (ec)
+            {
+                const scalar de = zero + V*ec[c];
+                d = __dadd_rn(d, de);
+                s = __dadd_rn(s, __dadd_rn(zero, __dmul_rn(V, ect[c])));
+            }
+
+            D[c] = d;
+            S[c] = s;
+        },
+        stream_
+    );
+
+    // Boundary coefficients: base's plus the source matrices' zeros
+    if (nB > 0)
+    {
+        const scalar* ic0 = b.M->internalCoeffsC();
+        const scalar* bc0 = b.M->boundaryCoeffsC();
+        scalar* ic = t.M->internalCoeffs();
+        scalar* bc = t.M->boundaryCoeffs();
+        parallelFor
+        (
+            nB,
+            [=] __device__ (const label i)
+            {
+                ic[i] = __dadd_rn(ic0[i], zero);
+                bc[i] = __dadd_rn(bc0[i], zero);
+            },
+            stream_
+        );
+    }
+}
+
+
 label EngineImpl::beamHeatSource(const BeamHeatSourceCall& call)
 {
     requireMesh("beamHeatSource");

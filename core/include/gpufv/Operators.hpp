@@ -354,6 +354,30 @@ struct BeamEpsilonCall
     const char* delta = nullptr;
 };
 
+//- beamWeldFoam's energy equation of an epsilon-corrector iteration
+//  (thermophysicalPredictor.C, H57), with the arithmetic of the matrix
+//  operations
+//    TEqn = copy(base); rhs = fvm::Su(sink) + fvm::Su(TRHS); TEqn += rhs;
+//    TEqn += (fvm::Sp(lc) == lcTcorr); [TEqn += (fvm::Sp(ec) == ecT)]
+//  (fvm::Su: source -= V*s; fvm::Sp: diag += V*c; == f: source += V*f),
+//  bit for bit, in one pass: the diagonal, source and boundary
+//  coefficients of target are set from base. The source terms change no
+//  off-diagonal coefficient, so target must be a copy of base
+//  (copyMatrix) whose off-diagonals and face-flux correction nothing else
+//  changed (relax and solve do not).
+struct BeamTemperatureMatrixCall
+{
+    int target = -1;
+    int base = -1;
+    const char* sink = nullptr;      //!< fvm::Su
+    const char* TRHS = nullptr;      //!< fvm::Su
+    const char* lc = nullptr;        //!< fvm::Sp coefficient
+    const char* lcTcorr = nullptr;   //!< its == source
+    const char* ec = nullptr;        //!< fvm::Sp coefficient; null: no
+                                     //   evaporation linearisation
+    const char* ecT = nullptr;       //!< its == source
+};
+
 
 //- adjustPhi's sums over the boundary faces (OpenFOAM's adjustPhi)
 struct AdjustPhiResult

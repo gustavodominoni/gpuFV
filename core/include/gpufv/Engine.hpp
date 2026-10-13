@@ -244,6 +244,13 @@ public:
         //  BeamEpsilonCall; synchronises the stream)
         virtual scalar beamEpsilonUpdate(const BeamEpsilonCall& call) = 0;
 
+        //- beamWeldFoam's energy equation of an epsilon-corrector iteration
+        //  (see BeamTemperatureMatrixCall)
+        virtual void beamTemperatureMatrix
+        (
+            const BeamTemperatureMatrixCall& call
+        ) = 0;
+
         //- OpenFOAM's constrainPressure(p, U, phiHbyA, rAUf) without MRF:
         //  on p's fixedFluxPressure patches, gradient = (phiHbyA_b -
         //  (Sf & U_b))/(magSf*rAUf_b)
