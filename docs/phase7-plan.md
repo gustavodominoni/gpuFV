@@ -323,3 +323,28 @@ Sources: SPUMA (arXiv 2512.22215); Oo & Vogel, arXiv 2007.07539; mixed-precision
 - The alternative is structured 7-point storage for the T/U matrices (Phase 8 brought forward; S, larger effort).
 
 **Order:** 0 → 1 → 2 → 3 → 4 → 5 → 6. After item 3, re-profile, then ask the user about FP32 arithmetic before continuing. Each batch goes to gpufv-runner (`mk_vN.sh` → `vN_s{1,2,3,6,4,7}.sh`); commit locally only after it passes; run the 1 ms melt check when 0.08 s/step is in reach.
+
+## 11. Results of 2026-10-13 (v12–v17)
+
+Every batch was bitwise identical to `ab_ref_7bb49ec` (FP64 path) and between the mesh backends; oracle 14/14 and all 5 gates passed. GPU ms are per step from the `vN_s6` stage table; s/step from single runs varies ±10% with the GPU's clocks.
+
+| Commit | Change | Measured |
+|---|---|---|
+| 34d9120 (v12) | Session review fixes: malformed commands rejected, no second loop while paused, step lock for queries/get_field, forced-write diagnostics, MELTING keys required, warning events | – |
+| – (v13, shelved: `build/v13_item1a.patch`) | §10 item 1 for the α predictor: convergence checked on the device, host read every 4 iterations | bitwise, **no gain** (0.151 vs 0.154 s/step): the GPU is busy the whole step, so the per-iteration syncs cost little. Item 1 for T dropped. |
+| 384c5ab (v14) | Pressure-corrector terms with step-constant operands (rhorAUf·ddtCorr, phig, gh term) once per step; thermal mu = correctMixture's nu.num | phiHbyA+phig 8.5 → 4.2 ms, TEqnConst −0.5 ms |
+| b269a6e (v15) | ε loop: `beamTemperatureMatrix` sets the diagonal, source and boundary coefficients from TEqnConst in one kernel (no per-iteration copy, no temporary Su/Sp matrices) | TEqn stage 7.25 → 2.14 ms |
+| 4515b01 (v16) | Field ops and mag: internal + boundary values in one launch | ~1 ms, within noise |
+| 9f1d0e5 (v17) | `FvmCall::grad`: div/laplacian take the caller's Gauss gradient; grad(U) once per step (was 4), gradAlpha1 from the interface's gradient | divDevTau 6.99 → 4.76, TEqnConst 4.8 → 3.75, beam properties 3.58 → 2.56 ms |
+
+**Now:** GPU total ~137 ms/step (v11: 150); plain run 0.143 s/step.
+
+**Checked and dropped:**
+- p_rgh matrix reuse across correctors: about half the assembly is the non-orthogonal correction, which OpenFOAM 13 always computes (`correctedSnGrad::corrected()` is true) and which depends on the current p_rgh. Only ~1 ms left to gain.
+- GMG hierarchy reuse: the update is one gather per level (coarsest ≤ 64 cells), ~0.5 ms per step.
+
+**Remaining bitwise-safe items (small, ~3–5 ms together):** α predictor matrix once per step (~0.5 ms); in-place updates instead of `X.new` + assign (~1 ms); log-only readbacks once per step (<1 ms now; needed before CUDA graphs of the α sub-cycle); grad(T) for the TEqnConst div from the previous step's gradT (needs a guarantee that T and its boundary values did not change, e.g. a field version counter).
+
+**Where the time is:** p_rgh solve ~34 ms (FCG + FP32 V-cycle, already tuned); FP64-arithmetic-bound kernels ~35 ms (mulesCorrect 9.7, interfaceNormal 6.5, interfaceCompressionFlux 6.3, gaussGrad<1> 5.9, beamThermoSources 2.9); T solve 7.3 ms.
+
+**Decision for the user (unchanged, now more pressing):** milestone 1 (0.08 s/step) needs either FP32 arithmetic in the FP64-bound kernels (type A, §7a rule; start with interfaceNormal/compression flux/α gradient) or a datacenter GPU. A bitwise long shot: interfaceNormal divides three components by one denominator; one reciprocal plus an FMA correction per component can reproduce correctly rounded division, but that needs a careful proof and edge-case tests before use.
