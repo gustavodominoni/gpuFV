@@ -67,17 +67,26 @@ __device__ inline scalar clampedRatio(const scalar num, const scalar den)
 }
 
 
-//- ofMinS and clampedRatio in FP32 (Fp32Kernel::mulesLimiter)
+//- ofMinS in FP32 (Fp32Kernel::mulesLimiter)
 __device__ inline float ofMinF(const float a, const float b)
 {
     return (a < b) ? a : b;
 }
 
+
+//- clampedRatio in FP32 for the MULES limiter, rounded towards the bounds:
+//  num and den are float sums of non-negative terms (the cell's faces and
+//  its bound), each within (faces + 2)*2^-24 of the exact sum, so a lambda
+//  from them can let the limited fluxes (applied in FP64) pass the bound by
+//  that much (about (2*faces + 6)*2^-24 for the ratio). The ratio is reduced
+//  by 2^-18 (enough for cells of up to ~30 faces) unless num exceeds den by
+//  more than that margin, when 1 is safe.
 __device__ inline float clampedRatioF(const float num, const float den)
 {
+    constexpr float margin = 3.814697265625e-6f;  // 2^-18
     if (den > 0 && ::isfinite(den))
     {
-        if (num >= den)
+        if (num >= den*(1 + margin))
         {
             return 1.0f;
         }
@@ -86,7 +95,7 @@ __device__ inline float clampedRatioF(const float num, const float den)
             return 0.0f;
         }
     }
-    const float r = num/den;
+    const float r = (num/den)*(1 - margin);
     const float rMin = (r < 1.0f) ? r : 1.0f;
     return (rMin > 0.0f) ? rMin : 0.0f;
 }

@@ -138,10 +138,19 @@ EngineImpl::EngineImpl(const EngineOptions& options)
         );
     }
 
-    // Kernels with FP32 arithmetic (Fp32Kernel bits, e.g. 7 for all)
-    if (const char* e = std::getenv("GPUFV_FP32_KERNELS"))
+    // Kernels with FP32 arithmetic (Fp32Kernel bits, e.g. 7 for all): the
+    // option, else GPUFV_FP32_KERNELS, else the validated default
+    if (options.fp32Kernels >= 0)
+    {
+        fp32Kernels_ = unsigned(options.fp32Kernels);
+    }
+    else if (const char* e = std::getenv("GPUFV_FP32_KERNELS"))
     {
         fp32Kernels_ = unsigned(std::strtoul(e, nullptr, 0));
+    }
+    else
+    {
+        fp32Kernels_ = Fp32Kernel::defaults;
     }
 
     GPUFV_CUDA_CHECK(cudaSetDevice(device_));

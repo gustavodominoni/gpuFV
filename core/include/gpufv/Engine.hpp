@@ -33,6 +33,12 @@ struct EngineOptions
 {
     int device = 0;
     MeshBackend meshBackend = MeshBackend::unstructured;
+
+    //- Kernels with FP32 arithmetic (Fp32Kernel bits, mesh/
+    //  UnstructuredMesh.hpp): -1 takes GPUFV_FP32_KERNELS if set, else
+    //  the default 3 (interfaceNormal and the compression flux, validated
+    //  on the 1 ms melt check); 0 is the FP64 path (bitwise oracle)
+    int fp32Kernels = -1;
 };
 
 struct DeviceInfo
@@ -74,6 +80,9 @@ public:
         virtual DeviceInfo deviceInfo() const = 0;
 
         virtual MemoryInfo memoryInfo() const = 0;
+
+        //- The Fp32Kernel bits in effect (EngineOptions::fp32Kernels)
+        virtual unsigned fp32Kernels() const = 0;
 
         //- Wait for all queued GPU work of this engine
         virtual void synchronize() = 0;

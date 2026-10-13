@@ -9,6 +9,8 @@
 #
 # Environment: TIGHT=1 sets every linear solver to tolerance 1e-16 on both
 # sides (separates discretisation from solver stopping points).
+# GPUFV_FP32_KERNELS: 0 (the FP64 path) unless set; the gate checks the port
+# against OpenFOAM, the FP32 kernels are judged by the 1 ms melt check.
 #
 # foamRun runs niced with tests/sourceT preloaded (OpenFOAM's source
 # transpose, as the GPU's default; see run_dambreak.sh).
@@ -16,6 +18,7 @@ set -euo pipefail
 
 GPUFV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$GPUFV_ROOT/etc/env.sh"
+export GPUFV_FP32_KERNELS="${GPUFV_FP32_KERNELS:-0}"
 
 steps="${1:-1}"
 melt="$GPUFV_ROOT/reference/EB_3D_coarse_melt"

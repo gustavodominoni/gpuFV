@@ -14,9 +14,10 @@
 namespace gpufv
 {
 
-//- Kernels that run part of their arithmetic in FP32 (GPUFV_FP32_KERNELS,
-//  a sum of these bits; 0, the default, is the FP64 path). Inputs and
-//  outputs stay FP64; results move by about float round-off (type A).
+//- Kernels that run part of their arithmetic in FP32 (EngineOptions::
+//  fp32Kernels or GPUFV_FP32_KERNELS, a sum of these bits; 0 is the FP64
+//  path). Inputs and outputs stay FP64; results move by about float
+//  round-off (type A). docs/phase7-plan.md section 12 has the validation.
 namespace Fp32Kernel
 {
     //- interfaceNormal: 1/(|gradAlphaf| + deltaN) in FP32
@@ -29,6 +30,10 @@ namespace Fp32Kernel
     //- mulesCorrect: the limiter iterations (lambdas, limited flux sums)
     //  in FP32 (iterations without a tolerance only)
     constexpr unsigned mulesLimiter = 4;
+
+    //- Without an option or GPUFV_FP32_KERNELS: the bits that passed the
+    //  1 ms melt check on their own
+    constexpr unsigned defaults = interfaceNormal | compressionFlux;
 }
 
 

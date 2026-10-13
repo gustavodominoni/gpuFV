@@ -6,10 +6,14 @@
 # exists. The GPU run uses the case's own solvers (cases/EB_3D_coarse).
 #
 #   tests/run_beam_from0.sh [steps]   (default 60, the reference's step)
+#
+# Environment: GPUFV_FP32_KERNELS is 0 (the FP64 path) unless set, as in
+# run_beam_step.sh.
 set -euo pipefail
 
 GPUFV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$GPUFV_ROOT/etc/env.sh"
+export GPUFV_FP32_KERNELS="${GPUFV_FP32_KERNELS:-0}"
 
 steps="${1:-60}"
 ref="$GPUFV_ROOT/reference/EB_3D_coarse_dump"

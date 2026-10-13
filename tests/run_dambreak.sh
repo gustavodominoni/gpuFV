@@ -8,7 +8,8 @@
 #
 # Environment: DAMBREAK_SUBCYCLES=n sets the alpha nSubCycles (the tutorial
 # has 1); GPUFV_EXTRA_LIB=dir puts a side-built library directory first on
-# gpuFVRun's library path.
+# gpuFVRun's library path; GPUFV_FP32_KERNELS is 0 (the FP64 path) unless
+# set, as in run_beam_step.sh.
 #
 # With tight 1 the linear solvers converge to 1e-12 (p_rgh PCG DIC relTol 0,
 # alpha symGS 1e-12), so the comparison measures the discretisation and not
@@ -20,6 +21,7 @@ set -euo pipefail
 
 GPUFV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$GPUFV_ROOT/etc/env.sh"
+export GPUFV_FP32_KERNELS="${GPUFV_FP32_KERNELS:-0}"
 
 endTime="${1:-0.05}"
 tight="${2:-1}"

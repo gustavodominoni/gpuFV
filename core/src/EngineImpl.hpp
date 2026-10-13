@@ -221,6 +221,11 @@ public:
 
         MemoryInfo memoryInfo() const override;
 
+        unsigned fp32Kernels() const override
+        {
+            return fp32Kernels_;
+        }
+
         void synchronize() override;
 
         void stageMark(const char* what) override;

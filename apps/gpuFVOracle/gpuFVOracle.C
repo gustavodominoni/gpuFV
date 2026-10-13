@@ -1325,6 +1325,9 @@ int main(int argc, char* argv[])
     // * * * * * * * * * * * * * * * GPU engine * * * * * * * * * * * * * * //
 
     gpufv::EngineOptions engineOptions;
+    // The operators against OpenFOAM: the FP64 path, whatever
+    // GPUFV_FP32_KERNELS says
+    engineOptions.fp32Kernels = 0;
     const word backend =
         args.optionLookupOrDefault<word>("meshBackend", "unstructured");
     if (backend == "structured")
