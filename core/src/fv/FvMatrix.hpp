@@ -267,12 +267,15 @@ void fvmLaplacian
     bool fluxRequired,
     const VolIn& vf,
     ScratchPool& pool,
-    cudaStream_t stream
+    cudaStream_t stream,
+    const VolIn* grad = nullptr
 );
 
 //- fvm::div(phi, vf) (Gauss with the interpolation scheme) into an empty
 //  matrix. linearUpwind adds its explicit correction to the source (and
-//  stores it as the face-flux correction with fluxRequired).
+//  stores it as the face-flux correction with fluxRequired). grad, if
+//  given, is the Gauss linear gradient of vf (gaussGrad), which limited and
+//  corrected schemes use; otherwise it is computed.
 void fvmDiv
 (
     FvMatrix& M,
@@ -281,7 +284,8 @@ void fvmDiv
     bool fluxRequired,
     const VolIn& vf,
     ScratchPool& pool,
-    cudaStream_t stream
+    cudaStream_t stream,
+    const VolIn* grad = nullptr
 );
 
 //- fvm::Sp: diag += V*sp (sp null: the uniform value spValue)

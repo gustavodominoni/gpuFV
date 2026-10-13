@@ -79,6 +79,12 @@ struct FvmCall
     const char* coeff = nullptr;    //!< see Fvm; null means coeffValue
     scalar coeffValue = 1;          //!< uniform coefficient (laplacian, Sp, ddt)
     const char* scheme = nullptr;   //!< scheme lookup name override
+
+    //- div with a limited or corrected scheme (vanLeer, linearUpwind): a
+    //  vol field holding Fvc::grad of the field's current values, used
+    //  instead of computing that gradient again (the same values). Null:
+    //  computed.
+    const char* grad = nullptr;
 };
 
 

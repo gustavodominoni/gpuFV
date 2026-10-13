@@ -922,6 +922,32 @@ int EngineImpl::fvm(const FvmCall& call)
     const Field* coeff = call.coeff ? &namedField(call.coeff, "fvm") : nullptr;
     const bool fluxRequired = fluxRequired_.count(psi.name) > 0;
 
+    // The caller's gradient of psi for div and laplacian (Fvc::grad: the
+    // same gaussGrad values the operator would compute)
+    fv::VolIn gradIn;
+    const fv::VolIn* grad = nullptr;
+    if (call.grad)
+    {
+        const Field& G = namedField(call.grad, "fvm");
+        if
+        (
+            (call.op != Fvm::div && call.op != Fvm::laplacian)
+         || !G.isVol() || G.nCmpt != 3*psi.nCmpt
+        )
+        {
+            throw Error
+            (
+                ErrorCode::invalidArgument,
+                "fvm: " + G.name + " is not a gradient of " + psi.name
+              + " for this operator"
+            );
+        }
+        gradIn.in = G.internal.data();
+        gradIn.bnd = G.boundary.data();
+        gradIn.nCmpt = G.nCmpt;
+        grad = &gradIn;
+    }
+
     // The fvMatrix constructor updates the coefficients of psi's boundary
     // conditions (totalPressure values)
     auto construct = [&]() -> int
@@ -992,7 +1018,7 @@ int EngineImpl::fvm(const FvmCall& call)
             fv::fvmDiv
             (
                 *matrix(id).M, surfIn(phi), ds.interp, fluxRequired, vf,
-                scratch_, stream_
+                scratch_, stream_, grad
             );
             return id;
         }
@@ -1045,7 +1071,7 @@ int EngineImpl::fvm(const FvmCall& call)
             fv::fvmLaplacian
             (
                 *matrix(id).M, gamma, call.coeffValue, ls.corrected,
-                fluxRequired, vf, scratch_, stream_
+                fluxRequired, vf, scratch_, stream_, grad
             );
             return id;
         }

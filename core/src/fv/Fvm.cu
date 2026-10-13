@@ -287,7 +287,8 @@ void fvmLaplacian
     const bool fluxRequired,
     const VolIn& vf,
     ScratchPool& pool,
-    cudaStream_t stream
+    cudaStream_t stream,
+    const VolIn* grad
 )
 {
     const MeshPtrs m = M.mesh();
@@ -298,6 +299,13 @@ void fvmLaplacian
     if (nc != M.nCmpt())
     {
         throw Error(ErrorCode::internal, "fvmLaplacian: component mismatch");
+    }
+    if (grad && grad->nCmpt != 3*nc)
+    {
+        throw Error
+        (
+            ErrorCode::internal, "fvmLaplacian: gradient component mismatch"
+        );
     }
 
     // gammaMagSf = gamma*magSf
@@ -369,9 +377,18 @@ void fvmLaplacian
         return;
     }
 
-    // correction = nonOrthCorrectionVectors & linear(grad(vf))
+    // correction = nonOrthCorrectionVectors & linear(grad(vf)) (the
+    // caller's gradient, if given)
     VolIn gradIn;
-    ScratchPool::Handle gradH = gradient(m, vf, pool, gradIn, stream);
+    ScratchPool::Handle gradH;
+    if (grad)
+    {
+        gradIn = *grad;
+    }
+    else
+    {
+        gradH = gradient(m, vf, pool, gradIn, stream);
+    }
 
     ScratchPool::Handle corrH = pool.acquire(std::size_t(nc)*(nI + nB));
     SurfOut corr;
@@ -422,7 +439,8 @@ void fvmDiv
     const bool fluxRequired,
     const VolIn& vf,
     ScratchPool& pool,
-    cudaStream_t stream
+    cudaStream_t stream,
+    const VolIn* grad
 )
 {
     const MeshPtrs m = M.mesh();
@@ -435,14 +453,26 @@ void fvmDiv
     {
         throw Error(ErrorCode::internal, "fvmDiv: component mismatch");
     }
+    if (grad && grad->nCmpt != 3*nc)
+    {
+        throw Error(ErrorCode::internal, "fvmDiv: gradient component mismatch");
+    }
 
     // Gradient of vf for the limiter (vanLeer) or the correction
-    // (linearUpwind); both use the Gauss linear gradient of vf
+    // (linearUpwind); both use the Gauss linear gradient of vf (the
+    // caller's, if given)
     VolIn gradIn;
     ScratchPool::Handle gradH;
     if (scheme.limited() || scheme.corrected())
     {
-        gradH = gradient(m, vf, pool, gradIn, stream);
+        if (grad)
+        {
+            gradIn = *grad;
+        }
+        else
+        {
+            gradH = gradient(m, vf, pool, gradIn, stream);
+        }
     }
 
     // Interpolation weights

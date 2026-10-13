@@ -1168,8 +1168,18 @@ void incompressibleVoFSolver::momentumPredictor()
 
     // fvm::ddt(rho, U) + fvm::div(rhoPhi, U)
     UEqn_ = fvm(Fvm::ddt, "U", "rho");
+
+    // grad(U) once: the div scheme's (linearUpwind) gradient, divDevTau's
+    // and the thermal solvers' (U is not solved before the pressure
+    // corrector), all Gauss linear of the same U
+    fvc(Fvc::grad, "grad(U)", "U");
     {
-        const int div = fvm(Fvm::div, "U", nullptr, "rhoPhi");
+        gpufv::FvmCall c;
+        c.op = Fvm::div;
+        c.field = "U";
+        c.flux = "rhoPhi";
+        c.grad = "grad(U)";
+        const int div = engine_.fvm(c);
         engine_.matrixAdd(UEqn_, div);
         engine_.destroyMatrix(div);
     }
@@ -1182,7 +1192,7 @@ void incompressibleVoFSolver::momentumPredictor()
         fvc(Fvc::interpolate, "alphaRhoNuEff_f", "rho*nuEff");
         op(FieldOp::negate, "-alphaRhoNuEff_f", "alphaRhoNuEff_f");
 
-        fvc(Fvc::grad, "grad(U)", "U");
+        // grad(U) from above
         op
         (
             emulatePackageTranspose_
@@ -1198,7 +1208,12 @@ void incompressibleVoFSolver::momentumPredictor()
         fvc(Fvc::div, "div(devTauCorrFlux)", "devTauCorrFlux");
 
         const int tau = fvm(Fvm::Su, "U", "div(devTauCorrFlux)");
-        const int lap = fvm(Fvm::laplacian, "U", "alphaRhoNuEff_f");
+        gpufv::FvmCall lc;
+        lc.op = Fvm::laplacian;
+        lc.field = "U";
+        lc.coeff = "alphaRhoNuEff_f";
+        lc.grad = "grad(U)";    // the non-orthogonal correction's gradient
+        const int lap = engine_.fvm(lc);
         engine_.matrixSubtract(tau, lap);
         engine_.destroyMatrix(lap);
         engine_.matrixAdd(UEqn_, tau);

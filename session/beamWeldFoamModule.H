@@ -67,6 +67,10 @@ class beamWeldFoamSolver
     int TEqnConst_ = -1;
     label beamTimeIndex_ = -1;
 
+    //- The field holding fvc::grad(alpha1) for updateProperties: its own at
+    //  initialisation, the interface's after an alpha step
+    const char* gradAlpha1_ = "gradAlpha1";
+
 
     static thermalProps readThermal(const fvMesh& mesh, const word& phase)
     {
@@ -162,7 +166,7 @@ class beamWeldFoamSolver
         gpufv::BeamMomentumCall m;
         m.epsilon = "epsilon1";
         m.epsilonAverage = "average(epsilon1)";
-        m.gradAlpha = "gradAlpha1";
+        m.gradAlpha = gradAlpha1_;
         m.gradT = "gradT";
         m.T = "Temperature";
         m.deltaN = deltaN_;
@@ -497,7 +501,10 @@ public:
 
         incompressibleVoFSolver::prePredictor();
 
-        fvc(gpufv::Fvc::grad, "gradAlpha1", alpha1Name_.c_str());
+        // gradAlpha1 = fvc::grad(alpha1): the last correctInterface of the
+        // alpha step computed it for the final alpha1 (the same Gauss
+        // gradient), and nothing changed alpha1 since
+        gradAlpha1_ = interfaceGradAlpha_;
         updateProperties();
         updateHeatSource(session_.writingThisStep());
         mark("beam: properties, heat source");
@@ -547,10 +554,10 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     // alpha step is over), so nu.num is mu bit for bit
     const char* mu = "nu.num";
 
-    // Viscous dissipation from U^n and phi^n
-    fvc(Fvc::grad, "gradU", "U");
+    // Viscous dissipation from U^n and phi^n. grad(U) is the momentum
+    // predictor's: U is not solved before the pressure corrector
     fvc(Fvc::div, "div(phi)", "phi");
-    engine_.beamViscousDissipation("ViscousDissipation", mu, "gradU", "div(phi)");
+    engine_.beamViscousDissipation("ViscousDissipation", mu, "grad(U)", "div(phi)");
 
     // TEqnConst
     TEqnConst_ = fvm(Fvm::ddt, "Temperature", "rhoCp");
