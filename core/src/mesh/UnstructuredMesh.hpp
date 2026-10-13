@@ -31,9 +31,10 @@ namespace Fp32Kernel
     //  in FP32 (iterations without a tolerance only)
     constexpr unsigned mulesLimiter = 4;
 
-    //- Without an option or GPUFV_FP32_KERNELS: the bits that passed the
-    //  1 ms melt check on their own
-    constexpr unsigned defaults = interfaceNormal | compressionFlux;
+    //- Without an option or GPUFV_FP32_KERNELS: all three, which passed
+    //  the 1 ms melt check together (the user's choice, 2026-10-13)
+    constexpr unsigned defaults =
+        interfaceNormal | compressionFlux | mulesLimiter;
 }
 
 

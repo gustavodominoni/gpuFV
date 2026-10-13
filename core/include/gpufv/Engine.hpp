@@ -36,8 +36,9 @@ struct EngineOptions
 
     //- Kernels with FP32 arithmetic (Fp32Kernel bits, mesh/
     //  UnstructuredMesh.hpp): -1 takes GPUFV_FP32_KERNELS if set, else
-    //  the default 3 (interfaceNormal and the compression flux, validated
-    //  on the 1 ms melt check); 0 is the FP64 path (bitwise oracle)
+    //  the default 7 (interfaceNormal, the compression flux and the MULES
+    //  limiter, validated on the 1 ms melt check); 0 is the FP64 path
+    //  (bitwise oracle)
     int fp32Kernels = -1;
 };
 

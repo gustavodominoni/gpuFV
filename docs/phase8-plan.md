@@ -1,5 +1,40 @@
 # Phase 8 plan: structured fast path (draft, 2026-10-13)
 
+## Re-plan (2026-10-13, after steps 0–1)
+
+**Decision: the structured fast path is suspended.** Its premise was DRAM traffic on a large, exactly rectilinear block. The reference case is EB_3D_coarse, the user's goal, and it matches neither half of that premise:
+
+- At 364k cells the multigrid levels stay in L2, so the fused sweep (step 1) lost.
+- The geometry is not exact, so steps 2 and 3 can't be bitwise.
+
+LasSim_1 would fit the premise better, but it is not the reference (the user: not well configured).
+
+**Instead:** a milestone push on EB_3D_coarse. Each item is measured stage by stage. Type A changes need the user's opt-in and the §7a rule.
+
+Budget (default run, graph on, steady 10-step table, `build/p8_s2_unfb.out`): 111.4 ms GPU/step, before the `=7` default.
+
+| Stage | ms/step |
+|---|---|
+| p_rgh solve | 31.7 (43.6 V-cycles) |
+| alpha | 31.7, of which MULES 12.0 and MULESCorr predictor 9.1 |
+| thermal | 20.3 (6 ε-iterations) |
+| p_rgh rest | 16.4 |
+| momentum | 7.7 |
+| other | 3.7 |
+
+`=7` (default since 2026-10-13) takes MULES to ~5, so the step is ≈ 104 ms. Milestone 1 needs ≈ 80 ms, i.e. about −24 ms more.
+
+| # | Item | Type | Estimate (ms/step) | When |
+|---|---|---|---|---|
+| 1 | p_rgh solver controls: relTol on the first two correctors (p_rghFinal keeps 0), then the tolerance; V-cycles per corrector and the 1 ms melt check | A | −10 to −15 | 2026-10-14 (user) |
+| 2 | Overnight validation t = 0 → 0.06 with the accumulated defaults against the user's 6-rank CPU run: the real acceptance of every type A change | – | – | after 1, user's go |
+| 3 | Thermal ε-loop: fuse TRHS/sources, TEqn terms/relax and the ε update per iteration (same cell fields read 3×) | S | −3 to −5 | next |
+| 4 | FP32 audit of the remaining kernels: achieved bytes/ms per kernel from the kernel table, to find any FP64-arithmetic-bound kernels left (reconstruct, H, divDevTau, dotInterpolate are candidates) | A | −3 to −8 (unknown until measured) | next |
+| 5 | p_rgh rest: fuse pEqn assembly and phi/U reconstruction kernels | S | −3 to −5 | after 3 |
+| 6 | Alpha: MULESCorr predictor and T solver tolerances (1e-12, relTol 0, like p_rgh) | A | −2 to −5 | with 1 |
+
+Estimates are not measurements. If the sum falls short, the remaining lever is hardware: a datacenter GPU (full-rate FP64, 2–3 TB/s) runs the same code several times faster. The question of access is still open with the user.
+
 Goal: on single-block structured meshes (EB_3D_coarse, LasSim_1), read fewer bytes per step. After Phase 7 the step is bound by memory traffic, not FP64 arithmetic: the p_rgh V-cycle runs at ~75% of the bus bandwidth, and most of the remaining kernels move geometry and addressing data they could compute.
 
 Milestone 1 (0.08 s/step, the full EB_3D_coarse tutorial in ~12 h) is the target; the user decided on 2026-10-13 to close Phase 7 (v19: FP32 default 3, safer FP32 MULES) and move here.
