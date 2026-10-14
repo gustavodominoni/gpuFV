@@ -355,6 +355,10 @@ EngineImpl::EngineImpl(const EngineOptions& options)
     {
         fp32Kernels_ = Fp32Kernel::defaults;
     }
+    if (const char* e = std::getenv("GPUFV_THERMAL_FUSED"))
+    {
+        thermalFused_ = unsigned(std::strtoul(e, nullptr, 0));
+    }
 
     GPUFV_CUDA_CHECK(cudaSetDevice(device_));
     GPUFV_CUDA_CHECK

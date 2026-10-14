@@ -8,7 +8,12 @@
 
 #include <string>
 
+#include <cub/block/block_reduce.cuh>
+
 #include "device/Cuda.hpp"
+#include "device/KernelTiming.hpp"
+#include "fv/FvMath.cuh"
+#include "mesh/CellFaces.cuh"
 
 namespace gpufv
 {
@@ -214,6 +219,79 @@ __device__ void thermoSources
         const scalar ec = __dmul_rn(__dmul_rn(dQvdT, mga), 1.0);
         p.ec[i] = ec;
         p.ecT[i] = __dmul_rn(ec, T);
+    }
+}
+
+
+//- beamEpsilonUpdate's internal values with both maxima of the residual
+//  reduced in the same kernel (GPUFV_THERMAL_FUSED bit 2). The maximum is
+//  exact, so any order gives the same bits; the values are >= +0, whose
+//  bit patterns order as the values do.
+constexpr int epsBlock = 256;
+
+struct EpsPtrs
+{
+    scalar* e;
+    const scalar* t;
+    const scalar* tc;
+    const scalar* p;
+    const scalar* ts;
+    const scalar* tl;
+    scalar* delta;      //!< |epsilon - epsilon_old|, or null
+};
+
+__global__ void __launch_bounds__(epsBlock) epsilonUpdateMax
+(
+    const EpsPtrs a,
+    const label n,
+    const scalar relax,
+    const scalar small,
+    unsigned long long* maxBits
+)
+{
+    using Reduce = cub::BlockReduce<unsigned long long, epsBlock>;
+    __shared__ typename Reduce::TempStorage tmp;
+
+    const label i = label(blockIdx.x)*epsBlock + label(threadIdx.x);
+    unsigned long long b1 = 0;
+    unsigned long long b2 = 0;
+    if (i < n)
+    {
+        // The operations of beamEpsilonUpdate's parallelFor
+        const scalar e0 = a.e[i];
+        const scalar deltaTm = mx(__dsub_rn(a.tl[i], a.ts[i]), small);
+        const scalar inc =
+            __ddiv_rn
+            (
+                __dmul_rn(__dmul_rn(relax, a.p[i]), __dsub_rn(a.t[i], a.tc[i])),
+                deltaTm
+            );
+        const scalar e1 = mx(mn(__dadd_rn(e0, inc), 1.0), 0.0);
+        a.e[i] = e1;
+        const scalar r1 = ::fabs(__dsub_rn(e1, e0));
+        if (a.delta)
+        {
+            a.delta[i] = r1;
+        }
+        const scalar eq =
+            mn(mx(__ddiv_rn(__dsub_rn(a.t[i], a.ts[i]), deltaTm), 0.0), 1.0);
+        const scalar r2 = ::fabs(__dsub_rn(eq, e1));
+        b1 = static_cast<unsigned long long>(__double_as_longlong(r1));
+        b2 = static_cast<unsigned long long>(__double_as_longlong(r2));
+    }
+    b1 = Reduce(tmp).Reduce(b1, cub::Max());
+    __syncthreads();
+    b2 = Reduce(tmp).Reduce(b2, cub::Max());
+    if (threadIdx.x == 0)
+    {
+        if (b1)
+        {
+            atomicMax(maxBits, b1);
+        }
+        if (b2)
+        {
+            atomicMax(maxBits + 1, b2);
+        }
     }
 }
 
@@ -565,11 +643,51 @@ scalar EngineImpl::beamEpsilonUpdate(const BeamEpsilonCall& call)
     const scalar small = call.small;
     const label n = eps.nInternal;
 
-    fv::ScratchPool::Handle h = scratch_.acquire(std::size_t(2)*n);
-    scalar* r1 = h.data();
-    scalar* r2 = r1 + n;
+    // Both maxima in the slots (zeroed: +0 is below every value)
+    scalar* slot = reductions_.slots(2, stream_);
 
-    for (int loc = 0; loc < 2; loc++)
+    // Bit 2: the internal values and their maxima in one kernel, the
+    // delta written there; the boundary values as below
+    const bool fused = (thermalFused_ & 2u) && n > 0;
+    fv::ScratchPool::Handle h;
+    scalar* r1 = nullptr;
+    scalar* r2 = nullptr;
+    if (fused)
+    {
+        EpsPtrs a;
+        a.e = eps.internal.data();
+        a.t = T.internal.data();
+        a.tc = Tc.internal.data();
+        a.p = pc.internal.data();
+        a.ts = Ts.internal.data();
+        a.tl = Tl.internal.data();
+        a.delta =
+            call.delta
+          ? field(resultField(call.delta, FieldKind::volScalar, {&eps}))
+                .internal.data()
+          : nullptr;
+        const int kt =
+            kernelTiming::enabled()
+          ? kernelTiming::begin("beamEpsilonUpdate::fused", stream_) : -1;
+        const unsigned nBlocks = unsigned((n + epsBlock - 1)/epsBlock);
+        epsilonUpdateMax<<<nBlocks, epsBlock, 0, stream_>>>
+        (
+            a, n, relax, small, reinterpret_cast<unsigned long long*>(slot)
+        );
+        GPUFV_CUDA_CHECK(cudaGetLastError());
+        if (kt >= 0)
+        {
+            kernelTiming::end(kt, stream_);
+        }
+    }
+    else
+    {
+        h = scratch_.acquire(std::size_t(2)*n);
+        r1 = h.data();
+        r2 = r1 + n;
+    }
+
+    for (int loc = fused ? 1 : 0; loc < 2; loc++)
     {
         const bool internal = (loc == 0);
         const label m = internal ? eps.nInternal : eps.nBoundary;
@@ -617,23 +735,26 @@ scalar EngineImpl::beamEpsilonUpdate(const BeamEpsilonCall& call)
         );
     }
 
-    if (call.delta)
+    if (!fused)
     {
-        Field& D = field(resultField(call.delta, FieldKind::volScalar, {&eps}));
-        GPUFV_CUDA_CHECK
-        (
-            cudaMemcpyAsync
+        if (call.delta)
+        {
+            Field& D =
+                field(resultField(call.delta, FieldKind::volScalar, {&eps}));
+            GPUFV_CUDA_CHECK
             (
-                D.internal.data(), r1, std::size_t(n)*sizeof(scalar),
-                cudaMemcpyDeviceToDevice, stream_
-            )
-        );
+                cudaMemcpyAsync
+                (
+                    D.internal.data(), r1, std::size_t(n)*sizeof(scalar),
+                    cudaMemcpyDeviceToDevice, stream_
+                )
+            );
+        }
+        deviceMaxTo(r1, n, slot);
+        deviceMaxTo(r2, n, slot + 1);
     }
 
-    // Both maxima, then one readback
-    scalar* slot = reductions_.slots(2, stream_);
-    deviceMaxTo(r1, n, slot);
-    deviceMaxTo(r2, n, slot + 1);
+    // One readback for both maxima
     const scalar* hs = reductions_.fetch(2, stream_);
     const scalar a = hs[0];
     const scalar b = hs[1];
@@ -703,16 +824,72 @@ void EngineImpl::beamTemperatureMatrix(const BeamTemperatureMatrixCall& call)
 
     const MeshPtrs m = mesh_->ptrs();
     const label nC = m.nCells;
+    const label nI = m.nInternalFaces;
     const label nB = m.nBoundaryFaces;
     const scalar* D0 = b.M->diagC();
     const scalar* S0 = b.M->sourceC();
     scalar* D = t.M->diag(stream_);
     scalar* S = t.M->source();
+    const scalar* ic0 = b.M->internalCoeffsC();
 
     // The source matrices start from zeroed coefficients. A zero the
     // compiler cannot see, so that "zero + V*c" is contracted (or not) as
     // fvmSp's diag += V*c on a zeroed diagonal is.
     const scalar zero = 0;
+
+    // The relax in this pass (bit 1), as relaxN<1>. Its diagonal dominance
+    // uses the sum of the off-diagonal magnitudes, which the source terms,
+    // relax and the solve leave unchanged: summed once per target matrix.
+    const scalar relax = call.relax;
+    const bool fuseRelax = relax > 0 && (thermalFused_ & 1u);
+    const scalar* sumOff = nullptr;
+    const scalar* psi = nullptr;
+    if (fuseRelax)
+    {
+        if
+        (
+            !call.sameOffDiag || tmSumOffTarget_ != call.target
+         || tmSumOff_.size() != std::size_t(nC)
+        )
+        {
+            if (tmSumOff_.size() != std::size_t(nC))
+            {
+                tmSumOff_.resize(nC);
+            }
+            const bool offDiag = t.M->hasLower() || t.M->hasUpper();
+            const scalar* L = offDiag ? t.M->lowerC() : nullptr;
+            const scalar* U = offDiag ? t.M->upperC() : nullptr;
+            scalar* so = tmSumOff_.data();
+            parallelFor
+            (
+                nC,
+                [=] __device__ (const label c)
+                {
+                    // sumMagOffDiag: neighbour += mag(Lower), owner +=
+                    // mag(Upper)
+                    scalar sum = 0.0;
+                    if (offDiag)
+                    {
+                        forEachCellFaceNb
+                        (
+                            m, c,
+                            [&](const label f, const bool own, const label)
+                        {
+                            if (f < nI)
+                            {
+                                sum += fv::ofMag(own ? U[f] : L[f]);
+                            }
+                        });
+                    }
+                    so[c] = sum;
+                },
+                stream_
+            );
+            tmSumOffTarget_ = call.target;
+        }
+        sumOff = tmSumOff_.data();
+        psi = field(t.psi).internal.data();
+    }
 
     parallelFor
     (
@@ -739,6 +916,34 @@ void EngineImpl::beamTemperatureMatrix(const BeamTemperatureMatrixCall& call)
                 s = __dadd_rn(s, __dadd_rn(zero, __dmul_rn(V, ect[c])));
             }
 
+            // TEqn.relax(relax), relaxN<1>'s operations on the D and S
+            // just computed, with the boundary coefficients the kernel
+            // below sets
+            if (sumOff)
+            {
+                const scalar Dr = d;
+                forEachCellFace(m, c, [&](const label f)
+                {
+                    if (f >= nI)
+                    {
+                        const scalar icb = __dadd_rn(ic0[f - nI], zero);
+                        d += fv::cmptMaxMag<1>(&icb);
+                    }
+                });
+                d = fv::ofMax(fv::ofMag(d), sumOff[c]);
+                d /= relax;
+                forEachCellFace(m, c, [&](const label f)
+                {
+                    if (f >= nI)
+                    {
+                        const scalar icb = __dadd_rn(ic0[f - nI], zero);
+                        d -= fv::cmptMin<1>(&icb);
+                    }
+                });
+                const scalar dD = d - Dr;
+                s += __dmul_rn(dD, psi[c]);
+            }
+
             D[c] = d;
             S[c] = s;
         },
@@ -748,7 +953,6 @@ void EngineImpl::beamTemperatureMatrix(const BeamTemperatureMatrixCall& call)
     // Boundary coefficients: base's plus the source matrices' zeros
     if (nB > 0)
     {
-        const scalar* ic0 = b.M->internalCoeffsC();
         const scalar* bc0 = b.M->boundaryCoeffsC();
         scalar* ic = t.M->internalCoeffs();
         scalar* bc = t.M->boundaryCoeffs();
@@ -762,6 +966,12 @@ void EngineImpl::beamTemperatureMatrix(const BeamTemperatureMatrixCall& call)
             },
             stream_
         );
+    }
+
+    // The relax as its own pass (GPUFV_THERMAL_FUSED without bit 1)
+    if (relax > 0 && !fuseRelax)
+    {
+        t.M->relax(relax, field(t.psi).internal.data(), stream_);
     }
 }
 

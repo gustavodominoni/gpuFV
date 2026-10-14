@@ -36,6 +36,17 @@ class EngineImpl
     //- Fp32Kernel bits (GPUFV_FP32_KERNELS; 0: the FP64 path)
     unsigned fp32Kernels_ = 0;
 
+    //- Epsilon-loop fusions, same results (GPUFV_THERMAL_FUSED bits,
+    //  default 3; 0: separate kernels): 1 the energy matrix's relax in
+    //  beamTemperatureMatrix's pass, 2 the epsilon update's maxima in its
+    //  own kernel
+    unsigned thermalFused_ = 3;
+
+    //- beamTemperatureMatrix's fused relax: per cell, the sum of the
+    //  off-diagonal magnitudes of matrix tmSumOffTarget_
+    DeviceBuffer<scalar> tmSumOff_;
+    int tmSumOffTarget_ = -1;
+
     cudaStream_t stream_ = nullptr;
     DeviceInfo info_;
 

@@ -382,6 +382,14 @@ struct BeamTemperatureMatrixCall
     const char* ec = nullptr;        //!< fvm::Sp coefficient; null: no
                                      //   evaporation linearisation
     const char* ecT = nullptr;       //!< its == source
+
+    //- If > 0: then TEqn.relax(relax) on the target's psi (fvMatrix::relax),
+    //  in the same pass unless GPUFV_THERMAL_FUSED lacks bit 1
+    scalar relax = 0;
+
+    //- The target's off-diagonals are those of the previous call with it
+    //  (each iteration after the first): the relax reuses their sum
+    bool sameOffDiag = false;
 };
 
 

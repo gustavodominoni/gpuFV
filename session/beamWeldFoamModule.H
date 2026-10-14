@@ -636,6 +636,9 @@ void beamWeldFoamSolver::thermophysicalPredictor()
         tm.ec = tc.ec;
         tm.ecT = tc.ecT;
     }
+    // TEqn.relax(): in the same call (the engine fuses it, see
+    // GPUFV_THERMAL_FUSED)
+    tm.relax = relax > 0 ? relax : 0;
 
     label iter = 0;
     scalar residual = 1;
@@ -661,12 +664,10 @@ void beamWeldFoamSolver::thermophysicalPredictor()
 
         // TEqn = TEqnConst == (source - Qv*magGradAlpha - TRHS) (H57):
         // TEqnConst + Su(sink) + Su(TRHS) + (Sp(lc) == lcTcorr)
-        // [+ (Sp(ec) == ecT)], in one pass
+        // [+ (Sp(ec) == ecT)], then TEqn.relax(), in one pass. Only the
+        // first iteration's off-diagonals are new.
+        tm.sameOffDiag = iter > 1;
         engine_.beamTemperatureMatrix(tm);
-        if (relax > 0)
-        {
-            engine_.matrixRelax(TEqn, relax);
-        }
         mark("thermal eps-loop: TEqn terms, relax");
 
         const gpufv::SolveResult r = engine_.solve(TEqn, "TemperatureFinal");
