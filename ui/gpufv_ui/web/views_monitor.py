@@ -1,0 +1,408 @@
+"""Monitor views: run progress, scaled residuals, report plots, GPU."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from typing import Any
+
+from nicegui import ui
+
+from ..adapter.logparse import StepRecord
+from ..services.monitor import RunMonitor, RunStats
+from . import charts
+from .common import DASH, banner, esc, fage, fbytes, fclock, fdur, fnum, fpct, fsci, fsim
+from .context import Ctx
+from .shell import register
+
+Series = list[tuple[str, list[list[float | None]]]]
+
+
+class LiveChart:
+    """An ECharts line chart whose data is rebuilt from a function on refresh."""
+
+    def __init__(self, ctx: Ctx, build: Callable[[], Series], *,
+                 slots_fn: Callable[[], list[int]] | None = None, **kw: Any) -> None:
+        self.ctx, self.build, self.kw, self.slots_fn = ctx, build, kw, slots_fn
+        data = build()
+        self.names = [n for n, _ in data]
+        if slots_fn:
+            kw["slots"] = slots_fn()
+        self.chart = ui.echart(charts.line_options(ctx.dark, data, **kw)).classes("gf-chart")
+
+    def refresh(self) -> None:
+        data = self.build()
+        names = [n for n, _ in data]
+        if names != self.names:
+            self.names = names
+            if self.slots_fn:
+                self.kw["slots"] = self.slots_fn()
+            self.chart.options.clear()
+            self.chart.options.update(charts.line_options(self.ctx.dark, data, **self.kw))
+        else:
+            for s, (_, d) in zip(self.chart.options["series"], data):
+                s["data"] = d
+        self.chart.update()
+
+
+def chart_box(caption: str, *, style: str = "") -> ui.element:
+    box = ui.element("div").classes("gf-chart-box").style(style)
+    with box:
+        ui.label(caption).classes("cap")
+    return box
+
+
+def first_poll(mon: RunMonitor, update: Callable[[], Any]) -> None:
+    """Fill a view at once when its monitor was just created (the background
+    poller would otherwise take one refresh period)."""
+    if mon.last_poll != 0:
+        update()          # data already there: render it with the page
+        return
+
+    async def go() -> None:
+        from nicegui import run
+        await run.io_bound(mon.poll)
+        update()
+    ui.timer(0.05, go, once=True)
+
+
+def _need_monitor(ctx: Ctx) -> RunMonitor | None:
+    if ctx.case is None:
+        with ui.element("div").classes("gf-ws"):
+            banner("No case selected.")
+        return None
+    info = ctx.info
+    if info is not None and not info.has_log:
+        with ui.element("div").classes("gf-ws"):
+            banner(f"{ctx.case.name} has no solver log ({ctx.cfg.get('files.log')}) yet: nothing to monitor.", "info")
+        return None
+    return ctx.monitor()
+
+
+# -- series extraction ------------------------------------------------------------------
+
+def _x(ctx: Ctx, mon: RunMonitor, s: StepRecord) -> float | None:
+    if ctx.prefs.get("xmode", "step") == "time":
+        return s.time * 1e3
+    return mon.abs_index(s)
+
+
+def _x_name(ctx: Ctx, mon: RunMonitor) -> str:
+    if ctx.prefs.get("xmode", "step") == "time":
+        return "Simulated time [ms]"
+    return "Time step" + ("" if mon.index_base is not None else " (counted from the log tail)")
+
+
+def _window(ctx: Ctx, steps: list[StepRecord]) -> list[StepRecord]:
+    n = int(ctx.prefs.get("window", 1000))
+    return steps[-n:] if n > 0 else steps
+
+
+RES_KNOWN = [("p_rgh", "first", "p_rgh (corrector 1)", 0), ("Temperature", "first", "Temperature", 1),
+             ("alpha.phase1", "first", "alpha.phase1", 2), ("p_rgh", "last", "p_rgh (final corrector)", 3)]
+
+
+def residual_series(ctx: Ctx, mon: RunMonitor, steps: list[StepRecord]) -> tuple[Series, list[int]]:
+    steps = charts.decimate(_window(ctx, steps), 2000)
+    out: Series = []
+    slots: list[int] = []
+    fields_seen: list[str] = []
+    for s in steps:
+        for f in s.solves:
+            if f not in fields_seen:
+                fields_seen.append(f)
+    for field, which, label, slot in RES_KNOWN:
+        if field not in fields_seen:
+            continue
+        data = []
+        for s in steps:
+            sv = s.solves.get(field)
+            v = (sv[0] if which == "first" else sv[-1]).initial if sv else None
+            data.append([_x(ctx, mon, s), charts.clean(v, log=True)])
+        out.append((label, data))
+        slots.append(slot)
+    if any(s.eps_max is not None for s in steps):
+        out.append(("epsilon1 (max residual)", [[_x(ctx, mon, s), charts.clean(s.eps_max, log=True)] for s in steps]))
+        slots.append(4)
+    extra = [f for f in fields_seen if f not in {k[0] for k in RES_KNOWN} and f != "pcorr"]
+    for k, f in enumerate(extra[:3]):
+        out.append((f, [[_x(ctx, mon, s), charts.clean(s.first_initial(f), log=True)] for s in steps]))
+        slots.append(5 + k)
+    return out, slots
+
+
+def kpi(label: str, value: str, sub: str = "", tip: str = "") -> str:
+    t = f' title="{esc(tip)}"' if tip else ""
+    return (f'<div class="gf-kpi"{t}><div class="k">{esc(label)}</div><div class="v">{esc(value)}</div>'
+            f'<div class="s">{esc(sub) or "&nbsp;"}</div></div>')
+
+
+def kpi_html(ctx: Ctx, st: RunStats) -> str:
+    info = ctx.info
+    running = info is not None and info.status.state in ("running", "replay")
+    rate_h = st.sim_rate * 3600 * 1e3 if st.sim_rate else None
+    parts = [
+        kpi("Simulated time", fsim(st.time), f"of {fsim(st.end_time)}"),
+        kpi("Progress", fpct(st.progress), f"remaining {fsim((st.end_time or 0) - (st.time or 0)) if st.time else DASH}"),
+        kpi("Time step", str(st.step) if st.step is not None else DASH,
+            "exact" if st.step_exact else "counting...", "Absolute step number (whole log or gpuFV's counter)"),
+        kpi("Δt", f"{fsci(st.delta_t)} s", f"Co {fnum(st.co_max, 3)} · interface Co {fnum(st.ico_max, 3)}"),
+        kpi("Recent rate", f"{fnum(st.recent_s_per_step, 4)} s/step", f"over the last {st.recent_window} steps",
+            "ExecutionTime difference over the recent window (not gpuFV's moving average)"),
+        kpi("Average rate", f"{fnum(st.avg_s_per_step, 4)} s/step", st.avg_source or "not available yet",
+            "Whole current process: wall time between the first and last step / steps between"),
+        kpi("Simulation speed", f"{fnum(rate_h, 4)} ms/h" if rate_h else DASH,
+            f"avg {fnum(st.avg_sim_rate * 3.6e6, 4)} ms/h" if st.avg_sim_rate else "simulated ms per wall hour"),
+        kpi("ETA", fdur(st.eta_s) if running else DASH, f"finish {fclock(st.finish_at)}" if running else
+            (info.status.label if info else ""), "Remaining simulated time / recent simulated-time rate"),
+        kpi("Wall time", fdur(st.exec_time), "ExecutionTime of the current process"),
+        kpi("Log", fbytes(st.log_size), f"updated {fage(st.log_mtime)}"),
+    ]
+    return '<div class="gf-kpis">' + "".join(parts) + "</div>"
+
+
+def progress_html(st: RunStats) -> str:
+    p = max(0.0, min(1.0, st.progress or 0.0))
+    return f'<div class="gf-progress" title="{fpct(st.progress)}"><div style="width:{p * 100:.3f}%"></div></div>'
+
+
+def x_controls(ctx: Ctx, rebuild: Callable[[], None]) -> None:
+    tools = ctx.shell.tools() if ctx.shell else None
+    if tools is None:
+        return
+    with tools:
+        ui.label("x:").classes("gf-muted")
+        ui.toggle({"step": "Step", "time": "Sim time"}, value=ctx.prefs.get("xmode", "step"),
+                  on_change=lambda e: (ctx.prefs.__setitem__("xmode", e.value), rebuild()))\
+            .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
+        ui.label("window:").classes("gf-muted q-ml-sm")
+        ui.select({200: "200 steps", 1000: "1000 steps", 2000: "2000 steps", 0: "all kept"},
+                  value=int(ctx.prefs.get("window", 1000)),
+                  on_change=lambda e: (ctx.prefs.__setitem__("window", int(e.value)), rebuild()))\
+            .props("dense options-dense borderless").classes("gf-input").style("width:110px")
+
+
+# ---------------------------------------------------------------------- dashboard
+@register("dashboard", "Monitors", "Run progress", "speed")
+def dashboard(ctx: Ctx) -> None:
+    mon = _need_monitor(ctx)
+    if mon is None:
+        return
+    with ui.element("div").classes("gf-ws-fill"):
+        head = ui.html("", sanitize=False)
+        prog = ui.html("", sanitize=False)
+        kpis = ui.html("", sanitize=False)
+        notes = ui.html("", sanitize=False)
+        with ui.element("div").classes("gf-grid2"):
+            with chart_box("Scaled residuals (initial, per step)"):
+                res = LiveChart(ctx, lambda: residual_series(ctx, mon, mon.snapshot())[0], x_name=_x_name(ctx, mon),
+                                y_name="Residual", y_log=True, zoom=False,
+                                slots_fn=lambda: residual_series(ctx, mon, mon.snapshot())[1])
+            with chart_box("Wall time per step [s] (from ExecutionTime)"):
+                wall = LiveChart(ctx, lambda: [("s/step", [[_x(ctx, mon, s), charts.clean(s.wall_step)]
+                                                           for s in charts.decimate(_window(ctx, mon.snapshot()), 2000)])],
+                                 x_name=_x_name(ctx, mon), y_name="s/step", zoom=False, legend=False)
+            with chart_box("Time step Δt over the whole run [s]"):
+                dt = LiveChart(ctx, lambda: [("Δt", [[p.time * 1e3, charts.clean(p.delta_t, log=True)]
+                                                          for p in mon.overview_points()])],
+                               x_name="Simulated time [ms]", y_name="Δt [s]", y_log=True, zoom=False, legend=False)
+            with chart_box("Courant numbers (max)"):
+                co = LiveChart(ctx, lambda: [
+                    ("Courant", [[_x(ctx, mon, s), charts.clean(s.co_max)] for s in charts.decimate(
+                        _window(ctx, mon.snapshot()), 2000)]),
+                    ("Interface Courant", [[_x(ctx, mon, s), charts.clean(s.ico_max)] for s in charts.decimate(
+                        _window(ctx, mon.snapshot()), 2000)])], x_name=_x_name(ctx, mon), y_name="Co", zoom=False)
+
+    state = {"last": None}
+
+    def update() -> None:
+        st = mon.stats()
+        info = ctx.info
+        head.content = (f'<div class="row items-center" style="gap:10px"><span style="font-size:15px;font-weight:600">'
+                        f'{esc(ctx.case.name)}</span><span class="gf-muted">{esc(info.status.detail if info else "")}'
+                        f'</span></div>')
+        prog.content = progress_html(st)
+        kpis.content = kpi_html(ctx, st)
+        notes.content = "".join(f'<div class="gf-banner warn">{esc(n)}</div>' for n in st.notes)
+        snap = mon.snapshot()
+        key = (snap[-1].time if snap else None, len(mon.overview), ctx.prefs.get("xmode"), ctx.prefs.get("window"))
+        if key != state["last"]:
+            state["last"] = key
+            for c in (res, wall, dt, co):
+                c.refresh()
+
+    first_poll(mon, update)
+    ctx.on_tick(update)
+    x_controls(ctx, lambda: ctx.shell.show("dashboard") if ctx.shell else None)
+
+
+# ---------------------------------------------------------------------- residuals
+@register("residuals", "Monitors", "Residuals", "show_chart")
+def residuals(ctx: Ctx) -> None:
+    mon = _need_monitor(ctx)
+    if mon is None:
+        return
+    with ui.element("div").classes("gf-ws-fill"):
+        with chart_box("Scaled residuals: initial residual of each solve per time step (log scale). Click a legend "
+                       "entry to hide a series; drag or scroll to zoom.", style="flex:1"):
+            chart = LiveChart(ctx, lambda: residual_series(ctx, mon, mon.snapshot())[0], x_name=_x_name(ctx, mon),
+                              y_name="Initial residual", y_log=True,
+                              slots_fn=lambda: residual_series(ctx, mon, mon.snapshot())[1])
+    last = {"t": None}
+
+    def update() -> None:
+        snap = mon.snapshot()
+        t = snap[-1].time if snap else None
+        if t != last["t"]:
+            last["t"] = t
+            chart.refresh()
+    first_poll(mon, update)
+    ctx.on_tick(update)
+    x_controls(ctx, lambda: ctx.shell.show("residuals") if ctx.shell else None)
+
+
+# ---------------------------------------------------------------------- reports
+REPORTS = ["Time step", "Courant", "Epsilon loop", "Iterations", "Volume fraction", "Wall time", "Continuity"]
+
+
+@register("reports", "Monitors", "Report plots", "insights")
+def reports(ctx: Ctx) -> None:
+    mon = _need_monitor(ctx)
+    if mon is None:
+        return
+
+    def W() -> list[StepRecord]:
+        return charts.decimate(_window(ctx, mon.snapshot()), 2000)
+
+    def xs(f: Callable[[StepRecord], float | None], log: bool = False) -> list[list[float | None]]:
+        return [[_x(ctx, mon, s), charts.clean(f(s), log)] for s in W()]
+
+    xn = _x_name(ctx, mon)
+    cur = ctx.prefs.get("report_tab", REPORTS[0])
+    live: list[LiveChart] = []
+    with ui.element("div").classes("gf-ws-fill"):
+        with ui.tabs(value=cur, on_change=lambda e: (ctx.prefs.__setitem__("report_tab", e.value),
+                                                     ctx.shell.show("reports") if ctx.shell else None))\
+                .props("dense no-caps inline-label align=left").classes("gf-tabs"):
+            for r in REPORTS:
+                ui.tab(r)
+        with ui.element("div").classes("gf-grid2").style("grid-template-columns:1fr 1fr"):
+            def box(cap: str, build: Callable[[], Series], **kw: Any) -> None:
+                with chart_box(cap):
+                    live.append(LiveChart(ctx, build, **kw))
+            if cur == "Time step":
+                box("Δt over the whole run (sampled) [s]", lambda: [("Δt", [
+                    [p.time * 1e3, charts.clean(p.delta_t, True)] for p in mon.overview_points()])],
+                    x_name="Simulated time [ms]", y_name="Δt [s]", y_log=True, legend=False)
+                box("Δt, recent steps [s]", lambda: [("Δt", xs(lambda s: s.delta_t))], x_name=xn,
+                    y_name="Δt [s]", legend=False)
+            elif cur == "Courant":
+                box("Maximum Courant numbers", lambda: [("Courant", xs(lambda s: s.co_max)),
+                                                        ("Interface Courant", xs(lambda s: s.ico_max))],
+                    x_name=xn, y_name="Co [-]")
+                box("Mean Courant numbers", lambda: [("Courant (mean)", xs(lambda s: s.co_mean)),
+                                                     ("Interface Courant (mean)", xs(lambda s: s.ico_mean))],
+                    x_name=xn, y_name="Co [-]")
+            elif cur == "Epsilon loop":
+                box("Epsilon (liquid fraction) loop iterations per step", lambda: [
+                    ("epsilon1 iterations", xs(lambda s: s.eps_iterations))], x_name=xn, y_name="Iterations",
+                    step=True, legend=False)
+                box("Epsilon loop residuals", lambda: [("max residual", xs(lambda s: s.eps_max, True)),
+                                                       ("mean residual", xs(lambda s: s.eps_mean, True))],
+                    x_name=xn, y_name="Residual", y_log=True)
+            elif cur == "Iterations":
+                def pc(k: int) -> Callable[[StepRecord], float | None]:
+                    def f(s: StepRecord) -> float | None:
+                        v = s.solves.get("p_rgh")
+                        return v[k].iterations if v and len(v) > k else None
+                    return f
+                box("p_rgh iterations per corrector", lambda: [(f"corrector {k + 1}", xs(pc(k))) for k in range(3)],
+                    x_name=xn, y_name="Iterations", step=True)
+                box("Iterations per step (sum over solves)", lambda: [
+                    ("Temperature", xs(lambda s: s.iterations("Temperature"))),
+                    ("alpha.phase1", xs(lambda s: s.iterations("alpha.phase1")))],
+                    x_name=xn, y_name="Iterations", step=True, slots=[1, 2])
+            elif cur == "Volume fraction":
+                box("Phase-1 (metal) volume fraction", lambda: [("volume fraction", xs(lambda s: s.vol_fraction))],
+                    x_name=xn, y_name="Fraction [-]", legend=False)
+                box("alpha.phase1 bounds (minimum)", lambda: [("min alpha", xs(lambda s: s.alpha_min))],
+                    x_name=xn, y_name="alpha [-]", legend=False, slots=[1])
+            elif cur == "Wall time":
+                def rolling() -> list[list[float | None]]:
+                    w = W()
+                    out, acc = [], []
+                    for s in w:
+                        if s.wall_step is not None:
+                            acc.append(s.wall_step)
+                            acc = acc[-50:]
+                        out.append([_x(ctx, mon, s), sum(acc) / len(acc) if acc else None])
+                    return out
+                box("Wall time per step [s] (ExecutionTime differences)", lambda: [
+                    ("per step", xs(lambda s: s.wall_step)), ("50-step mean", rolling())], x_name=xn, y_name="s/step")
+                box("Average s/step over the whole run (between samples)", lambda: [
+                    ("s/step", [[p.time * 1e3, charts.clean(p.s_per_step)] for p in mon.overview_points()])],
+                    x_name="Simulated time [ms]", y_name="s/step", legend=False)
+            elif cur == "Continuity":
+                box("Time-step continuity error: sum local", lambda: [("sum local", xs(lambda s: s.cont_local, True))],
+                    x_name=xn, y_name="[-]", y_log=True, legend=False)
+                box("Cumulative continuity error", lambda: [("cumulative", xs(lambda s: s.cont_cumulative))],
+                    x_name=xn, y_name="[-]", legend=False)
+    last = {"t": None}
+
+    def update() -> None:
+        snap = mon.snapshot()
+        t = (snap[-1].time if snap else None, len(mon.overview))
+        if t != last["t"]:
+            last["t"] = t
+            for c in live:
+                c.refresh()
+    first_poll(mon, update)
+    ctx.on_tick(update)
+    x_controls(ctx, lambda: ctx.shell.show("reports") if ctx.shell else None)
+
+
+# ---------------------------------------------------------------------- GPU
+@register("gpu", "Monitors", "GPU", "memory")
+def gpu(ctx: Ctx) -> None:
+    samples = ctx.state.gpu
+
+    def S(f: Callable[[Any], float | None]) -> list[list[float | None]]:
+        now = time.time()
+        return [[round((g.t - now) / 60, 3), charts.clean(f(g))] for g in list(samples) if g.ok]
+
+    with ui.element("div").classes("gf-ws-fill"):
+        head = ui.html("", sanitize=False)
+        live: list[LiveChart] = []
+        with ui.element("div").classes("gf-grid2"):
+            for cap, name, f, unit, slot in (
+                    ("GPU utilisation [%]", "utilisation", lambda g: g.util, "%", 0),
+                    ("GPU temperature [°C]", "temperature", lambda g: g.temp, "°C", 1),
+                    ("Board power [W]", "power", lambda g: g.power, "W", 3),
+                    ("Memory used [GiB]", "memory", lambda g: (g.mem_used or 0) / 1024 if g.mem_used else None, "GiB",
+                     2)):
+                with chart_box(cap):
+                    live.append(LiveChart(ctx, lambda f=f, name=name: [(name, S(f))],
+                                          x_name="Minutes (0 = now)", y_name=unit, legend=False, zoom=False,
+                                          slots=[slot], area=True))
+
+    def update() -> None:
+        g = samples[-1] if samples else None
+        if g is None:
+            head.content = '<div class="gf-banner">Waiting for the first nvidia-smi sample...</div>'
+        elif not g.ok:
+            head.content = f'<div class="gf-banner crit">nvidia-smi: {esc(g.error)}</div>'
+        else:
+            procs = ctx.state.procs
+            busy = (f"in use by gpuFVRun PID {next(iter(procs.values())).pid}" if procs else "no gpuFVRun running")
+            head.content = '<div class="gf-kpis">' + "".join([
+                kpi("GPU", g.name, f"driver {g.driver} · {g.pstate}"),
+                kpi("Utilisation", f"{fnum(g.util, 3)} %", busy),
+                kpi("Memory", f"{(g.mem_used or 0) / 1024:.2f} GiB", f"of {(g.mem_total or 0) / 1024:.2f} GiB"),
+                kpi("Power", f"{fnum(g.power, 3)} W", ""),
+                kpi("Temperature", f"{fnum(g.temp, 3)} °C", ""),
+                kpi("Clocks", f"{fnum(g.sm_clock, 4)} MHz", f"memory {fnum(g.mem_clock, 4)} MHz"),
+            ]) + "</div>"
+        for c in live:
+            c.refresh()
+    update()
+    ctx.on_tick(update)

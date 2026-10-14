@@ -1,0 +1,156 @@
+"""ECharts option builders: CFD-style monitor plots (thin lines, recessive
+grid, log residual axis, crosshair tooltip, zoom) and field heatmaps."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from typing import Any
+
+from .theme import CHART, FONT, MONO, SERIES
+
+NUM_FMT = ("v => (v === null || v === undefined || isNaN(v)) ? '–' : "
+           "((Math.abs(v) !== 0 && (Math.abs(v) < 1e-3 || Math.abs(v) >= 1e5)) ? v.toExponential(3) : "
+           "Number(v.toPrecision(5)).toString())")
+LOG_TICK = "v => v.toExponential(0)"
+
+
+def colors(dark: bool) -> list[str]:
+    return SERIES["dark" if dark else "light"]
+
+
+def chrome(dark: bool) -> dict[str, str]:
+    return CHART["dark" if dark else "light"]
+
+
+def decimate(points: Sequence[Any], n: int) -> list[Any]:
+    if len(points) <= n:
+        return list(points)
+    stride = math.ceil(len(points) / n)
+    out = list(points[::stride])
+    if out[-1] is not points[-1]:
+        out.append(points[-1])
+    return out
+
+
+def clean(v: float | None, log: bool = False) -> float | None:
+    if v is None or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    if log and v <= 0:
+        return None
+    return v
+
+
+def line_options(dark: bool, series: list[tuple[str, list[list[float | None]]]], *, x_name: str, y_name: str,
+                 y_log: bool = False, slots: list[int] | None = None, zoom: bool = True, legend: bool = True,
+                 step: bool = False, y_min: float | None = None, y_max: float | None = None,
+                 area: bool = False) -> dict[str, Any]:
+    c = chrome(dark)
+    pal = colors(dark)
+    axis_common = {
+        "axisLine": {"lineStyle": {"color": c["axis"]}},
+        "axisTick": {"lineStyle": {"color": c["axis"]}},
+        "axisLabel": {"color": c["muted"], "fontSize": 10.5, "fontFamily": FONT},
+        "nameTextStyle": {"color": c["ink2"], "fontSize": 11, "fontFamily": FONT},
+        "splitLine": {"show": True, "lineStyle": {"color": c["grid"], "width": 1}},
+    }
+    y_axis: dict[str, Any] = {"type": "log" if y_log else "value", "name": y_name, "nameLocation": "middle",
+                              "nameGap": 50, "scale": not y_log, **axis_common}
+    y_axis["axisLabel"] = dict(axis_common["axisLabel"])
+    y_axis["axisLabel"][":formatter"] = LOG_TICK if y_log else NUM_FMT
+    if y_log:
+        y_axis["minorSplitLine"] = {"show": False}
+        y_axis["logBase"] = 10
+    if y_min is not None:
+        y_axis["min"] = y_min
+    if y_max is not None:
+        y_axis["max"] = y_max
+    x_axis = {"type": "value", "name": x_name, "nameLocation": "middle", "nameGap": 24, "scale": True, **axis_common}
+    x_axis["axisLabel"] = dict(axis_common["axisLabel"])
+    x_axis["axisLabel"][":formatter"] = NUM_FMT
+    ser = []
+    for k, (name, data) in enumerate(series):
+        slot = slots[k] if slots and k < len(slots) else k
+        s: dict[str, Any] = {
+            "type": "line", "name": name, "data": data, "showSymbol": len(data) <= 40, "symbolSize": 6,
+            "lineStyle": {"width": 1.5}, "color": pal[slot % len(pal)], "sampling": "lttb",
+            "emphasis": {"focus": "series", "lineStyle": {"width": 2}}, "connectNulls": False,
+        }
+        if step:
+            s["step"] = "end"
+        if area:
+            s["areaStyle"] = {"opacity": 0.12}
+        ser.append(s)
+    opts: dict[str, Any] = {
+        "animation": False,
+        "backgroundColor": "transparent",
+        "textStyle": {"fontFamily": FONT, "fontSize": 11, "color": c["ink2"]},
+        "grid": {"left": 66, "right": 16, "top": 30 if legend else 12, "bottom": 52 if zoom else 34},
+        "tooltip": {
+            "trigger": "axis", "confine": True,
+            "axisPointer": {"type": "cross", "lineStyle": {"color": c["muted"], "type": "dashed"},
+                            "crossStyle": {"color": c["muted"]}, "label": {"backgroundColor": c["ink2"],
+                                                                           ":formatter": "p => (" + NUM_FMT + ")(p.value)"}},
+            "backgroundColor": c["tooltip_bg"], "borderColor": c["tooltip_border"], "borderWidth": 1,
+            "textStyle": {"color": c["ink"], "fontSize": 11, "fontFamily": MONO},
+            ":valueFormatter": NUM_FMT,
+        },
+        "xAxis": x_axis,
+        "yAxis": y_axis,
+        "series": ser,
+    }
+    if legend:
+        opts["legend"] = {"type": "scroll", "top": 4, "left": 66, "right": 10, "icon": "roundRect", "itemWidth": 14,
+                          "itemHeight": 3, "itemGap": 14, "pageIconSize": 9,
+                          "pageTextStyle": {"color": c["muted"], "fontSize": 10},
+                          "textStyle": {"color": c["ink2"], "fontSize": 11}, "inactiveColor": c["axis"]}
+    if zoom:
+        opts["dataZoom"] = [
+            {"type": "inside", "xAxisIndex": 0, "filterMode": "none"},
+            {"type": "slider", "xAxisIndex": 0, "height": 14, "bottom": 4, "filterMode": "none",
+             "borderColor": c["axis"], "fillerColor": "rgba(57,135,229,0.15)", "textStyle": {"color": c["muted"],
+                                                                                                "fontSize": 10},
+             "dataBackground": {"lineStyle": {"color": c["axis"]}, "areaStyle": {"color": c["grid"]}},
+             "handleSize": "80%", "showDetail": False},
+        ]
+    return opts
+
+
+def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[float]], *, x_name: str, y_name: str,
+                    vmin: float, vmax: float, cmap: list[str], invert_y: bool, unit: str, field: str,
+                    grid_px: tuple[int, int]) -> dict[str, Any]:
+    """z[row][col] with rows along ys and columns along xs (cell centres, mm)."""
+    c = chrome(dark)
+    data = []
+    for j, row in enumerate(z):
+        for i, v in enumerate(row):
+            if v is not None and math.isfinite(v):
+                data.append([i, j, float(f"{v:.6g}"), round(xs[i], 4), round(ys[j], 4)])
+    xa, ya = x_name.split(" ")[0], y_name.split(" ")[0]
+    w, h = grid_px
+    axis = {"axisLine": {"lineStyle": {"color": c["axis"]}}, "axisTick": {"lineStyle": {"color": c["axis"]}},
+            "axisLabel": {"color": c["muted"], "fontSize": 10.5}, "nameTextStyle": {"color": c["ink2"], "fontSize": 11},
+            "splitArea": {"show": False}}
+    xlab = [f"{x:.3f}" for x in xs]
+    ylab = [f"{y:.3f}" for y in ys]
+    return {
+        "animation": False,
+        "backgroundColor": "transparent",
+        "textStyle": {"fontFamily": FONT, "fontSize": 11, "color": c["ink2"]},
+        "grid": {"left": 64, "top": 18, "width": w, "height": h},
+        "tooltip": {"confine": True, "backgroundColor": c["tooltip_bg"], "borderColor": c["tooltip_border"],
+                    "textStyle": {"color": c["ink"], "fontSize": 11, "fontFamily": MONO},
+                    ":formatter": (f"p => '{xa} = ' + p.value[3] + ' mm<br>{ya} = ' + p.value[4] + ' mm<br>"
+                                   f"{field} = ' + (" + NUM_FMT + f")(p.value[2]) + ' {unit}'")},
+        "xAxis": {"type": "category", "data": xlab, "name": x_name, "nameLocation": "middle", "nameGap": 26, **axis,
+                  "axisLabel": {**axis["axisLabel"], "interval": max(0, len(xlab) // 8 - 1)}},
+        "yAxis": {"type": "category", "data": ylab, "name": y_name, "nameLocation": "middle", "nameGap": 48,
+                  "inverse": invert_y, **axis, "axisLabel": {**axis["axisLabel"], "interval": max(0, len(ylab) // 6 - 1)}},
+        "visualMap": {"type": "continuous", "dimension": 2, "min": vmin, "max": vmax, "calculable": True,
+                      "realtime": True,
+                      "orient": "vertical", "left": 64 + w + 18, "top": 18, "itemHeight": max(80, h - 40),
+                      "itemWidth": 12, "inRange": {"color": cmap}, "textStyle": {"color": c["ink2"], "fontSize": 10.5},
+                      "text": [f"{vmax:.4g} {unit}", f"{vmin:.4g} {unit}"], "precision": 4},
+        "series": [{"type": "heatmap", "data": data, "progressive": 0, "emphasis": {"itemStyle": {
+            "borderColor": c["ink"], "borderWidth": 1}}}],
+    }

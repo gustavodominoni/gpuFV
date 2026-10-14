@@ -1,0 +1,1137 @@
+/*---------------------------------------------------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  13
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+Build  : 13-18870c24d21c
+Exec   : gpuFVRun -case . -noFunctionObjects
+Date   : Oct 14 2026
+Time   : 11:23:43
+Host   : "LC-BSTY194"
+PID    : 2284
+I/O    : uncollated
+Case   : /home/gustavodominoni/gpuFV/runs/EB_3D_coarse_r05t9_full
+nProcs : 1
+sigFpe : Enabling floating point exception trapping (FOAM_SIGFPE).
+fileModificationChecking : Monitoring run-time modified files using timeStampMaster (fileModificationSkew 10)
+allowSystemOperations : Allowing user-supplied system call operations
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+Create time
+
+Create mesh for time = 0
+
+Fields: 
+3
+(
+Temperature
+alpha.phase1
+p_rgh
+)
+ 
+2
+(
+U
+gradTSol
+)
+
+
+gpuFV run 20261014-112343
+    record: ./gpuFV/runs/20261014-112343
+    commands: ./gpuFV/commands.jsonl
+
+gpuFV: structured mesh backend (single block 45 x 45 x 180)
+gpuFV: FP32 arithmetic in kernels 7 (GPUFV_FP32_KERNELS; 0 for the FP64 path)
+DICPCG:  Solving for pcorr, Initial residual = 0, Final residual = 0, No Iterations 0
+Courant Number mean: 0 max: 0
+Interface Courant Number mean: 0 max: 0
+GPU: NVIDIA RTX 2000 Ada Generation Laptop GPU, mesh 364500 cells, 29 fields on the device
+
+
+Starting time loop
+
+Courant Number mean: 0 max: 0
+Interface Courant Number mean: 0 max: 0
+deltaT = 1.2e-12
+Time = 1.2e-12s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 0, Final residual = 0, No Iterations 0
+Phase-1 volume fraction = 0.6666666667  Min(alpha.phase1) = 0  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6666666667  Min(alpha.phase1) = 0  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 0, Final residual = 0, No Iterations 0
+Phase-1 volume fraction = 0.6666666667  Min(alpha.phase1) = 0  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6666666667  Min(alpha.phase1) = 0  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 0, Final residual = 0, No Iterations 0
+Phase-1 volume fraction = 0.6666666667  Min(alpha.phase1) = 0  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6666666667  Min(alpha.phase1) = 0  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 0.9999803105, Final residual = 8.385175758e-16, No Iterations 1
+Correcting epsilon1: 1 iterations, mean residual = 0, max residual = 0
+GMG:  Solving for p_rgh, Initial residual = 1, Final residual = 0.02223616256, No Iterations 3
+time step continuity errors : sum local = 3.169987193e-13, global = 1.083300252e-15
+GMG:  Solving for p_rgh, Initial residual = 0.1037646843, Final residual = 0.002973799057, No Iterations 2
+time step continuity errors : sum local = 9.084887611e-15, global = 1.08330867e-15
+GMG:  Solving for p_rgh, Initial residual = 0.009958442396, Final residual = 2.468801166e-10, No Iterations 12
+time step continuity errors : sum local = 2.252238163e-22, global = -5.342285224e-24, cumulative = -5.342285224e-24
+ExecutionTime = 1.191341 s  ClockTime = 1 s
+Courant Number mean: 0.00639373535 max: 0.1717625252
+Interface Courant Number mean: 9.008697895e-05 max: 0.1000852237
+deltaT = 1.985448752e-07
+Time = 0.004204033595s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.458047342e-06, Final residual = 4.097587e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664171259  Min(alpha.phase1) = -2.667383763e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.666417126  Min(alpha.phase1) = -3.091233564e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.457577517e-06, Final residual = 4.103702829e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664171187  Min(alpha.phase1) = -2.662551787e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664171187  Min(alpha.phase1) = -3.003894263e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.457137944e-06, Final residual = 4.110085227e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664171114  Min(alpha.phase1) = -2.657753045e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664171114  Min(alpha.phase1) = -2.978609832e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.581069249e-06, Final residual = 6.10228131e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.83517715e-08, Final residual = 1.147883739e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.838121124e-09, Final residual = 1.963005797e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.105709442e-10, Final residual = 3.227709691e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.212638403e-12, Final residual = 4.685666427e-17, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.252606283e-14, Final residual = 1.252606283e-14, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.252704308e-14, Final residual = 1.252704308e-14, No Iterations 0
+Correcting epsilon1: 7 iterations, mean residual = 2.043704894e-15, max residual = 9.373046783e-11
+GMG:  Solving for p_rgh, Initial residual = 0.0004759258479, Final residual = 4.306980778e-06, No Iterations 1
+time step continuity errors : sum local = 1.663533591e-07, global = 6.550082454e-11
+GMG:  Solving for p_rgh, Initial residual = 1.677849761e-05, Final residual = 1.947570233e-07, No Iterations 2
+time step continuity errors : sum local = 7.620732809e-09, global = 1.070152526e-10
+GMG:  Solving for p_rgh, Initial residual = 8.653977119e-07, Final residual = 2.447853227e-10, No Iterations 5
+time step continuity errors : sum local = 9.796535311e-12, global = 3.949328982e-13, cumulative = -1.002422795e-11
+ExecutionTime = 2020.503663 s  ClockTime = 2022 s
+
+Courant Number mean: 0.00638787601 max: 0.1720373816
+Interface Courant Number mean: 9.011057721e-05 max: 0.1000851559
+deltaT = 1.983469735e-07
+Time = 0.004204231942s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.460208042e-06, Final residual = 4.108315065e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664171042  Min(alpha.phase1) = -2.653278741e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664171042  Min(alpha.phase1) = -3.064981583e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.459819026e-06, Final residual = 4.115434777e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170969  Min(alpha.phase1) = -2.648835326e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.666417097  Min(alpha.phase1) = -3.086876429e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.459445208e-06, Final residual = 4.122805525e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170897  Min(alpha.phase1) = -2.644140706e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170897  Min(alpha.phase1) = -3.103347187e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.454107896e-06, Final residual = 6.117548187e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.587664311e-08, Final residual = 1.710525864e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.951476926e-09, Final residual = 3.031106671e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.682642155e-11, Final residual = 1.285713316e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.447802652e-13, Final residual = 4.447802652e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.448023084e-13, Final residual = 4.448023084e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.448034254e-13, Final residual = 4.448034254e-13, No Iterations 0
+Correcting epsilon1: 7 iterations, mean residual = 2.040139453e-15, max residual = 9.354983455e-11
+GMG:  Solving for p_rgh, Initial residual = 0.0003554570603, Final residual = 3.658161493e-06, No Iterations 1
+time step continuity errors : sum local = 1.493077769e-07, global = 3.69646059e-10
+GMG:  Solving for p_rgh, Initial residual = 1.573101031e-05, Final residual = 2.132433869e-07, No Iterations 2
+time step continuity errors : sum local = 8.531550759e-09, global = 1.846722421e-10
+GMG:  Solving for p_rgh, Initial residual = 8.703125476e-07, Final residual = 9.982311984e-10, No Iterations 4
+time step continuity errors : sum local = 3.861425325e-11, global = 1.740072054e-12, cumulative = -8.284155892e-12
+ExecutionTime = 2020.602418 s  ClockTime = 2022 s
+
+Courant Number mean: 0.00638153225 max: 0.172202985
+Interface Courant Number mean: 9.013280528e-05 max: 0.1000882225
+deltaT = 1.981494168e-07
+Time = 0.004204430092s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.449626314e-06, Final residual = 4.111013162e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170825  Min(alpha.phase1) = -2.639614325e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170825  Min(alpha.phase1) = -3.091546662e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.449276214e-06, Final residual = 4.117829703e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170752  Min(alpha.phase1) = -2.635227522e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170752  Min(alpha.phase1) = -3.044313356e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.448938772e-06, Final residual = 4.124708204e-14, No Iterations 2
+Phase-1 volume fraction = 0.666417068  Min(alpha.phase1) = -2.630838018e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.666417068  Min(alpha.phase1) = -2.818008765e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.936675533e-06, Final residual = 7.714120579e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.021425015e-07, Final residual = 8.117944585e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.28035753e-09, Final residual = 7.446801134e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.022921547e-10, Final residual = 9.673304102e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.428222504e-12, Final residual = 1.112694964e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.700970088e-14, Final residual = 2.700970088e-14, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.701115922e-14, Final residual = 2.701115922e-14, No Iterations 0
+Correcting epsilon1: 7 iterations, mean residual = 2.920277701e-15, max residual = 4.134728115e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0004018235302, Final residual = 4.074462499e-06, No Iterations 1
+time step continuity errors : sum local = 1.530746165e-07, global = 8.137982529e-11
+GMG:  Solving for p_rgh, Initial residual = 1.672193468e-05, Final residual = 2.593891442e-07, No Iterations 2
+time step continuity errors : sum local = 9.709350956e-09, global = 1.078305835e-10
+GMG:  Solving for p_rgh, Initial residual = 9.07534114e-07, Final residual = 2.936281062e-10, No Iterations 5
+time step continuity errors : sum local = 1.09320264e-11, global = 6.411267911e-13, cumulative = -7.643029101e-12
+ExecutionTime = 2020.727735 s  ClockTime = 2023 s
+
+Courant Number mean: 0.006375439945 max: 0.1722844241
+Interface Courant Number mean: 8.996700642e-05 max: 0.1000937523
+deltaT = 1.979522041e-07
+Time = 0.004204628044s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.443115613e-06, Final residual = 4.110064973e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170608  Min(alpha.phase1) = -2.626011246e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170608  Min(alpha.phase1) = -3.096750973e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.442790748e-06, Final residual = 4.117343311e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170535  Min(alpha.phase1) = -2.783988041e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170535  Min(alpha.phase1) = -2.936091332e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.442513624e-06, Final residual = 4.124814033e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170463  Min(alpha.phase1) = -2.616696625e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170463  Min(alpha.phase1) = -3.079547739e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.996881306e-06, Final residual = 6.977399316e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.801678152e-07, Final residual = 5.634554875e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.903042435e-08, Final residual = 1.099083083e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.672807225e-09, Final residual = 4.781843748e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.752881098e-11, Final residual = 1.480001178e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 9.687416628e-13, Final residual = 9.687416628e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 9.687428418e-13, Final residual = 9.687428418e-13, No Iterations 0
+Correcting epsilon1: 7 iterations, mean residual = 2.987931934e-15, max residual = 4.461052638e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0005695446512, Final residual = 8.877649827e-06, No Iterations 1
+time step continuity errors : sum local = 3.284934373e-07, global = 7.252076701e-10
+GMG:  Solving for p_rgh, Initial residual = 2.298641632e-05, Final residual = 6.62995665e-07, No Iterations 2
+time step continuity errors : sum local = 2.324811284e-08, global = 6.151316409e-10
+GMG:  Solving for p_rgh, Initial residual = 1.571135163e-06, Final residual = 9.847797972e-10, No Iterations 5
+time step continuity errors : sum local = 3.088485243e-11, global = 3.925611549e-12, cumulative = -3.717417552e-12
+ExecutionTime = 2020.832741 s  ClockTime = 2023 s
+
+Courant Number mean: 0.006369159417 max: 0.1722935337
+Interface Courant Number mean: 8.965973367e-05 max: 0.1001021276
+deltaT = 1.977061785e-07
+Time = 0.00420482575s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.41885111e-06, Final residual = 4.084273251e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170391  Min(alpha.phase1) = -2.61183926e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170391  Min(alpha.phase1) = -3.017197849e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.418591022e-06, Final residual = 4.091618947e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170319  Min(alpha.phase1) = -2.779644052e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170319  Min(alpha.phase1) = -3.051444034e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.418339828e-06, Final residual = 4.098991379e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170247  Min(alpha.phase1) = -2.778356226e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170247  Min(alpha.phase1) = -3.009629721e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.852112495e-06, Final residual = 5.964059739e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.80420358e-08, Final residual = 5.668246614e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.649378426e-09, Final residual = 9.907762973e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.61441483e-11, Final residual = 1.544700405e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.882394991e-13, Final residual = 3.882394991e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.882629913e-13, Final residual = 3.882629913e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.882640834e-13, Final residual = 3.882640834e-13, No Iterations 0
+Correcting epsilon1: 7 iterations, mean residual = 3.006885032e-15, max residual = 4.471303328e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0004845632395, Final residual = 7.464549438e-06, No Iterations 1
+time step continuity errors : sum local = 2.107023044e-07, global = -7.283445574e-11
+GMG:  Solving for p_rgh, Initial residual = 2.410137826e-05, Final residual = 2.581080259e-07, No Iterations 2
+time step continuity errors : sum local = 7.359195469e-09, global = 3.172967749e-11
+GMG:  Solving for p_rgh, Initial residual = 1.094269761e-06, Final residual = 3.113658878e-10, No Iterations 5
+time step continuity errors : sum local = 9.035980826e-12, global = -1.458017728e-14, cumulative = -3.731997729e-12
+ExecutionTime = 2020.961634 s  ClockTime = 2023 s
+
+Courant Number mean: 0.006361385284 max: 0.1721864477
+Interface Courant Number mean: 8.950085155e-05 max: 0.1000898148
+deltaT = 1.975097491e-07
+Time = 0.00420502326s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.413366192e-06, Final residual = 4.063700719e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170175  Min(alpha.phase1) = -2.777063387e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170175  Min(alpha.phase1) = -3.077102366e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.412935108e-06, Final residual = 4.070701068e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170103  Min(alpha.phase1) = -2.7757628e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170103  Min(alpha.phase1) = -3.04559292e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.412472901e-06, Final residual = 4.077556963e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664170031  Min(alpha.phase1) = -2.919980324e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664170031  Min(alpha.phase1) = -2.927400395e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.792815082e-06, Final residual = 7.507862064e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.910604404e-07, Final residual = 4.139667267e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.460028386e-08, Final residual = 6.461399919e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.067930155e-09, Final residual = 2.037300659e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.84354817e-11, Final residual = 4.210767274e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.922477192e-13, Final residual = 1.922477192e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.557471549e-14, max residual = 8.406835783e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0006091890223, Final residual = 7.396857291e-06, No Iterations 1
+time step continuity errors : sum local = 2.185638934e-07, global = -5.005979831e-10
+GMG:  Solving for p_rgh, Initial residual = 2.263168531e-05, Final residual = 5.128179145e-07, No Iterations 2
+time step continuity errors : sum local = 1.537982626e-08, global = -2.937047665e-10
+GMG:  Solving for p_rgh, Initial residual = 1.210890869e-06, Final residual = 6.846326861e-10, No Iterations 5
+time step continuity errors : sum local = 2.108490882e-11, global = -1.589753365e-12, cumulative = -5.321751094e-12
+ExecutionTime = 2021.055952 s  ClockTime = 2023 s
+
+Courant Number mean: 0.006355200911 max: 0.1720592522
+Interface Courant Number mean: 8.950947998e-05 max: 0.1001069373
+deltaT = 1.972646998e-07
+Time = 0.004205220525s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.407950728e-06, Final residual = 4.041193198e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169959  Min(alpha.phase1) = -2.814428465e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169959  Min(alpha.phase1) = -2.830977214e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.407646439e-06, Final residual = 4.047480609e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169887  Min(alpha.phase1) = -2.771818722e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169887  Min(alpha.phase1) = -3.088036165e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.407444633e-06, Final residual = 4.053791361e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169815  Min(alpha.phase1) = -2.770488838e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169815  Min(alpha.phase1) = -2.999490375e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.686299045e-06, Final residual = 6.650475907e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.716411034e-08, Final residual = 3.509977838e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.513869912e-09, Final residual = 4.944587891e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.101003163e-11, Final residual = 2.259813904e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.231399401e-13, Final residual = 5.231399401e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.231643106e-13, Final residual = 5.231643106e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.539072725e-14, max residual = 8.398391982e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0004081147517, Final residual = 5.025759642e-06, No Iterations 1
+time step continuity errors : sum local = 1.584780983e-07, global = -3.512438328e-10
+GMG:  Solving for p_rgh, Initial residual = 1.915287365e-05, Final residual = 2.537094633e-07, No Iterations 2
+time step continuity errors : sum local = 7.898228163e-09, global = -1.249541915e-10
+GMG:  Solving for p_rgh, Initial residual = 1.008599945e-06, Final residual = 2.893339032e-10, No Iterations 6
+time step continuity errors : sum local = 8.745057662e-12, global = 3.602013791e-13, cumulative = -4.961549715e-12
+ExecutionTime = 2021.162044 s  ClockTime = 2023 s
+
+Courant Number mean: 0.00634772877 max: 0.1718346661
+Interface Courant Number mean: 8.934429177e-05 max: 0.1001014946
+deltaT = 1.970201972e-07
+Time = 0.004205417545s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.406952096e-06, Final residual = 4.024960882e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169743  Min(alpha.phase1) = -2.76915248e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169743  Min(alpha.phase1) = -2.929374681e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.406726081e-06, Final residual = 4.031689367e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169671  Min(alpha.phase1) = -2.76780786e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169671  Min(alpha.phase1) = -3.081874146e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.40648414e-06, Final residual = 4.038696787e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169599  Min(alpha.phase1) = -2.76645497e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.66641696  Min(alpha.phase1) = -3.061408961e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.684519323e-06, Final residual = 7.761184824e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.861333722e-07, Final residual = 4.99414563e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.718429774e-08, Final residual = 6.430931373e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.010108527e-09, Final residual = 9.395042029e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.682521661e-11, Final residual = 1.275622355e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.820692715e-13, Final residual = 3.820692715e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.541700688e-14, max residual = 8.144448449e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0004614595354, Final residual = 4.606028442e-06, No Iterations 1
+time step continuity errors : sum local = 1.342176778e-07, global = 3.124179985e-10
+GMG:  Solving for p_rgh, Initial residual = 2.094003849e-05, Final residual = 4.040687554e-07, No Iterations 2
+time step continuity errors : sum local = 1.186187822e-08, global = 2.296420251e-10
+GMG:  Solving for p_rgh, Initial residual = 1.132738365e-06, Final residual = 5.29009349e-10, No Iterations 6
+time step continuity errors : sum local = 1.57249535e-11, global = -1.115007478e-12, cumulative = -6.076557193e-12
+ExecutionTime = 2021.254891 s  ClockTime = 2023 s
+
+Courant Number mean: 0.00633990699 max: 0.1715685823
+Interface Courant Number mean: 8.939216431e-05 max: 0.1000979954
+deltaT = 1.968249827e-07
+Time = 0.00420561437s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.401518087e-06, Final residual = 4.021920058e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169528  Min(alpha.phase1) = -2.765202598e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169528  Min(alpha.phase1) = -3.009140554e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.401179792e-06, Final residual = 4.029295117e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169456  Min(alpha.phase1) = -2.763941592e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169456  Min(alpha.phase1) = -2.763941592e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.400834412e-06, Final residual = 4.036958462e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169384  Min(alpha.phase1) = -2.762671948e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169384  Min(alpha.phase1) = -3.006378693e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.524278605e-06, Final residual = 9.582992592e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.85558311e-08, Final residual = 3.522680888e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.895578512e-09, Final residual = 3.288679325e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 9.27991816e-11, Final residual = 4.272382963e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.043994602e-12, Final residual = 5.295911829e-16, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.129894704e-14, Final residual = 1.129894704e-14, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.549372263e-14, max residual = 8.363163495e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0005638139185, Final residual = 4.416654773e-06, No Iterations 1
+time step continuity errors : sum local = 1.322072947e-07, global = -6.553411324e-11
+GMG:  Solving for p_rgh, Initial residual = 2.03249949e-05, Final residual = 2.983854488e-07, No Iterations 2
+time step continuity errors : sum local = 8.879077632e-09, global = 3.714747147e-11
+GMG:  Solving for p_rgh, Initial residual = 1.104299801e-06, Final residual = 3.35569798e-10, No Iterations 6
+time step continuity errors : sum local = 9.87751512e-12, global = -8.343356565e-14, cumulative = -6.159990759e-12
+ExecutionTime = 2021.350379 s  ClockTime = 2023 s
+
+Courant Number mean: 0.006333938174 max: 0.1712988342
+Interface Courant Number mean: 8.940248098e-05 max: 0.1001216594
+deltaT = 1.965814477e-07
+Time = 0.004205810951s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.385537487e-06, Final residual = 4.008162751e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169313  Min(alpha.phase1) = -2.761396355e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169313  Min(alpha.phase1) = -3.06747091e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.385329175e-06, Final residual = 4.015692302e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169241  Min(alpha.phase1) = -2.760111878e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169241  Min(alpha.phase1) = -2.870743766e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.385171366e-06, Final residual = 4.023192096e-14, No Iterations 2
+Phase-1 volume fraction = 0.666416917  Min(alpha.phase1) = -2.758818509e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.666416917  Min(alpha.phase1) = -3.011895709e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.35798731e-06, Final residual = 7.963330448e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.237549683e-08, Final residual = 1.897976168e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.482237947e-10, Final residual = 1.741064974e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.777548716e-12, Final residual = 2.409101297e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.040166649e-14, Final residual = 6.040166649e-14, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.042613298e-14, Final residual = 6.042613298e-14, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.54737467e-14, max residual = 8.359942738e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0005271561907, Final residual = 7.088408843e-06, No Iterations 1
+time step continuity errors : sum local = 2.058961205e-07, global = -2.73776198e-10
+GMG:  Solving for p_rgh, Initial residual = 2.189441464e-05, Final residual = 4.182126394e-07, No Iterations 2
+time step continuity errors : sum local = 1.231909553e-08, global = -2.591707144e-11
+GMG:  Solving for p_rgh, Initial residual = 1.284648402e-06, Final residual = 5.197703148e-10, No Iterations 6
+time step continuity errors : sum local = 1.563795807e-11, global = -6.052440179e-13, cumulative = -6.765234777e-12
+ExecutionTime = 2021.447694 s  ClockTime = 2023 s
+
+Courant Number mean: 0.006326427308 max: 0.1709532193
+Interface Courant Number mean: 8.886083341e-05 max: 0.1001229614
+deltaT = 1.963384546e-07
+Time = 0.00420600729s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.387918837e-06, Final residual = 3.993620756e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169098  Min(alpha.phase1) = -2.757518246e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169098  Min(alpha.phase1) = -3.006189417e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.387652449e-06, Final residual = 4.001103831e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664169027  Min(alpha.phase1) = -2.756208847e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664169027  Min(alpha.phase1) = -2.959151377e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.38740455e-06, Final residual = 4.009069089e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168955  Min(alpha.phase1) = -2.754890305e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168955  Min(alpha.phase1) = -3.001569041e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.349725004e-06, Final residual = 8.112625772e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.204105203e-08, Final residual = 1.205198805e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.329566614e-10, Final residual = 7.44331654e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.878575497e-12, Final residual = 9.675557668e-16, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.137524357e-14, Final residual = 7.137524357e-14, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.139999853e-14, Final residual = 7.139999853e-14, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.54679067e-14, max residual = 8.333825852e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0003334655361, Final residual = 4.105916997e-06, No Iterations 1
+time step continuity errors : sum local = 1.256397082e-07, global = -3.506513314e-10
+GMG:  Solving for p_rgh, Initial residual = 1.844029813e-05, Final residual = 2.527908971e-07, No Iterations 2
+time step continuity errors : sum local = 7.857625134e-09, global = -8.229638858e-11
+GMG:  Solving for p_rgh, Initial residual = 9.352636223e-07, Final residual = 2.60598016e-10, No Iterations 6
+time step continuity errors : sum local = 8.335208905e-12, global = 3.186093385e-13, cumulative = -6.446625438e-12
+ExecutionTime = 2021.535799 s  ClockTime = 2023 s
+
+Courant Number mean: 0.006319111649 max: 0.1705731762
+Interface Courant Number mean: 8.854904082e-05 max: 0.1001262296
+deltaT = 1.960475828e-07
+Time = 0.004206203337s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.398495556e-06, Final residual = 3.981890486e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168884  Min(alpha.phase1) = -2.753564368e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168884  Min(alpha.phase1) = -3.019996389e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.398113055e-06, Final residual = 3.990243777e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168813  Min(alpha.phase1) = -2.752229066e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168813  Min(alpha.phase1) = -3.051673146e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.397720137e-06, Final residual = 3.998392842e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168742  Min(alpha.phase1) = -2.750884389e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168742  Min(alpha.phase1) = -2.806659791e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.420354609e-06, Final residual = 8.59039442e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.443162602e-08, Final residual = 6.52748521e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.821759524e-09, Final residual = 7.128521095e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.074206087e-11, Final residual = 5.165113332e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.946143924e-13, Final residual = 5.946143924e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.9463896e-13, Final residual = 5.9463896e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.544004328e-14, max residual = 8.310536703e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0003394746551, Final residual = 3.584682765e-06, No Iterations 1
+time step continuity errors : sum local = 1.172724676e-07, global = -2.473523995e-10
+GMG:  Solving for p_rgh, Initial residual = 1.733000485e-05, Final residual = 2.013470985e-07, No Iterations 2
+time step continuity errors : sum local = 6.677830606e-09, global = -4.433463372e-11
+GMG:  Solving for p_rgh, Initial residual = 8.452521653e-07, Final residual = 9.552352906e-10, No Iterations 5
+time step continuity errors : sum local = 3.248993328e-11, global = 6.657501488e-13, cumulative = -5.780875289e-12
+ExecutionTime = 2021.632192 s  ClockTime = 2024 s
+
+Courant Number mean: 0.006310223331 max: 0.1701226038
+Interface Courant Number mean: 8.848019687e-05 max: 0.1001056145
+deltaT = 1.958057876e-07
+Time = 0.004206399143s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.410504592e-06, Final residual = 3.979250374e-14, No Iterations 2
+Phase-1 volume fraction = 0.666416867  Min(alpha.phase1) = -2.749648605e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.666416867  Min(alpha.phase1) = -2.9948366e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.409987011e-06, Final residual = 3.986853877e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168599  Min(alpha.phase1) = -2.748403099e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168599  Min(alpha.phase1) = -2.86229094e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.409526415e-06, Final residual = 3.994290577e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168528  Min(alpha.phase1) = -2.747147865e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168528  Min(alpha.phase1) = -2.747147865e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.402293137e-06, Final residual = 9.52167228e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.922345686e-08, Final residual = 7.574727576e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.891529871e-09, Final residual = 5.480114289e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.788017865e-11, Final residual = 3.207227449e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.314852104e-13, Final residual = 3.314852104e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.315099024e-13, Final residual = 3.315099024e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.542307339e-14, max residual = 8.289878783e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0003277765908, Final residual = 4.857181612e-06, No Iterations 1
+time step continuity errors : sum local = 1.689306294e-07, global = -4.047716877e-10
+GMG:  Solving for p_rgh, Initial residual = 1.777404614e-05, Final residual = 2.535633914e-07, No Iterations 2
+time step continuity errors : sum local = 8.877561254e-09, global = -3.220261693e-11
+GMG:  Solving for p_rgh, Initial residual = 8.799974359e-07, Final residual = 2.87913426e-10, No Iterations 6
+time step continuity errors : sum local = 1.021832041e-11, global = -3.058256196e-13, cumulative = -6.086700909e-12
+ExecutionTime = 2021.725183 s  ClockTime = 2024 s
+
+Courant Number mean: 0.006302842734 max: 0.1697219747
+Interface Courant Number mean: 8.844117107e-05 max: 0.1001075342
+deltaT = 1.955645286e-07
+Time = 0.004206594708s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.40957158e-06, Final residual = 3.978471868e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168457  Min(alpha.phase1) = -2.745885303e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168457  Min(alpha.phase1) = -3.044452461e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.409177944e-06, Final residual = 3.985661197e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168386  Min(alpha.phase1) = -2.744612782e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168386  Min(alpha.phase1) = -3.069670398e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.408804683e-06, Final residual = 3.992733097e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168315  Min(alpha.phase1) = -2.743330293e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168315  Min(alpha.phase1) = -3.062165506e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.476749992e-06, Final residual = 8.572330075e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.024882705e-07, Final residual = 3.899813712e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.107203093e-08, Final residual = 2.919597936e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.512932976e-10, Final residual = 3.17209876e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.099371444e-12, Final residual = 4.857031153e-16, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.25979785e-14, Final residual = 7.25979785e-14, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.711049248e-14, max residual = 9.604995688e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0002947950485, Final residual = 5.203374767e-06, No Iterations 1
+time step continuity errors : sum local = 1.866498827e-07, global = -1.464311171e-10
+GMG:  Solving for p_rgh, Initial residual = 1.734144186e-05, Final residual = 2.282645626e-07, No Iterations 2
+time step continuity errors : sum local = 8.209344449e-09, global = 1.479569046e-11
+GMG:  Solving for p_rgh, Initial residual = 8.377065263e-07, Final residual = 9.238457584e-10, No Iterations 5
+time step continuity errors : sum local = 3.351831257e-11, global = 2.770120303e-13, cumulative = -5.809688879e-12
+ExecutionTime = 2021.821995 s  ClockTime = 2024 s
+
+Courant Number mean: 0.006295399436 max: 0.1693294925
+Interface Courant Number mean: 8.842588691e-05 max: 0.1001067002
+deltaT = 1.953238042e-07
+Time = 0.004206790031s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.402235996e-06, Final residual = 3.979435696e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168244  Min(alpha.phase1) = -2.742039452e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168244  Min(alpha.phase1) = -2.927719331e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.401907094e-06, Final residual = 3.986035519e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168173  Min(alpha.phase1) = -2.740738408e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168174  Min(alpha.phase1) = -2.982482155e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.401593662e-06, Final residual = 3.9925747e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168103  Min(alpha.phase1) = -2.739427157e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168103  Min(alpha.phase1) = -3.004346658e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.44400609e-06, Final residual = 9.40163874e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.677593253e-08, Final residual = 2.498248016e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.176033953e-09, Final residual = 4.024849154e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.065182004e-11, Final residual = 7.164145487e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.856347707e-13, Final residual = 7.856347707e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.856600782e-13, Final residual = 7.856600782e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.491596389e-14, max residual = 8.244400163e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0002787315604, Final residual = 4.699925732e-06, No Iterations 1
+time step continuity errors : sum local = 1.716548604e-07, global = -2.04889617e-10
+GMG:  Solving for p_rgh, Initial residual = 1.647833352e-05, Final residual = 2.588133856e-07, No Iterations 2
+time step continuity errors : sum local = 9.447471455e-09, global = -1.067700153e-11
+GMG:  Solving for p_rgh, Initial residual = 8.466018013e-07, Final residual = 2.276016325e-10, No Iterations 6
+time step continuity errors : sum local = 8.337629099e-12, global = 2.346860875e-14, cumulative = -5.78622027e-12
+ExecutionTime = 2021.908535 s  ClockTime = 2024 s
+
+Courant Number mean: 0.006288123141 max: 0.168902629
+Interface Courant Number mean: 8.85445201e-05 max: 0.1001035039
+deltaT = 1.950836126e-07
+Time = 0.004206985115s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.394777977e-06, Final residual = 3.973785334e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664168032  Min(alpha.phase1) = -2.738106633e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664168032  Min(alpha.phase1) = -2.961841294e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.39446802e-06, Final residual = 3.980330618e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167961  Min(alpha.phase1) = -2.736775655e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167961  Min(alpha.phase1) = -2.841923649e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.394151912e-06, Final residual = 3.987183234e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167891  Min(alpha.phase1) = -2.735558225e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167891  Min(alpha.phase1) = -2.953719549e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.389425562e-06, Final residual = 7.300696891e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.392721896e-08, Final residual = 1.772718769e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.817546087e-09, Final residual = 1.738915071e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.199642774e-11, Final residual = 2.49198696e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.441309545e-13, Final residual = 3.441309545e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.44156391e-13, Final residual = 3.44156391e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.530805448e-14, max residual = 8.224213532e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0002946168286, Final residual = 4.420073644e-06, No Iterations 1
+time step continuity errors : sum local = 1.621309088e-07, global = -7.647026293e-10
+GMG:  Solving for p_rgh, Initial residual = 1.650570405e-05, Final residual = 2.171457002e-07, No Iterations 2
+time step continuity errors : sum local = 7.884953379e-09, global = -2.807339345e-10
+GMG:  Solving for p_rgh, Initial residual = 8.515705151e-07, Final residual = 3.148092083e-10, No Iterations 6
+time step continuity errors : sum local = 1.119535758e-11, global = 7.703690566e-13, cumulative = -5.015851213e-12
+ExecutionTime = 2021.999879 s  ClockTime = 2024 s
+
+Courant Number mean: 0.006280747422 max: 0.1684236793
+Interface Courant Number mean: 8.849137642e-05 max: 0.100099929
+deltaT = 1.948439521e-07
+Time = 0.004207179959s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.376541759e-06, Final residual = 3.964211452e-14, No Iterations 2
+Phase-1 volume fraction = 0.666416782  Min(alpha.phase1) = -2.734332854e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.666416782  Min(alpha.phase1) = -2.734332854e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.376309988e-06, Final residual = 3.971254643e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167749  Min(alpha.phase1) = -2.733096673e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167749  Min(alpha.phase1) = -2.787659786e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.376088261e-06, Final residual = 3.978386303e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167679  Min(alpha.phase1) = -2.731849675e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167679  Min(alpha.phase1) = -2.826539632e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.499562952e-06, Final residual = 8.027038596e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.714998199e-08, Final residual = 1.11048752e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.061025911e-09, Final residual = 5.504603989e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.408278855e-10, Final residual = 3.020158237e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.599114756e-12, Final residual = 4.558700418e-16, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.728773537e-14, Final residual = 1.728773537e-14, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.537737778e-14, max residual = 8.02403588e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0002831036541, Final residual = 4.585561079e-06, No Iterations 1
+time step continuity errors : sum local = 1.587150748e-07, global = -6.739692675e-10
+GMG:  Solving for p_rgh, Initial residual = 1.736083544e-05, Final residual = 2.082092209e-07, No Iterations 2
+time step continuity errors : sum local = 7.134944375e-09, global = -2.503592606e-10
+GMG:  Solving for p_rgh, Initial residual = 8.95949163e-07, Final residual = 2.722149041e-10, No Iterations 6
+time step continuity errors : sum local = 9.131081831e-12, global = 5.107277641e-13, cumulative = -4.505123449e-12
+ExecutionTime = 2022.095142 s  ClockTime = 2024 s
+
+Courant Number mean: 0.006273495191 max: 0.1678583549
+Interface Courant Number mean: 8.840479823e-05 max: 0.1000958244
+deltaT = 1.946526003e-07
+Time = 0.004207374612s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.367897221e-06, Final residual = 3.964761229e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167608  Min(alpha.phase1) = -2.730593708e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167608  Min(alpha.phase1) = -2.882388838e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.367739834e-06, Final residual = 3.971558151e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167538  Min(alpha.phase1) = -2.729326682e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167538  Min(alpha.phase1) = -3.021970189e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.367577085e-06, Final residual = 3.978069017e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167468  Min(alpha.phase1) = -2.728048591e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167468  Min(alpha.phase1) = -2.748807548e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.385133882e-06, Final residual = 7.267307682e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.791488594e-08, Final residual = 1.181905738e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.632644177e-09, Final residual = 3.316446584e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.019100988e-11, Final residual = 7.719852656e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.551169955e-13, Final residual = 4.551169955e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.551426528e-13, Final residual = 4.551426528e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.533911728e-14, max residual = 8.180187638e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0003791834702, Final residual = 4.601695868e-06, No Iterations 1
+time step continuity errors : sum local = 1.501459357e-07, global = -2.746505696e-10
+GMG:  Solving for p_rgh, Initial residual = 1.777931911e-05, Final residual = 2.314260446e-07, No Iterations 2
+time step continuity errors : sum local = 7.554509764e-09, global = -1.495415264e-10
+GMG:  Solving for p_rgh, Initial residual = 9.343425508e-07, Final residual = 3.30299488e-10, No Iterations 6
+time step continuity errors : sum local = 1.078075001e-11, global = 5.240533325e-13, cumulative = -3.981070117e-12
+ExecutionTime = 2022.209446 s  ClockTime = 2024 s
+
+Courant Number mean: 0.006267836834 max: 0.1672202671
+Interface Courant Number mean: 8.866896771e-05 max: 0.100115125
+deltaT = 1.944138799e-07
+Time = 0.004207569025s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.358475173e-06, Final residual = 3.962310144e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167397  Min(alpha.phase1) = -2.726760918e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167397  Min(alpha.phase1) = -2.726760918e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.358255594e-06, Final residual = 3.968485415e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167327  Min(alpha.phase1) = -2.725461963e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167327  Min(alpha.phase1) = -2.94407973e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.358062759e-06, Final residual = 3.974654764e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167257  Min(alpha.phase1) = -2.724151718e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167257  Min(alpha.phase1) = -2.957330058e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.573743343e-06, Final residual = 5.718939126e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.605332096e-07, Final residual = 1.672161178e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.512033722e-08, Final residual = 2.454728151e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.309303975e-09, Final residual = 3.179027059e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.09320913e-11, Final residual = 7.439679239e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.379877381e-13, Final residual = 5.379877381e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.490043668e-14, max residual = 8.195621959e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0004713764366, Final residual = 5.536320233e-06, No Iterations 1
+time step continuity errors : sum local = 1.801420153e-07, global = -2.134194409e-10
+GMG:  Solving for p_rgh, Initial residual = 1.850960738e-05, Final residual = 2.160098942e-07, No Iterations 2
+time step continuity errors : sum local = 7.075467355e-09, global = -6.961521679e-11
+GMG:  Solving for p_rgh, Initial residual = 9.38107249e-07, Final residual = 2.816867126e-10, No Iterations 6
+time step continuity errors : sum local = 9.331373658e-12, global = 1.902397915e-13, cumulative = -3.790830325e-12
+ExecutionTime = 2022.295515 s  ClockTime = 2024 s
+
+Courant Number mean: 0.006260721635 max: 0.1664134674
+Interface Courant Number mean: 8.848127217e-05 max: 0.1001083045
+deltaT = 1.94175686e-07
+Time = 0.004207763201s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.348996636e-06, Final residual = 3.96456392e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167186  Min(alpha.phase1) = -2.72283098e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167186  Min(alpha.phase1) = -2.892506242e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.348850837e-06, Final residual = 3.970449715e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167116  Min(alpha.phase1) = -2.721631037e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167116  Min(alpha.phase1) = -2.90051888e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.348704524e-06, Final residual = 3.976421867e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664167046  Min(alpha.phase1) = -2.720419446e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664167046  Min(alpha.phase1) = -3.013201134e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.463854709e-06, Final residual = 5.769813661e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.940139464e-08, Final residual = 1.709569125e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.488920284e-09, Final residual = 3.368448398e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.851398602e-11, Final residual = 4.433103432e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.934023306e-13, Final residual = 1.934023306e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.934282403e-13, Final residual = 1.934282403e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.53492126e-14, max residual = 8.180030542e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0004603114268, Final residual = 7.14958861e-06, No Iterations 1
+time step continuity errors : sum local = 2.391156777e-07, global = -6.727782903e-10
+GMG:  Solving for p_rgh, Initial residual = 1.928661087e-05, Final residual = 3.052044016e-07, No Iterations 2
+time step continuity errors : sum local = 1.042339891e-08, global = -3.228154952e-10
+GMG:  Solving for p_rgh, Initial residual = 9.60858094e-07, Final residual = 3.986983512e-10, No Iterations 6
+time step continuity errors : sum local = 1.409768992e-11, global = 1.194264704e-12, cumulative = -2.596565621e-12
+ExecutionTime = 2022.387755 s  ClockTime = 2024 s
+
+Courant Number mean: 0.006253641636 max: 0.1667263616
+Interface Courant Number mean: 8.872398341e-05 max: 0.1000903193
+deltaT = 1.939855041e-07
+Time = 0.004207957187s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.341992297e-06, Final residual = 3.975104275e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166976  Min(alpha.phase1) = -2.719198316e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166976  Min(alpha.phase1) = -3.049793165e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.341925412e-06, Final residual = 3.981081566e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166906  Min(alpha.phase1) = -2.717965304e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166906  Min(alpha.phase1) = -3.028132457e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.341851192e-06, Final residual = 3.987162329e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166836  Min(alpha.phase1) = -2.7167204e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166836  Min(alpha.phase1) = -2.956206945e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.347059271e-06, Final residual = 5.923039646e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.038010997e-08, Final residual = 1.506304761e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.239971995e-10, Final residual = 1.538016668e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.501993898e-12, Final residual = 1.878173858e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.786015759e-14, Final residual = 5.786015759e-14, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.788650952e-14, Final residual = 5.788650952e-14, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.523639171e-14, max residual = 8.178498989e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0003965994676, Final residual = 7.839449532e-06, No Iterations 1
+time step continuity errors : sum local = 2.871199013e-07, global = 6.523074898e-13
+GMG:  Solving for p_rgh, Initial residual = 1.8807437e-05, Final residual = 3.714456051e-07, No Iterations 2
+time step continuity errors : sum local = 1.379773889e-08, global = -1.165000624e-10
+GMG:  Solving for p_rgh, Initial residual = 9.995978827e-07, Final residual = 3.961824012e-10, No Iterations 6
+time step continuity errors : sum local = 1.508365577e-11, global = 1.230465831e-12, cumulative = -1.36609979e-12
+ExecutionTime = 2022.48205 s  ClockTime = 2024 s
+
+Courant Number mean: 0.006248189417 max: 0.1669768557
+Interface Courant Number mean: 8.906365784e-05 max: 0.1000940393
+deltaT = 1.93795648e-07
+Time = 0.004208150982s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.338299114e-06, Final residual = 3.984319662e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166766  Min(alpha.phase1) = -2.715465132e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166766  Min(alpha.phase1) = -3.030941431e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.338255772e-06, Final residual = 3.989934311e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166696  Min(alpha.phase1) = -2.714197742e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166696  Min(alpha.phase1) = -2.798328881e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.338195914e-06, Final residual = 3.995545863e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166626  Min(alpha.phase1) = -2.712918224e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166626  Min(alpha.phase1) = -2.978058461e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.35509228e-06, Final residual = 5.640523798e-15, No Iterations 2
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.982060466e-08, Final residual = 9.927066112e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.660079964e-09, Final residual = 3.383119316e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 8.703471463e-11, Final residual = 2.383569528e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 9.548025221e-13, Final residual = 9.548025221e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 9.548287652e-13, Final residual = 9.548287652e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.52798344e-14, max residual = 8.178263067e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0002795746065, Final residual = 4.303664603e-06, No Iterations 1
+time step continuity errors : sum local = 1.675093915e-07, global = 8.841097091e-11
+GMG:  Solving for p_rgh, Initial residual = 1.531739779e-05, Final residual = 2.269596894e-07, No Iterations 2
+time step continuity errors : sum local = 8.843827824e-09, global = -2.025718784e-11
+GMG:  Solving for p_rgh, Initial residual = 8.105775252e-07, Final residual = 9.45709117e-10, No Iterations 5
+time step continuity errors : sum local = 3.689722948e-11, global = 1.460770383e-12, cumulative = 9.467059278e-14
+ExecutionTime = 2022.56307 s  ClockTime = 2024 s
+
+Courant Number mean: 0.006242764905 max: 0.1670692105
+Interface Courant Number mean: 8.958381634e-05 max: 0.1004237275
+deltaT = 1.929456671e-07
+Time = 0.004208343928s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.332892829e-06, Final residual = 3.922453036e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166557  Min(alpha.phase1) = -2.711631987e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166557  Min(alpha.phase1) = -2.770737536e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.332794894e-06, Final residual = 3.929030547e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166487  Min(alpha.phase1) = -2.710333647e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166487  Min(alpha.phase1) = -2.867684833e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.332720959e-06, Final residual = 3.935681059e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166418  Min(alpha.phase1) = -2.709023196e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166418  Min(alpha.phase1) = -2.709023196e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.403230005e-06, Final residual = 8.367652856e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.018731478e-08, Final residual = 5.347282579e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.525134179e-09, Final residual = 2.750648854e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.551916352e-10, Final residual = 5.354034202e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.819139803e-12, Final residual = 8.546860237e-17, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.945277571e-14, Final residual = 1.945277571e-14, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.526207815e-14, max residual = 8.16341772e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0003779637078, Final residual = 8.0984771e-06, No Iterations 1
+time step continuity errors : sum local = 3.135583746e-07, global = -4.355360452e-11
+GMG:  Solving for p_rgh, Initial residual = 1.910405292e-05, Final residual = 4.185954084e-07, No Iterations 2
+time step continuity errors : sum local = 1.580674083e-08, global = 2.380712285e-10
+GMG:  Solving for p_rgh, Initial residual = 1.097594811e-06, Final residual = 4.641524265e-10, No Iterations 6
+time step continuity errors : sum local = 1.672335757e-11, global = -1.498695347e-12, cumulative = -1.404024754e-12
+ExecutionTime = 2022.64648 s  ClockTime = 2025 s
+
+Courant Number mean: 0.006216009212 max: 0.1664210307
+Interface Courant Number mean: 8.953856779e-05 max: 0.1004099918
+deltaT = 1.921495321e-07
+Time = 0.004208536077s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.318793233e-06, Final residual = 3.862069127e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166349  Min(alpha.phase1) = -2.707844049e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166349  Min(alpha.phase1) = -2.934119125e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.318691483e-06, Final residual = 3.866722491e-14, No Iterations 2
+Phase-1 volume fraction = 0.666416628  Min(alpha.phase1) = -2.70665266e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.666416628  Min(alpha.phase1) = -2.903935823e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.318591686e-06, Final residual = 3.870796733e-14, No Iterations 2
+Phase-1 volume fraction = 0.666416621  Min(alpha.phase1) = -2.705449025e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.666416621  Min(alpha.phase1) = -3.020216838e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.269953001e-06, Final residual = 6.262122021e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 4.007273933e-08, Final residual = 1.836434991e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.667876555e-10, Final residual = 1.736426807e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.031272723e-12, Final residual = 2.063182796e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.467234955e-14, Final residual = 6.467234955e-14, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.469816335e-14, Final residual = 6.469816335e-14, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.514380543e-14, max residual = 8.133255736e-10
+GMG:  Solving for p_rgh, Initial residual = 0.000399679775, Final residual = 8.010631351e-06, No Iterations 1
+time step continuity errors : sum local = 2.728779196e-07, global = -5.171983937e-10
+GMG:  Solving for p_rgh, Initial residual = 2.121053036e-05, Final residual = 3.565005782e-07, No Iterations 2
+time step continuity errors : sum local = 1.160565816e-08, global = -1.191071234e-11
+GMG:  Solving for p_rgh, Initial residual = 1.18219859e-06, Final residual = 3.389329922e-10, No Iterations 6
+time step continuity errors : sum local = 1.00562898e-11, global = -1.821219293e-13, cumulative = -1.586146683e-12
+ExecutionTime = 2022.73094 s  ClockTime = 2025 s
+
+Courant Number mean: 0.006190946768 max: 0.165754104
+Interface Courant Number mean: 8.956023879e-05 max: 0.1003754774
+deltaT = 1.914060272e-07
+Time = 0.004208727483s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.302364695e-06, Final residual = 3.800228253e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166141  Min(alpha.phase1) = -2.70423844e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166142  Min(alpha.phase1) = -2.98544124e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.302293387e-06, Final residual = 3.804820808e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166073  Min(alpha.phase1) = -2.703015574e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166073  Min(alpha.phase1) = -2.975063984e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.302256278e-06, Final residual = 3.809349605e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664166004  Min(alpha.phase1) = -2.701780422e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664166004  Min(alpha.phase1) = -2.994490553e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.398713474e-06, Final residual = 5.120398302e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.283877804e-07, Final residual = 8.063484424e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.788042706e-08, Final residual = 9.881476849e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.092237456e-08, Final residual = 2.78166644e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.841120974e-10, Final residual = 2.185610299e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 9.447692689e-12, Final residual = 5.106511259e-16, No Iterations 1
+Correcting epsilon1: 6 iterations, mean residual = 3.486765092e-14, max residual = 8.128110962e-10
+GMG:  Solving for p_rgh, Initial residual = 0.000438104148, Final residual = 9.403845062e-06, No Iterations 1
+time step continuity errors : sum local = 2.50468253e-07, global = -7.909484458e-10
+GMG:  Solving for p_rgh, Initial residual = 2.493834913e-05, Final residual = 4.989464811e-07, No Iterations 2
+time step continuity errors : sum local = 1.322716166e-08, global = 1.674880644e-11
+GMG:  Solving for p_rgh, Initial residual = 1.366485136e-06, Final residual = 4.160684143e-10, No Iterations 6
+time step continuity errors : sum local = 1.092049548e-11, global = -8.866482578e-13, cumulative = -2.472794941e-12
+ExecutionTime = 2022.827668 s  ClockTime = 2025 s
+
+Courant Number mean: 0.006167574292 max: 0.1650707365
+Interface Courant Number mean: 8.928360226e-05 max: 0.1003499487
+deltaT = 1.907140315e-07
+Time = 0.004208918197s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.297085884e-06, Final residual = 3.750214155e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664165935  Min(alpha.phase1) = -2.700537512e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664165935  Min(alpha.phase1) = -2.774975744e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.296935544e-06, Final residual = 3.754907965e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664165867  Min(alpha.phase1) = -2.699282254e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664165867  Min(alpha.phase1) = -2.716800774e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.296801602e-06, Final residual = 3.759658932e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664165798  Min(alpha.phase1) = -2.698014642e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664165798  Min(alpha.phase1) = -2.703337415e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.409039349e-06, Final residual = 5.442329153e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.327695312e-08, Final residual = 1.309192409e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.852209918e-09, Final residual = 2.754329042e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.34151624e-11, Final residual = 3.849024813e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.410807202e-13, Final residual = 2.410807202e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.411076198e-13, Final residual = 2.411076198e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.47638366e-14, max residual = 8.09995182e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0004861050042, Final residual = 6.176715659e-06, No Iterations 1
+time step continuity errors : sum local = 1.595141089e-07, global = -5.172259196e-10
+GMG:  Solving for p_rgh, Initial residual = 2.259248929e-05, Final residual = 2.901557262e-07, No Iterations 2
+time step continuity errors : sum local = 7.646283446e-09, global = -1.130233875e-10
+GMG:  Solving for p_rgh, Initial residual = 1.091157132e-06, Final residual = 3.803848481e-10, No Iterations 6
+time step continuity errors : sum local = 1.035450244e-11, global = 2.253288494e-13, cumulative = -2.247466091e-12
+ExecutionTime = 2022.921738 s  ClockTime = 2025 s
+
+Courant Number mean: 0.006145627799 max: 0.1643948277
+Interface Courant Number mean: 8.842070093e-05 max: 0.1003502835
+deltaT = 1.900268562e-07
+Time = 0.004209108224s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.309870082e-06, Final residual = 3.674361772e-14, No Iterations 2
+Phase-1 volume fraction = 0.666416573  Min(alpha.phase1) = -2.696738795e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.666416573  Min(alpha.phase1) = -2.863380158e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.309724486e-06, Final residual = 3.679246413e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664165662  Min(alpha.phase1) = -2.858797797e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664165662  Min(alpha.phase1) = -2.942305492e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.309588144e-06, Final residual = 3.684093365e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664165594  Min(alpha.phase1) = -2.85422277e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664165594  Min(alpha.phase1) = -2.85422277e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.384596175e-06, Final residual = 5.20452408e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.734745481e-08, Final residual = 9.025376631e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.743173867e-09, Final residual = 1.841174855e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 9.723631623e-11, Final residual = 4.725024516e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.054014895e-12, Final residual = 8.238146112e-17, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.091155777e-14, Final residual = 1.091155777e-14, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.480713962e-14, max residual = 8.093942738e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0005577974671, Final residual = 7.205654174e-06, No Iterations 1
+time step continuity errors : sum local = 2.01327666e-07, global = 2.615433916e-10
+GMG:  Solving for p_rgh, Initial residual = 2.226481656e-05, Final residual = 3.349571524e-07, No Iterations 2
+time step continuity errors : sum local = 9.489121572e-09, global = 2.012040492e-10
+GMG:  Solving for p_rgh, Initial residual = 1.075702152e-06, Final residual = 7.688397788e-10, No Iterations 5
+time step continuity errors : sum local = 2.231735097e-11, global = -1.437340421e-12, cumulative = -3.684806513e-12
+ExecutionTime = 2023.00813 s  ClockTime = 2025 s
+
+Courant Number mean: 0.00612410309 max: 0.1636834473
+Interface Courant Number mean: 8.828231933e-05 max: 0.1003293165
+deltaT = 1.89389793e-07
+Time = 0.004209297614s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.328207238e-06, Final residual = 3.62804204e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664165526  Min(alpha.phase1) = -2.8496772e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664165526  Min(alpha.phase1) = -2.8496772e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.327968799e-06, Final residual = 3.633000667e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664165458  Min(alpha.phase1) = -2.845138869e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664165458  Min(alpha.phase1) = -2.894898697e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.327721364e-06, Final residual = 3.637883859e-14, No Iterations 2
+Phase-1 volume fraction = 0.666416539  Min(alpha.phase1) = -2.840607766e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.666416539  Min(alpha.phase1) = -2.840607766e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.254581149e-06, Final residual = 5.204139783e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.951772562e-08, Final residual = 9.358312669e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.250184604e-10, Final residual = 1.263892791e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.515940787e-12, Final residual = 2.124129924e-15, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.81791631e-14, Final residual = 5.81791631e-14, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 5.820681891e-14, Final residual = 5.820681891e-14, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.470873529e-14, max residual = 8.067865265e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0004568433769, Final residual = 4.797790873e-06, No Iterations 1
+time step continuity errors : sum local = 1.414128603e-07, global = 1.169184228e-10
+GMG:  Solving for p_rgh, Initial residual = 1.923720232e-05, Final residual = 2.547051028e-07, No Iterations 2
+time step continuity errors : sum local = 7.30413991e-09, global = 1.164411677e-10
+GMG:  Solving for p_rgh, Initial residual = 9.962905877e-07, Final residual = 3.050264923e-10, No Iterations 6
+time step continuity errors : sum local = 8.334882871e-12, global = -4.344106121e-13, cumulative = -4.119217125e-12
+ExecutionTime = 2023.091043 s  ClockTime = 2025 s
+
+Courant Number mean: 0.006104160823 max: 0.1631860565
+Interface Courant Number mean: 8.789897826e-05 max: 0.1003391025
+deltaT = 1.887117866e-07
+Time = 0.004209486326s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.329832245e-06, Final residual = 3.585838553e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664165322  Min(alpha.phase1) = -2.836107016e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664165322  Min(alpha.phase1) = -2.836107016e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.329527585e-06, Final residual = 3.590546118e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664165254  Min(alpha.phase1) = -2.831613396e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664165255  Min(alpha.phase1) = -2.831613396e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.32922731e-06, Final residual = 3.595521699e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664165187  Min(alpha.phase1) = -2.827126896e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664165187  Min(alpha.phase1) = -2.827126896e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.407742082e-06, Final residual = 4.916595083e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.753997678e-07, Final residual = 1.451824037e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.612752562e-08, Final residual = 8.532655469e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 1.669088819e-09, Final residual = 2.687024525e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.578042368e-11, Final residual = 4.440775864e-16, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 2.654301173e-13, Final residual = 2.654301173e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.612636749e-14, max residual = 7.825939341e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0004625867893, Final residual = 5.281039443e-06, No Iterations 1
+time step continuity errors : sum local = 1.363445377e-07, global = -2.007734185e-10
+GMG:  Solving for p_rgh, Initial residual = 2.185902743e-05, Final residual = 2.878662575e-07, No Iterations 2
+time step continuity errors : sum local = 7.427317887e-09, global = -1.745729717e-11
+GMG:  Solving for p_rgh, Initial residual = 1.08205425e-06, Final residual = 3.649545483e-10, No Iterations 6
+time step continuity errors : sum local = 9.422599156e-12, global = 1.037108312e-13, cumulative = -4.015506294e-12
+ExecutionTime = 2023.17554 s  ClockTime = 2025 s
+
+Courant Number mean: 0.006082829171 max: 0.1626386816
+Interface Courant Number mean: 8.771307972e-05 max: 0.1003125022
+deltaT = 1.880831963e-07
+Time = 0.004209674409s
+
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.334009885e-06, Final residual = 3.547557183e-14, No Iterations 2
+Phase-1 volume fraction = 0.666416512  Min(alpha.phase1) = -2.822669484e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.666416512  Min(alpha.phase1) = -2.874049186e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.333947475e-06, Final residual = 3.552520641e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664165052  Min(alpha.phase1) = -2.818219101e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664165052  Min(alpha.phase1) = -2.956227494e-40  Max(alpha.phase1) = 1
+smoothSolver:  Solving for alpha.phase1, Initial residual = 1.333870773e-06, Final residual = 3.557659317e-14, No Iterations 2
+Phase-1 volume fraction = 0.6664164985  Min(alpha.phase1) = -2.813775733e-40  Max(alpha.phase1) = 1
+MULES: Correcting alpha.phase1
+MULES: Correcting alpha.phase1
+Phase-1 volume fraction = 0.6664164985  Min(alpha.phase1) = -2.813775733e-40  Max(alpha.phase1) = 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.252553948e-06, Final residual = 4.802712839e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 7.582215924e-08, Final residual = 1.30700852e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 3.520651006e-09, Final residual = 7.3161214e-13, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.24423203e-11, Final residual = 1.097124645e-14, No Iterations 1
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.579089691e-13, Final residual = 6.579089691e-13, No Iterations 0
+DILUPBiCGStab:  Solving for Temperature, Initial residual = 6.579378409e-13, Final residual = 6.579378409e-13, No Iterations 0
+Correcting epsilon1: 6 iterations, mean residual = 3.419257455e-14, max residual = 7.98896449e-10
+GMG:  Solving for p_rgh, Initial residual = 0.0004639968215, Final residual = 5.027925415e-06, No Iterations 1
+time step continuity errors : sum local = 1.289808058e-07, global = 4.481754063e-10
+GMG:  Solving for p_rgh, Initial residual = 2.029618571e-05, Final residual = 3.544704461e-07, No Iterations 2
+time step continuity errors : sum local = 9.236038279e-09, global = 1.596422046e-10
+GMG:  Solving for p_rgh, Initial residual = 1.015812547e-06, Final residual = 3.240600375e-10, No Iterations 6
+time step continuity errors : sum local = 8.698334714e-12, global = -2.678316376e-13, cumulative = -4.283337931e-12
+ExecutionTime = 2023.259934 s  ClockTime = 2025 s

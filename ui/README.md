@@ -1,0 +1,172 @@
+# gpuFV UI
+
+A local graphical front end for gpuFV runs, laid out like an engineering
+simulation package (outline tree, workspace, properties panel, docked solver
+console, status bar), in light and dark themes. It is **external to gpuFV**: it
+only reads and writes case files, tails logs and runs command lines. gpuFV keeps
+working from the terminal exactly as before, and every action the UI takes is
+shown as the equivalent terminal command.
+
+- Server: Python 3.14 + [NiceGUI](https://nicegui.io) 3.18 (Quasar/Vue components,
+  ECharts plots), numpy for field files. No JavaScript build step.
+- Runs inside WSL, bound to **127.0.0.1 only**; open it from the Windows browser
+  at `http://localhost:8765` (WSL forwards localhost).
+- Everything lives in `~/gpuFV/ui/`, with its own virtual environment
+  `ui/.venv`. Nothing is installed system-wide; no shell start-up file is touched.
+
+## Start, stop, open
+
+```bash
+bash ~/gpuFV/ui/scripts/setup_venv.sh        # once: creates ui/.venv, installs requirements.txt
+bash ~/gpuFV/ui/run_ui.sh                    # foreground; Ctrl+C stops it
+bash ~/gpuFV/ui/run_ui.sh --background       # detached; log in ui/.runtime/ui.log
+bash ~/gpuFV/ui/run_ui.sh --status
+bash ~/gpuFV/ui/run_ui.sh --stop
+```
+
+From Windows PowerShell: `wsl -d Ubuntu-26.04 -- bash -lc "bash ~/gpuFV/ui/run_ui.sh --background"`,
+then open **http://localhost:8765** (the script prints the port; it takes the next
+free one if 8765 is busy). `ui/windows/gpuFV-UI.cmd` does both (copy it to the
+desktop; closing its minimised window stops the UI).
+
+Server options (after `run_ui.sh [--background]`): `--port N`, `--live` (start
+with dry-run off), `--replay [log]` (see Testing), `--replay-rate R`, `--config FILE`.
+Deep links: `http://localhost:8765/?view=residuals&case=/home/.../runs/X&theme=dark`.
+
+### Dry-run (on by default)
+
+`launch.dry_run = true` in `config.toml`: Start, Stop, Resume, Write-now and the
+queue only **print** their commands (console > Messages). Click the `DRY-RUN`
+chip in the title bar to go live for the session (with confirmation), or set
+`dry_run = false` in `config.toml`. File operations that cannot affect a run
+(creating a case copy, saving settings into a writable, non-running case) are
+real in both modes, always after a confirmation with a diff.
+
+## What it does
+
+| Area | Feature | State |
+|---|---|---|
+| Monitors | **Run progress**: simulated time / endTime, %, absolute step, Δt, Courant numbers, recent and average s/step, simulated ms per wall hour, ETA and finish clock, wall time, log size | done |
+| | Rates are **not** gpuFV's moving average: average s/step from `events.jsonl` step timestamps (or, without events, ExecutionTime of the process's first and last step over the whole-log step count); recent rate and ETA from ExecutionTime over the last 500 steps (ETA = remaining simulated time / simulated-time rate) | done |
+| | **Residuals** (log scale, one line per equation: p_rgh corrector 1 and final, Temperature, alpha.phase1, epsilon1 max residual), step or simulated-time axis, zoom, legend toggles | done |
+| | **Report plots**: Δt (whole run and recent), Courant (max/mean), ε-loop iterations and residuals, iterations per p_rgh corrector / Temperature / alpha, phase-1 volume fraction and α bounds, wall time per step (+50-step mean, whole-run average between samples), continuity errors | done |
+| | **GPU** telemetry from `nvidia-smi --query-gpu`: utilisation, memory, power, temperature, clocks (history while the UI is open) | done |
+| | Incremental log tailing (remembers the offset, survives truncation), whole-run overview by seek-sampling events.jsonl or the log (multi-GB logs cost a few seeks) | done |
+| Workspace | **Runs & cases** browser over configurable roots: status (running / finished / stopped / failed / not started / no gpuFV log / replay) from processes, run.json, log and launcher-log tails; progress, latest time, endTime, write interval, disk size, last activity; read-only marks | done |
+| Setup | **Settings editor**: controlDict (endTime, writeInterval, deltaT, maxCo, maxAlphaCo, maxDeltaT), tolerances (p_rgh, p_rghFinal incl. `$p_rgh` inheritance, Temperature, alpha via the regex key), PIMPLE/MELTING controls, heat source (HS_*, Q_ramp_rate, tshift, focY, ...) with Q(t) and z(t) plots; presets "Reference" and "Fast (r05t9)"; gpuFV environment overrides (GPUFV_FP32_KERNELS, GPUFV_THERMAL_FUSED, GPUFV_MESH_BACKEND) | done |
+| | **Line-level edits only** (the value span is replaced, every other byte kept; `0.04166666` stays as typed), diff before saving, backup in `<case>/.gpufv-ui/backups/`, never into the reference case, protected paths or a running case (those edits go into a new run copy) | done |
+| | Materials (with the units from the dictionary comments) and boundary conditions, read-only | done |
+| Solution | **New run** from any case (choose the start time): copies system/constant/time dir, applies pending edits, writes `run.sh` (snapshots the binaries on first use, like `build/full_r05t9.sh`; resumable with `startFrom latestTime`) | done |
+| | **Start / Resume** detached (hidden `wsl.exe` via `Start-Process`, or `setsid nohup`), **Stop** with SIGINT (or gpuFV's command file), **Write fields now** (command file); confirmation dialogs; terminal equivalents everywhere | done (dry-run tested) |
+| | **One-GPU queue**: starts the next case only when no gpuFVRun runs, only with auto-start on, only while the UI runs | done (dry-run tested) |
+| | **Parameter sweep**: grid over any numeric setting, values kept as typed, cases created (and optionally queued), `sweep.json`; never auto-started | done |
+| Results | **Melt pool** per written time (molten cells for epsilon1 > 0.5 and for T > Tsolidus, width/depth/length/volume, peak T, fusion zone from gpuFV's running maxima), cached in `ui/.runtime/cache`, plots over time | done |
+| | **Compare to reference** at matching times (default: the user's CPU case), table with differences and plots | done |
+| | **Field preview**: 2-D slices (cross-section x-y at the beam position, z-y at x, z-x at y) of any scalar field, binary or ASCII, colour maps, fixed range | done |
+| | **ParaView**: creates `<case>.foam` if missing (never in read-only/running cases), opens it on Windows; Windows path with copy buttons | done (not clicked in testing) |
+| Workspace | **History & compare** two runs: settings diff (highlighted), env from run.sh, engine/binaries, timing (s/step, wall s per simulated ms), full dictionary diffs | done |
+| | **Logs**: tail (200/1000/5000 lines), live, filter, regex, errors/warnings highlight, search of the last 50 MB, download link | done |
+| | **Health**: gpuFV root, env script, build present, git commit, GPU, other gpuFVRun on the GPU, disk, WSL memory, interop, launch mode | done |
+| Frame | Title bar (menus, case selector, status, mode), toolbar, outline, properties, docked console (solver log / launcher log / UI messages), status bar (sim time, step, Δt, s/step, ETA, GPU, mode, gpuFV commit), About dialog, browser notification when a watched run finishes or fails | done |
+
+## Architecture
+
+```
+browser (Windows)  <-- websocket -->  NiceGUI server in WSL (127.0.0.1)
+                                      |
+  gpufv_ui/web/        frame (shell.py), views_*.py, charts.py, theme.py, actions.py
+  gpufv_ui/services/   state.py (background loops), monitor.py (per-run tail + rates),
+                       runqueue.py, sweep.py, replay.py
+  gpufv_ui/adapter/    the ONLY gpuFV-aware code:
+                       foamdict.py   tolerant dictionary reader + byte-preserving editor
+                       logparse.py   pattern-driven incremental log parser, LogTail, marker scan
+                       events.py     events.jsonl / run.json (schemas/) readers
+                       fields.py     binary/ASCII field reader, structured grid, slices
+                       meltpool.py   melt-pool metrics + cache
+                       cases.py      discovery, status, protection rules
+                       processes.py  gpuFVRun detection from /proc
+                       launcher.py   run.sh, case copies, start/stop/resume/commands
+                       gpu.py        nvidia-smi queries
+  config.toml          paths, command templates, file names, log patterns, settings, presets
+```
+
+- Background work runs in worker threads at a low rate and only while a browser
+  is connected (the case list is refreshed every 2 minutes otherwise). Measured:
+  0.2 % of one core idle, about 4 % with the live dashboard open; about 100-130 MiB.
+- Each browser tab has its own context (current case, pending edits, view).
+- Machine-readable outputs are used when present (`events.jsonl`, `run.json`);
+  the OpenFOAM-format log is the fallback and the source of residuals.
+
+## Adapting to gpuFV changes
+
+Edit `config.toml` first; the defaults in `gpufv_ui/config.py` cover missing keys.
+
+| gpuFV changes ... | edit |
+|---|---|
+| binary name, run arguments, env script, snapshot variables | `[gpufv]` |
+| log/record/command file names or locations | `[files]` |
+| a log line's wording | `[log.patterns]` (named groups; unknown lines are ignored), and `[log.markers]` for the fast step count |
+| a new setting to show/edit | add a `[[settings]]` entry (file, dictionary path, unit, help) |
+| presets, env options | `[[presets]]`, `[[env_options]]` |
+| case roots, protected paths, reference case | `[roots]`, `[protection]`, `[reference]` |
+| events/run.json schema | `adapter/events.py` (fields are read with defaults) |
+| field format, mesh layout | `adapter/fields.py` |
+| how runs are launched or stopped | `adapter/launcher.py` (`RUN_SH` template) and `[launch]` |
+
+Parsers never raise on unexpected input: a missing file or field shows
+"not available" or a dash, an unknown line is skipped, an invalid pattern in
+the config is reported under Health and in the Messages console.
+
+## Testing
+
+```bash
+bash ~/gpuFV/ui/scripts/check.sh          # byte-compile, import every module, pytest (37 tests)
+bash ~/gpuFV/ui/run_ui.sh --replay        # also plays tests/fixtures/log_excerpt.log into
+                                          # ui/.runtime/replay/ as a live, growing run
+```
+
+- `tests/` (pytest, small fixtures copied from real files): dictionary reading,
+  regex keys, `$macro` inheritance, byte-exact edits (the r05t9 preset equals the
+  `sed` edit of `build/full_r05t9.sh`), insertion, unsafe values; log parsing of a
+  real excerpt, chunk-independence, garbage tolerance, process restarts, log tail
+  truncation, marker counting across chunk borders; events/run.json summaries and
+  true averages; binary/ASCII/gzip/vector fields, grids from blockMeshDict and
+  points, slices, melt-pool metrics; case discovery and status detection;
+  `create_run` (copy, edits, run.sh validated with `bash -n`), protection
+  refusals, dry-run start/stop/command (nothing executed), the one-GPU queue,
+  sweeps; the monitor on a growing log.
+- `scripts/restart_and_probe.sh` restarts the server and requests every view
+  once (server-side render check). `scripts/make_fixtures.sh` re-creates the
+  fixtures (head/tail only of a run's log and events).
+
+## Files
+
+```
+ui/README.md, config.toml, run_ui.sh, requirements.txt, requirements-lock.txt, .gitignore
+ui/gpufv_ui/            package (adapter/, services/, web/)
+ui/tests/               pytest tests + fixtures/
+ui/scripts/             setup_venv.sh, check.sh, make_fixtures.sh, restart_and_probe.sh, measure_cpu.sh
+ui/windows/gpuFV-UI.cmd Windows launcher
+ui/.venv/, ui/.runtime/ (pid, port, logs, caches, queue, replay case), ui/.cache/   git-ignored
+```
+
+## Roadmap
+
+- Live parameter changes through gpuFV's command file (`set_end_time`, pause/resume buttons; the channel already exists).
+- Materials and boundary-condition editors (line-level, like the settings editor).
+- Interface contour (alpha = 0.5) and beam marker on the field preview; probes; 3-D view (vtk.js) of the melt pool.
+- Melt-pool metrics streamed during the run once gpuFV writes them (see hooks); calibration view: metric vs parameter across a sweep, with the reference.
+- Queue runner as a small detached process, so queued runs start without the UI open.
+- Per-run notes/tags and a run-history table from all `run.json` manifests.
+- Case-schema-driven forms once `schemas/case.json` exists (plan.md, UI-readiness seam).
+- Authentication only if the server ever has to listen beyond localhost (it does not now).
+
+## Proposed gpuFV hooks (not implemented; the UI works without them)
+
+1. **Residuals in events**: per step, the initial/final residual and iterations of each solve (p_rgh per corrector, Temperature, alpha), the ε-loop count and residuals, and the phase-1 volume / α bounds in the `step` event's `solver` object. The UI would then not need the text log at all.
+2. **A small `status.json`** in the session dir, rewritten atomically every few seconds: state, PID, time, step, wall time, true average and recent s/step, ETA. Any monitor could read it in one call, without tailing multi-GB logs.
+3. **PID, host and command line in `run.json`** (and `case_loaded`), so frontends need no `/proc` scan (and a Windows-native one could work).
+4. **Log volume**: about 2.8 KB per step (about 2 GB per full EB_3D_coarse run). An option to print the OpenFOAM-style log every N steps, with the events carrying every step, would keep logs manageable.
+5. **Effective options in `run.json`**: resolved `GPUFV_*` options (FP32 kernel bits, thermal fusion, mesh backend), the binaries' path and commit, for run comparison without parsing log headers.
+6. **Melt-pool metrics in `run.json`/events** at each write (the `metrics` object in schemas/run.json), so Results need not read fields.
+7. A **GPU-free validate-only mode** (for example `gpuFVRun -validate`, reading the case without touching the device) returning structured `{dict path, severity, message}` diagnostics, so the UI can check a case or a whole sweep before queueing it while another run holds the GPU.

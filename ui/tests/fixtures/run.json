@@ -1,0 +1,139 @@
+{
+  "case": {
+    "adjust_time_step": true,
+    "delta_t": 1e-12,
+    "end_time": 0.12,
+    "hash": "fnv1a64:1fe11c008cfc80ff",
+    "max_co": 0.2,
+    "max_delta_t": 4e-07,
+    "n_outer_correctors": 1,
+    "path": ".",
+    "solver": "beamWeldFoam",
+    "start_time": 0.0,
+    "write_control": "adjustableRunTime",
+    "write_interval": 0.005
+  },
+  "device": {
+    "compute_capability": "8.9",
+    "cuda_driver": 12040,
+    "cuda_runtime": 12040,
+    "free_memory": 6467616768,
+    "gpufv_allocated": 791673906,
+    "gpufv_allocations": 855,
+    "multiprocessors": 24,
+    "name": "NVIDIA RTX 2000 Ada Generation Laptop GPU",
+    "total_memory": 8585281536
+  },
+  "engine": {
+    "api": "0.1",
+    "build": "release",
+    "git": "034fac4",
+    "version": "0.1.0"
+  },
+  "fields": [
+    {
+      "id": 0,
+      "kind": "volScalarField",
+      "name": "Temperature",
+      "patches": [
+        {
+          "patch": "lowerWall",
+          "type": "fixedGradient"
+        },
+        {
+          "patch": "atmosphere",
+          "type": "fixedGradient"
+        },
+        {
+          "patch": "rightWall",
+          "type": "zeroGradient"
+        },
+        {
+          "patch": "leftWall",
+          "type": "zeroGradient"
+        },
+        {
+          "patch": "frontAndBack",
+          "type": "zeroGradient"
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "kind": "volScalarField",
+      "name": "alpha.phase1",
+      "patches": [
+        {
+          "patch": "lowerWall",
+          "type": "zeroGradient"
+        },
+        {
+          "patch": "atmosphere",
+          "type": "inletOutlet"
+        },
+        {
+          "patch": "rightWall",
+          "type": "zeroGradient"
+        },
+        {
+          "patch": "leftWall",
+          "type": "zeroGradient"
+        },
+        {
+          "patch": "frontAndBack",
+          "type": "zeroGradient"
+        }
+      ]
+    }
+  ],
+  "id": "20261014-112343",
+  "mesh": {
+    "backend": "structured",
+    "cells": 364500,
+    "faces": 1111725,
+    "internal_faces": 1075275,
+    "max_cell_closure": 1.513473268886179e-16,
+    "max_faces_per_cell": 6,
+    "patches": [
+      {
+        "name": "lowerWall",
+        "size": 8100,
+        "start": 1075275,
+        "type": "wall"
+      },
+      {
+        "name": "atmosphere",
+        "size": 8100,
+        "start": 1083375,
+        "type": "patch"
+      },
+      {
+        "name": "rightWall",
+        "size": 8100,
+        "start": 1091475,
+        "type": "patch"
+      },
+      {
+        "name": "leftWall",
+        "size": 8100,
+        "start": 1099575,
+        "type": "patch"
+      },
+      {
+        "name": "frontAndBack",
+        "size": 4050,
+        "start": 1107675,
+        "type": "patch"
+      }
+    ],
+    "points": 382996,
+    "total_volume": 5.399999999989233e-08
+  },
+  "schema": "gpufv.run/1",
+  "status": "running",
+  "timing": {
+    "initialized": "2026-10-14T14:23:44Z",
+    "loaded": "2026-10-14T14:23:43Z",
+    "started": "2026-10-14T14:23:44Z"
+  }
+}

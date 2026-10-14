@@ -1,0 +1,490 @@
+# gpuFV UI configuration.
+#
+# Everything the GUI knows about gpuFV lives here or in gpufv_ui/adapter/.
+# When gpuFV changes (a binary name, a log line, a file location), edit this
+# file first. Missing keys fall back to the defaults in gpufv_ui/config.py,
+# so a partial file works.
+#
+# Paths may use ~ and $VARS. Commands are bash templates: {case}, {solver},
+# {pid}, {run_sh}, {distro}, {env_script} and {root} are substituted (and
+# shell-quoted where they are paths).
+
+[server]
+host = "127.0.0.1"          # never change to 0.0.0.0: the UI has no authentication
+port = 8765                 # run_ui.sh picks the next free port if this one is taken
+refresh_seconds = 3.0       # dashboard and console refresh period
+gpu_poll_seconds = 5.0      # nvidia-smi period (only while a browser is connected)
+
+[gpufv]
+root = "~/gpuFV"
+env_script = "~/gpuFV/etc/env.sh"
+solver = "beamWeldFoam"
+executable = "gpuFVRun"                     # process name used to detect runs
+# The binaries a new run snapshots (as build/full_r05t9.sh does); the
+# variables are those exported by env_script
+appbin_var = "GPUFV_APPBIN"
+libbin_var = "GPUFV_LIBBIN"
+snapshot_dir = "gpufv-binaries"             # inside the case
+run_args = "-case . -solver {solver}"       # gpuFVRun arguments, run from the case dir
+git_commit_command = "git -C {root} log -1 --format=%h"
+
+[files]
+log = "log.gpuFVRun"                        # solver log (OpenFOAM format), in the case
+launcher_log = "log.run"                    # written by run.sh / full_*.sh
+run_script = "run.sh"                       # written by the UI into every case it creates
+session_dir = "gpuFV/runs"                  # <case>/gpuFV/runs/<id>/{events.jsonl,run.json}
+events = "events.jsonl"
+manifest = "run.json"
+command_file = "gpuFV/commands.jsonl"       # gpuFV's command channel (schemas/commands.json)
+foam_file_suffix = ".foam"                  # ParaView reader stub
+
+[launch]
+# dry_run = true: Start/Stop/Resume/queue only PRINT the commands (console,
+# Messages tab); nothing is launched or signalled. Switch it off here (or in
+# the UI: top bar, DRY-RUN chip) when you want the UI to act.
+dry_run = true
+# How a run is started detached so that it survives the UI and the WSL
+# session: "windows_hidden" starts a hidden wsl.exe from Windows (what the
+# terminal workflow does with Start-Process; keeps the distro alive for the
+# whole run); "setsid" uses setsid nohup inside WSL (may stop when WSL shuts
+# the distro down after the last Windows-side wsl.exe exits).
+mode = "windows_hidden"
+# How Stop works: "signal" sends SIGINT to gpuFVRun (it stops at the next
+# step and writes); "command_file" appends {"command":"stop"} to the
+# command file.
+stop_method = "signal"
+queue_poll_seconds = 15.0
+
+[roots]
+# Directories scanned for case directories (a directory with system/controlDict)
+scan_depth = 2
+new_runs_dir = "~/gpuFV/runs"
+
+[[roots.cases]]
+path = "~/gpuFV/runs"
+label = "gpuFV runs"
+
+[[roots.cases]]
+path = "~/gpuFV/cases"
+label = "gpuFV cases"
+
+[[roots.cases]]
+path = "~/gpuFV/build"
+label = "gpuFV build dir"
+
+[[roots.cases]]
+path = "~/OpenFOAM/gustavodominoni-13/beamWeldFoam/tutorials"
+label = "beamWeldFoam tutorials (read-only)"
+readonly = true
+
+[protection]
+# The UI never writes below these paths (cases there are shown read-only)
+readonly_paths = ["~/OpenFOAM", "/opt"]
+
+[reference]
+# Default reference for result comparisons (the user's 67 h CPU run)
+case = "~/OpenFOAM/gustavodominoni-13/beamWeldFoam/tutorials/EB_3D_coarse"
+label = "CPU reference (beamWeldFoam, 6 ranks)"
+
+[windows]
+distro = ""                 # empty: $WSL_DISTRO_NAME
+paraview = "C:\\Program Files\\ParaView 6.2.0\\bin\\paraview.exe"   # empty: open with the .foam file association
+
+[monitor]
+initial_tail_bytes = 6_000_000     # history parsed from the end of a log when it is opened
+recent_steps = 4000                # steps kept per run for the charts
+overview_points = 600              # whole-run samples (events.jsonl or log)
+rate_window_steps = 500            # the "recent" s/step window
+console_lines = 400
+
+[meltpool]
+metal_field = "alpha.phase1"
+metal_threshold = 0.5
+molten_field = "epsilon1"          # liquid fraction (1 in the gas)
+molten_threshold = 0.5
+temperature_field = "Temperature"
+solidus_K = 1878.0                 # EB_3D_coarse phase 1 (constant/physicalProperties.phase1)
+fusion_zone_field = "fusionZone"   # gpuFV running maxima, when written
+tmax_field = "Tmax"
+
+[preview]
+fields = ["Temperature", "alpha.phase1", "epsilon1"]
+depth_axis = "y"                   # the beam enters from y = 0: drawn downwards
+beam_velocity_key = "MELTING/HS_velocity"   # beam centre z = HS_velocity*t + HS_lg
+beam_offset_key = "MELTING/HS_lg"
+beam_x_key = "MELTING/HS_bg"
+
+# ---------------------------------------------------------------------------
+# Log patterns (Python regular expressions with named groups), matched per
+# line of log.gpuFVRun. A step starts at "time" and ends at "execution".
+# Unknown lines are ignored.
+[log.patterns]
+courant = '^Courant Number mean: (?P<mean>\S+) max: (?P<max>\S+)'
+interface_courant = '^Interface Courant Number mean: (?P<mean>\S+) max: (?P<max>\S+)'
+delta_t = '^deltaT = (?P<value>\S+)'
+time = '^Time = (?P<value>[-+0-9.eE]+)s?\s*$'
+solve = '^(?P<solver>\w+):\s+Solving for (?P<field>[^,\s]+), Initial residual = (?P<initial>[^,\s]+), Final residual = (?P<final>[^,\s]+), No Iterations (?P<iterations>\d+)'
+epsilon = '^Correcting epsilon1: (?P<iterations>\d+) iterations, mean residual = (?P<mean>[^,\s]+), max residual = (?P<max>\S+)'
+volume_fraction = '^Phase-1 volume fraction = (?P<fraction>\S+)\s+Min\(alpha\.phase1\) = (?P<min>\S+)\s+Max\(alpha\.phase1\) = (?P<max>\S+)'
+continuity = '^time step continuity errors : sum local = (?P<local>[^,\s]+), global = (?P<global>[^,\s]+)(?:, cumulative = (?P<cumulative>\S+))?'
+execution = '^ExecutionTime = (?P<exec>\S+) s\s+ClockTime = (?P<clock>\S+) s'
+loop_start = '^Starting time loop'
+finished = '^(End\s*$|gpuFV: \d+ steps)'
+interrupted = '^Interrupted: stopping'
+error = '(FOAM FATAL|^gpuFV error|^gpuFVRun: .*failed|Segmentation fault|CUDA error|cudaError|terminate called|std::bad_alloc|^Killed|Floating point exception)'
+warning = '(FOAM Warning|^gpuFV warning|^warning:|^Warning:)'
+
+[log.header]
+pid = '^PID\s*:\s*(?P<value>\d+)'
+date = '^Date\s*:\s*(?P<value>.+?)\s*$'
+start_clock = '^Time\s*:\s*(?P<value>\d\d:\d\d:\d\d)'
+host = '^Host\s*:\s*"?(?P<value>[^"]+)"?'
+exec = '^Exec\s*:\s*(?P<value>.+?)\s*$'
+run_id = '^gpuFV run (?P<value>\S+)'
+gpu = '^GPU: (?P<value>.+?), mesh'
+mesh = '^gpuFV: (?P<value>.*mesh backend.*)$'
+arithmetic = '^gpuFV: (?P<value>.*arithmetic.*)$'
+
+# Literal markers for the fast whole-log step count (must match the
+# "time" and "loop_start" patterns above)
+[log.markers]
+step = "\nTime = "
+loop_start = "\nStarting time loop"
+
+# ---------------------------------------------------------------------------
+# Settings shown in the editor. id: unique; file: relative to the case;
+# path: dictionary path with "/" (quoted regex keys such as
+# "alpha.phase1.*" are matched like OpenFOAM does); kind: number | word.
+[[settings]]
+id = "endTime"
+group = "general"
+file = "system/controlDict"
+path = "endTime"
+label = "End time"
+unit = "s"
+help = "Simulated time at which the run stops (controlDict endTime)."
+
+[[settings]]
+id = "writeInterval"
+group = "general"
+file = "system/controlDict"
+path = "writeInterval"
+label = "Write interval"
+unit = "s"
+help = "Simulated time between written time directories (writeControl adjustableRunTime)."
+
+[[settings]]
+id = "deltaT"
+group = "general"
+file = "system/controlDict"
+path = "deltaT"
+label = "Initial time step"
+unit = "s"
+help = "First time step; adjustTimeStep then grows it within maxCo/maxAlphaCo/maxDeltaT."
+
+[[settings]]
+id = "maxCo"
+group = "general"
+file = "system/controlDict"
+path = "maxCo"
+label = "Max Courant number"
+unit = "-"
+help = "Upper bound of the flow Courant number for the adaptive time step."
+
+[[settings]]
+id = "maxAlphaCo"
+group = "general"
+file = "system/controlDict"
+path = "maxAlphaCo"
+label = "Max interface Courant number"
+unit = "-"
+help = "Upper bound of the interface (alpha) Courant number."
+
+[[settings]]
+id = "maxDeltaT"
+group = "general"
+file = "system/controlDict"
+path = "maxDeltaT"
+label = "Max time step"
+unit = "s"
+help = "Upper bound of the adaptive time step."
+
+[[settings]]
+id = "writeFormat"
+group = "general"
+file = "system/controlDict"
+path = "writeFormat"
+label = "Write format"
+unit = ""
+kind = "word"
+help = "binary or ascii. The UI field preview reads both."
+
+[[settings]]
+id = "p_rgh.tolerance"
+group = "tolerances"
+file = "system/fvSolution"
+path = "solvers/p_rgh/tolerance"
+label = "p_rgh tolerance"
+unit = "-"
+help = "Absolute tolerance of the p_rgh solve (correctors before the last)."
+
+[[settings]]
+id = "p_rgh.relTol"
+group = "tolerances"
+file = "system/fvSolution"
+path = "solvers/p_rgh/relTol"
+label = "p_rgh relTol"
+unit = "-"
+help = "Relative tolerance of the p_rgh solve (correctors before the last)."
+
+[[settings]]
+id = "p_rghFinal.tolerance"
+group = "tolerances"
+file = "system/fvSolution"
+path = "solvers/p_rghFinal/tolerance"
+label = "p_rghFinal tolerance"
+unit = "-"
+help = "Absolute tolerance of the last p_rgh corrector (inherits $p_rgh when not set)."
+
+[[settings]]
+id = "p_rghFinal.relTol"
+group = "tolerances"
+file = "system/fvSolution"
+path = "solvers/p_rghFinal/relTol"
+label = "p_rghFinal relTol"
+unit = "-"
+help = "Relative tolerance of the last p_rgh corrector."
+
+[[settings]]
+id = "Temperature.tolerance"
+group = "tolerances"
+file = "system/fvSolution"
+path = "solvers/Temperature/tolerance"
+label = "Temperature tolerance"
+unit = "-"
+help = "Absolute tolerance of the Temperature solves in the epsilon loop."
+
+[[settings]]
+id = "Temperature.relTol"
+group = "tolerances"
+file = "system/fvSolution"
+path = "solvers/Temperature/relTol"
+label = "Temperature relTol"
+unit = "-"
+help = "Relative tolerance of the Temperature solves."
+
+[[settings]]
+id = "alpha.tolerance"
+group = "tolerances"
+file = "system/fvSolution"
+path = "solvers/alpha.phase1/tolerance"
+label = "alpha.phase1 tolerance"
+unit = "-"
+help = "Absolute tolerance of the alpha.phase1 smoothSolver (matched by \"alpha.phase1.*\")."
+
+[[settings]]
+id = "alpha.relTol"
+group = "tolerances"
+file = "system/fvSolution"
+path = "solvers/alpha.phase1/relTol"
+label = "alpha.phase1 relTol"
+unit = "-"
+help = "Relative tolerance of the alpha.phase1 smoothSolver."
+
+[[settings]]
+id = "nCorrectors"
+group = "controls"
+file = "system/fvSolution"
+path = "PIMPLE/nCorrectors"
+label = "Pressure correctors"
+unit = "-"
+help = "PIMPLE nCorrectors: p_rgh solves per time step."
+
+[[settings]]
+id = "nOuterCorrectors"
+group = "controls"
+file = "system/fvSolution"
+path = "PIMPLE/nOuterCorrectors"
+label = "Outer correctors"
+unit = "-"
+help = "PIMPLE nOuterCorrectors (gpuFV validated 1)."
+
+[[settings]]
+id = "maxTempCorrector"
+group = "controls"
+file = "system/fvSolution"
+path = "MELTING/maxTempCorrector"
+label = "Max epsilon iterations"
+unit = "-"
+help = "Upper bound of the Temperature/epsilon1 correction loop per step."
+
+[[settings]]
+id = "epsilonTolerance"
+group = "controls"
+file = "system/fvSolution"
+path = "MELTING/epsilonTolerance"
+label = "Epsilon tolerance"
+unit = "-"
+help = "Convergence tolerance of the epsilon1 (liquid fraction) loop."
+
+[[settings]]
+id = "epsilonRelaxation"
+group = "controls"
+file = "system/fvSolution"
+path = "MELTING/epsilonRelaxation"
+label = "Epsilon relaxation"
+unit = "-"
+help = "Relaxation factor of the epsilon1 update."
+
+[[settings]]
+id = "HS_Q"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/HS_Q"
+label = "Beam power Q"
+unit = "W"
+help = "Absorbed beam power (HS_Q)."
+
+[[settings]]
+id = "HS_velocity"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/HS_velocity"
+label = "Travel speed"
+unit = "m/s"
+help = "Beam travel speed along z (HS_velocity). The beam centre is z = HS_velocity*t + HS_lg."
+
+[[settings]]
+id = "HS_a"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/HS_a"
+label = "Beam radius a"
+unit = "m"
+help = "Gaussian beam radius at the focal plane (HS_a)."
+
+[[settings]]
+id = "HS_c"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/HS_c"
+label = "Penetration depth c"
+unit = "m"
+help = "Heat-source depth parameter (HS_c)."
+
+[[settings]]
+id = "HS_bg"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/HS_bg"
+label = "Beam x position"
+unit = "m"
+help = "Beam centre x (HS_bg)."
+
+[[settings]]
+id = "HS_lg"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/HS_lg"
+label = "Start z position"
+unit = "m"
+help = "Beam centre z at t = 0 (HS_lg)."
+
+[[settings]]
+id = "HS_deposition_cutoff"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/HS_deposition_cutoff"
+label = "Deposition cutoff"
+unit = "-"
+help = "HS_deposition_cutoff: fraction of the peak intensity below which no heat is deposited."
+
+[[settings]]
+id = "focY"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/focY"
+label = "Focal plane y"
+unit = "m"
+help = "Focal position along y (focY); the radius grows away from it with Y_R."
+
+[[settings]]
+id = "Y_R"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/Y_R"
+label = "Rayleigh length"
+unit = "m"
+help = "Y_R: beam divergence length (Y_R -> 0 makes the beam wider away from focus)."
+
+[[settings]]
+id = "foc_shift_vel"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/foc_shift_vel"
+label = "Focus shift speed"
+unit = "m/s"
+help = "foc_shift_vel: focal position change rate after tshift."
+
+[[settings]]
+id = "Q_ramp_rate"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/Q_ramp_rate"
+label = "Power ramp-down rate"
+unit = "W/s"
+help = "Q_ramp_rate: after tshift, Q = max(HS_Q - Q_ramp_rate*(t - tshift), 0)."
+
+[[settings]]
+id = "tshift"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/tshift"
+label = "Ramp start time"
+unit = "s"
+help = "tshift: time after which the focus shift and power ramp-down start."
+
+[[settings]]
+id = "Oscillation_Amplitude"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/Oscillation_Amplitude"
+label = "Oscillation amplitude"
+unit = "m"
+help = "Beam x oscillation amplitude (0: no oscillation)."
+
+[[settings]]
+id = "Oscillation_Frequency"
+group = "heat_source"
+file = "system/fvSolution"
+path = "MELTING/Oscillation_Frequency"
+label = "Oscillation frequency"
+unit = "Hz"
+help = "Beam x oscillation frequency."
+
+# Tolerance presets (setting id -> value), applied as pending edits
+[[presets]]
+name = "Reference"
+description = "Reference tolerances: p_rgh and p_rghFinal tolerance 1e-12, relTol 0"
+values = { "p_rgh.tolerance" = "1e-12", "p_rgh.relTol" = "0", "p_rghFinal.relTol" = "0" }
+
+[[presets]]
+name = "Fast (r05t9)"
+description = "p_rgh relTol 0.05 and tolerance 1e-9 on correctors 1-2; p_rghFinal relTol 0 (the 2026-10-14 production setting)"
+values = { "p_rgh.tolerance" = "1e-9", "p_rgh.relTol" = "0.05", "p_rghFinal.relTol" = "0" }
+
+# gpuFV environment options offered as optional overrides in run.sh
+[[env_options]]
+name = "GPUFV_FP32_KERNELS"
+default = "7"
+help = "Sum of Fp32Kernel bits for FP32 arithmetic in kernels; 0 runs the FP64 path. Default 7 (validated)."
+
+[[env_options]]
+name = "GPUFV_THERMAL_FUSED"
+default = "7"
+help = "Epsilon-loop kernel fusion bits (same results); 0 runs the separate kernels. Default 7."
+
+[[env_options]]
+name = "GPUFV_MESH_BACKEND"
+default = "auto"
+help = "auto, structured or unstructured. auto picks the structured backend on a single-block blockMesh (same results)."

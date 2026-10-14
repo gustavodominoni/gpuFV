@@ -1,0 +1,13 @@
+start 2026-10-14 11:23:41, latest time 0, binaries f4cb5bb Phase 8 item 1: 3 ms window, base vs r05t9 against the CPU
+system vs the user's case:
+48,49c48,49
+<         tolerance       1e-12;
+<         relTol          0;
+---
+>         tolerance       1e-9;
+>         relTol          0.05;
+32c32
+< writeInterval   1.0e-3;
+---
+> writeInterval   5e-3;
+1455 MHz, 6000 MHz, 13.97 W, 54, P4
