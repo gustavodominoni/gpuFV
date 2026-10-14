@@ -73,6 +73,37 @@ def test_binary_ascii_uniform_gzip_vector(tmp_path):
     assert read_boundary_types(tmp_path / "Tb")["lowerWall"]["type"] == "fixedGradient"
 
 
+def test_boundary_lists_binary_and_ascii(tmp_path):
+    # Binary boundary values whose bytes contain ';', '{', '}' and ')': they
+    # must neither show up as text nor break the patches after them
+    raw = b";}{)\x00;}(" + b")};{\x01\x02;}"
+    vec = struct.pack("<6d", 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+    head = HDR.format(fmt="binary", cls="volScalarField", name="p_rgh").encode()
+    head += b"dimensions [1 -1 -2 0 0 0 0];\n\ninternalField   uniform 0;\n"
+    bnd = (b"boundaryField\n{\n    lowerWall\n    {\n        type fixedFluxPressure;\n"
+           b"        gradient uniform 0;\n        value nonuniform List<scalar> 2(" + raw + b");\n    }\n"
+           b"    atmosphere\n    {\n        type inletOutlet;\n        inletValue uniform 0;\n"
+           b"        value nonuniform List<vector> 2(" + vec + b");\n    }\n"
+           b"    rightWall\n    {\n        type zeroGradient;\n    }\n}\n")
+    (tmp_path / "p_rgh").write_bytes(head + bnd)
+    b = read_boundary_types(tmp_path / "p_rgh")
+    assert b["lowerWall"]["type"] == "fixedFluxPressure"
+    assert b["lowerWall"]["gradient"] == "uniform 0"
+    assert b["lowerWall"]["value"] == "nonuniform List<scalar> (2 values)"
+    assert b["atmosphere"]["type"] == "inletOutlet"
+    assert b["atmosphere"]["value"] == "nonuniform List<vector> (2 values)"
+    assert b["rightWall"]["type"] == "zeroGradient"
+
+    # ASCII: the list body is summarised too
+    txt = (HDR.format(fmt="ascii", cls="volVectorField", name="U") + "internalField uniform (0 0 0);\n"
+           "boundaryField\n{\n    atmosphere\n    {\n        type pressureInletOutletVelocity;\n"
+           "        value nonuniform List<vector> 2((1 2 3) (4 5 6));\n    }\n}\n")
+    (tmp_path / "U").write_text(txt)
+    a = read_boundary_types(tmp_path / "U")
+    assert a["atmosphere"] == {"type": "pressureInletOutletVelocity",
+                               "value": "nonuniform List<vector> (2 values)"}
+
+
 def test_rejects_unknown_formats(tmp_path):
     (tmp_path / "x").write_text("FoamFile{format binary;}\ninternalField nonuniform List<label> 3 (1 2 3);\n")
     with pytest.raises(FieldFormatError):

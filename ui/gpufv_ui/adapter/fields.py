@@ -117,16 +117,59 @@ def read_field(path: Path) -> FieldData:
     return FieldData(path.name, vals, False, fmt, fclass)
 
 
+_LIST_START = re.compile(rb"nonuniform\s+List<(\w+)>\s*(\d+)\s*\(")
+
+
+def _summarise_lists(buf: bytes, binary: bool, scalar_bytes: int = 8) -> bytes:
+    """Replace the body of every `nonuniform List<T> N (...)` by a short
+    placeholder, so that binary bytes (which may contain ';', '{' or '}')
+    never reach the dictionary parser: `nonuniform List<T> (N values)`."""
+    out: list[bytes] = []
+    pos = 0
+    while True:
+        m = _LIST_START.search(buf, pos)
+        if not m:
+            out.append(buf[pos:])
+            return b"".join(out)
+        typ, n = m.group(1), int(m.group(2))
+        ncomp = _NCOMP.get(typ.decode("latin-1"), 0)
+        if binary and ncomp:
+            end = m.end() + n*ncomp*scalar_bytes
+            if end >= len(buf) or buf[end:end + 1] != b")":
+                # Not the layout we expect: drop the rest rather than show bytes
+                out.append(buf[pos:m.start()] + b"nonuniform List<" + typ + b"> (unreadable);")
+                return b"".join(out)
+            end += 1
+        else:
+            # ASCII (or an unknown type): the matching ')', lists nest one level
+            depth = 1
+            end = m.end()
+            while end < len(buf) and depth > 0:
+                c = buf[end]
+                if c == 0x28:
+                    depth += 1
+                elif c == 0x29:
+                    depth -= 1
+                end += 1
+        out.append(buf[pos:m.start()] + b"nonuniform List<" + typ + b"> (" + str(n).encode() + b" values)")
+        pos = end
+
+
 def read_boundary_types(path: Path) -> dict[str, dict[str, str]]:
-    """patch -> {type, value/gradient/...} of a field's boundaryField (text part)."""
+    """patch -> {type, value/gradient/...} of a field's boundaryField (text part).
+    Nonuniform lists are summarised as `nonuniform List<T> (N values)`."""
     try:
         buf = _read_bytes(path)
     except OSError:
         return {}
-    k = buf.rfind(b"boundaryField")
+    head = buf[:4096]
+    fmt = (_header_value(head, b"format") or "ascii").lower()
+    arch = _header_value(head, b"arch") or ""
+    scalar_bytes = 4 if "scalar=32" in arch else 8
+    k = buf.find(b"boundaryField")
     if k < 0:
         return {}
-    text = buf[k:].decode("latin-1", errors="replace")
+    text = _summarise_lists(buf[k:], fmt == "binary", scalar_bytes).decode("latin-1", errors="replace")
     fd = FoamDict(text)
     out: dict[str, dict[str, str]] = {}
     for e in fd.entries:

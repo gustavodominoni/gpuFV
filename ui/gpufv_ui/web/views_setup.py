@@ -313,7 +313,7 @@ def boundaries(ctx: Ctx) -> None:
         if not times:
             ui.label("No time directory.").classes("gf-muted")
             return
-        tname = times[-1][1]
+        tname = times[0][1]
         bnd = ctx.case / "constant" / "polyMesh" / "boundary"
         patches: dict[str, str] = {}
         try:
@@ -329,7 +329,10 @@ def boundaries(ctx: Ctx) -> None:
         for f in shown:
             for patch, entry in read_boundary_types(ctx.case / tname / f).items():
                 t = entry.get("type", "?")
-                extra = [f"{k} {v}" for k, v in entry.items() if k != "type"]
+                # A nonuniform value is the current boundary state, not a
+                # setting: left out (the summary only says how many values)
+                extra = [f"{k} {v}" for k, v in entry.items()
+                         if k != "type" and not (k == "value" and v.startswith("nonuniform"))]
                 table.setdefault(patch, {})[f] = t + (f" ({'; '.join(extra)})" if extra else "")
         with group(f"Patches x fields at t = {tname} s", "border_outer"):
             head = "".join(f"<th>{esc(f)}</th>" for f in shown)
