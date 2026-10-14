@@ -19,3 +19,6 @@
 
 # Python bytecode
 __pycache__/
+
+# Long runs for viewing (large)
+/runs/
