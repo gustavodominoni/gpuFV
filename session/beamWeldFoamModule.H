@@ -640,24 +640,37 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     // GPUFV_THERMAL_FUSED)
     tm.relax = relax > 0 ? relax : 0;
 
+    gpufv::BeamLatentRhsCall lr;
+    lr.result = "TRHS";
+    lr.epsilon = "epsilon1";
+    lr.rho = "rho";
+    lr.flux = "rhoPhi";
+    lr.LatentHeat = "LatentHeat";
+    lr.divergence = "div(rhoPhi,epsilon1)";
+
     label iter = 0;
     scalar residual = 1;
     do
     {
         iter++;
 
-        // TRHS = LatentHeat*(ddt(rho, epsilon1) + div(rhoPhi, epsilon1))
+        // TRHS = LatentHeat*(ddt(rho, epsilon1) + div(rhoPhi, epsilon1)):
+        // one pass where the engine can (Gauss linear), else the separate
+        // operations
+        if (!engine_.beamLatentRhs(lr))
         {
-            gpufv::FvcCall c;
-            c.op = Fvc::ddt;
-            c.result = "ddt(rho,epsilon1)";
-            c.field = "epsilon1";
-            c.coeff = "rho";
-            engine_.fvc(c);
+            {
+                gpufv::FvcCall c;
+                c.op = Fvc::ddt;
+                c.result = "ddt(rho,epsilon1)";
+                c.field = "epsilon1";
+                c.coeff = "rho";
+                engine_.fvc(c);
+            }
+            fvc(Fvc::divFlux, "div(rhoPhi,epsilon1)", "epsilon1", "rhoPhi");
+            op(FieldOp::add, "TRHS.sum", "ddt(rho,epsilon1)", "div(rhoPhi,epsilon1)");
+            op(FieldOp::multiply, "TRHS", "LatentHeat", "TRHS.sum");
         }
-        fvc(Fvc::divFlux, "div(rhoPhi,epsilon1)", "epsilon1", "rhoPhi");
-        op(FieldOp::add, "TRHS.sum", "ddt(rho,epsilon1)", "div(rhoPhi,epsilon1)");
-        op(FieldOp::multiply, "TRHS", "LatentHeat", "TRHS.sum");
 
         engine_.beamThermoSources(tc);
         mark("thermal eps-loop: TRHS, sources");

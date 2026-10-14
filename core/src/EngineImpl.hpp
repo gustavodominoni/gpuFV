@@ -37,10 +37,10 @@ class EngineImpl
     unsigned fp32Kernels_ = 0;
 
     //- Epsilon-loop fusions, same results (GPUFV_THERMAL_FUSED bits,
-    //  default 3; 0: separate kernels): 1 the energy matrix's relax in
+    //  default 7; 0: separate kernels): 1 the energy matrix's relax in
     //  beamTemperatureMatrix's pass, 2 the epsilon update's maxima in its
-    //  own kernel
-    unsigned thermalFused_ = 3;
+    //  own kernel, 4 the latent heat term in one pass (beamLatentRhs)
+    unsigned thermalFused_ = 7;
 
     //- beamTemperatureMatrix's fused relax: per cell, the sum of the
     //  off-diagonal magnitudes of matrix tmSumOffTarget_
@@ -352,6 +352,8 @@ public:
         ) override;
 
         void beamThermoSources(const BeamThermoCall& call) override;
+
+        bool beamLatentRhs(const BeamLatentRhsCall& call) override;
 
         void beamMomentumSources(const BeamMomentumCall& call) override;
 

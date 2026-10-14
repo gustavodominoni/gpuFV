@@ -12,6 +12,7 @@
 
 #include "device/Cuda.hpp"
 #include "device/KernelTiming.hpp"
+#include "fv/Fv.hpp"
 #include "fv/FvMath.cuh"
 #include "mesh/CellFaces.cuh"
 
@@ -468,6 +469,142 @@ void EngineImpl::beamThermoSources(const BeamThermoCall& call)
             stream_
         );
     }
+}
+
+
+bool EngineImpl::beamLatentRhs(const BeamLatentRhsCall& call)
+{
+    requireMesh("beamLatentRhs");
+    if (!(thermalFused_ & 4u))
+    {
+        return false;
+    }
+    const char* what = "beamLatentRhs";
+    const Field& eps = namedField(call.epsilon, what);
+    const Field& rho = namedField(call.rho, what);
+    const Field& phi = namedField(call.flux, what);
+    const Field& L = namedField(call.LatentHeat, what);
+    if
+    (
+        eps.kind != FieldKind::volScalar || rho.kind != FieldKind::volScalar
+     || L.kind != FieldKind::volScalar || phi.kind != FieldKind::surfaceScalar
+    )
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "beamLatentRhs: epsilon, rho and LatentHeat vol scalars, the flux"
+            " a surface scalar"
+        );
+    }
+
+    // The schemes the separate calls look up: fvc::div(phi, vf) with
+    // "div(rhoPhi,epsilon1)", fvc::ddt(rho, vf) with "ddt(rho,epsilon1)"
+    const fv::DivScheme ds =
+        schemes_.div("div(" + phi.name + ',' + eps.name + ')');
+    if (ds.interp.kind != fv::InterpKind::linear || ds.interp.corrected())
+    {
+        return false;
+    }
+    schemes_.ddt("ddt(" + rho.name + ',' + eps.name + ')');
+    if (!(deltaT_ > 0))
+    {
+        throw Error(ErrorCode::invalidState, "beamLatentRhs: deltaT not set");
+    }
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+
+    // The old times in fvc::ddt's order
+    const fv::VolIn e = volIn(eps, false);
+    const fv::VolIn e0 = volIn(oldTimeOf(eps), false);
+    const fv::VolIn r = volIn(rho, false);
+    const fv::VolIn r0 = volIn(oldTimeOf(rho), false);
+    const fv::SurfIn ph = surfIn(phi);
+
+    Field& dv =
+        field(resultField(call.divergence, FieldKind::volScalar, {&eps, &phi}));
+    Field& R = field(resultField(call.result, FieldKind::volScalar, {&L, &eps}));
+
+    const MeshPtrs m = mesh_->ptrs();
+    const label nI = m.nInternalFaces;
+    const label nC = m.nCells;
+    const label nB = m.nBoundaryFaces;
+    const scalar rDeltaT = 1.0/deltaT_;
+    const scalar* w = m.weights;
+    const scalar* Li = L.internal.data();
+    const scalar* Lb = L.boundary.data();
+    scalar* dvi = dv.internal.data();
+    scalar* dvb = dv.boundary.data();
+    scalar* Ri = R.internal.data();
+    scalar* Rb = R.boundary.data();
+
+    parallelFor
+    (
+        nC,
+        [=] __device__ (const label c)
+        {
+            // fvc::ddt(rho, epsilon), as fvcDdt
+            const scalar ddt = rDeltaT*(r.in[c]*e.in[c] - r0.in[c]*e0.in[c]);
+
+            // fvc::div(rhoPhi, epsilon): the linear interpolate (fused as
+            // fv::interpolate's default), the flux product (multiplySurface,
+            // rounded) and surfaceIntegrate's sum in its face order
+            scalar acc = 0;
+            forEachCellFaceNb
+            (
+                m, c,
+                [&](const label f, const bool own, const label nb)
+            {
+                if (f < nI)
+                {
+                    const scalar vP = e.in[own ? c : nb];
+                    const scalar vN = e.in[own ? nb : c];
+                    const scalar v =
+                        __dmul_rn(ph.in[f], fv::fmaOF(w[f], vP - vN, vN));
+                    if (own)
+                    {
+                        acc += v;
+                    }
+                    else
+                    {
+                        acc -= v;
+                    }
+                }
+                else
+                {
+                    const label b = f - nI;
+                    const scalar sb = m.boundaryFaceEmpty[b] ? 0 : e.bnd[b];
+                    acc += __dmul_rn(ph.bnd[b], sb);
+                }
+            });
+            const scalar div = fv::divSkipZero(acc, m.V[c]);
+            dvi[c] = div;
+
+            // TRHS.sum = ddt + div; TRHS = LatentHeat*TRHS.sum
+            Ri[c] = __dmul_rn(Li[c], __dadd_rn(ddt, div));
+        },
+        stream_
+    );
+
+    // fvc::div's boundary values, then the boundary values of the sum and
+    // the product
+    fv::correctResultBoundary(m, 1, dvi, dvb, true, stream_);
+    if (nB > 0)
+    {
+        parallelFor
+        (
+            nB,
+            [=] __device__ (const label b)
+            {
+                const scalar ddt =
+                    m.boundaryFaceEmpty[b]
+                  ? 0
+                  : rDeltaT*(r.bnd[b]*e.bnd[b] - r0.bnd[b]*e0.bnd[b]);
+                Rb[b] = __dmul_rn(Lb[b], __dadd_rn(ddt, dvb[b]));
+            },
+            stream_
+        );
+    }
+    return true;
 }
 
 

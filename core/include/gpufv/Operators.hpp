@@ -360,6 +360,22 @@ struct BeamEpsilonCall
     const char* delta = nullptr;
 };
 
+//- beamWeldFoam's latent heat term of an epsilon-corrector iteration:
+//    TRHS = LatentHeat*(fvc::ddt(rho, epsilon) + fvc::div(rhoPhi, epsilon))
+//  in one cell pass, with the operations of the separate fvc and field
+//  calls, bit for bit, when div(rhoPhi,epsilon) is Gauss linear. The
+//  divergence (with fvc::div's boundary values) goes to its named field;
+//  the ddt and the sum are not stored.
+struct BeamLatentRhsCall
+{
+    const char* result = nullptr;       //!< TRHS
+    const char* epsilon = nullptr;
+    const char* rho = nullptr;
+    const char* flux = nullptr;         //!< rhoPhi
+    const char* LatentHeat = nullptr;
+    const char* divergence = nullptr;   //!< e.g. "div(rhoPhi,epsilon1)"
+};
+
 //- beamWeldFoam's energy equation of an epsilon-corrector iteration
 //  (thermophysicalPredictor.C, H57), with the arithmetic of the matrix
 //  operations

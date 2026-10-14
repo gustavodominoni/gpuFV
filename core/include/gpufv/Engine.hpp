@@ -247,6 +247,12 @@ public:
         //  BeamThermoCall)
         virtual void beamThermoSources(const BeamThermoCall& call) = 0;
 
+        //- beamWeldFoam's latent heat term in one pass (see
+        //  BeamLatentRhsCall). Returns false, doing nothing, when the
+        //  divergence scheme is not Gauss linear or GPUFV_THERMAL_FUSED
+        //  lacks bit 4: the caller then runs the separate operations.
+        virtual bool beamLatentRhs(const BeamLatentRhsCall& call) = 0;
+
         //- beamWeldFoam's momentum-equation fields (see BeamMomentumCall)
         virtual void beamMomentumSources(const BeamMomentumCall& call) = 0;
 
