@@ -97,6 +97,10 @@ struct ThermoConsts
     //- The constants keep QvFull finite and >= 0 for T >= 1 below Tvap
     //  (coldSkippable), so cold cells may skip exp and sqrt
     bool coldSkip;
+
+    //- Cells without phase change and |rho| up to this skip lc's divisions
+    //  (rho/deltaT can't overflow); -1 when deltaT or small don't allow it
+    scalar rhoSkipMax;
 };
 
 
@@ -132,13 +136,17 @@ __device__ void thermoSources
     const scalar Tl = p.Tl[i];
 
     // evapRamp = (T - (Tvap - TSmooth/2.0))/TSmooth
-    const scalar r = __ddiv_rn(__dsub_rn(T, k.TvapLow), k.TSmooth);
+    const scalar rNum = __dsub_rn(T, k.TvapLow);
 
     // Cold cells (r <= 0, so T <= TvapLow < Tvap, and T >= 1): QvFull is
     // finite and >= 0 (coldSkippable), so Qv = 0*QvFull is +0 and the
     // evaporation linearisation is +0 whatever its value: QvFull is not
-    // computed (no exp, sqrt, divisions; the same bits)
-    const bool cold = k.coldSkip && r <= 0 && T >= 1;
+    // computed (no exp, sqrt, divisions; the same bits). TSmooth > 0
+    // (coldSkippable), so r <= 0 when its numerator is; a numerator > 0
+    // whose r underflows to +0 takes the full path, which gives the same
+    // +0s. Cold cells don't need r (mx(r, 0) is +0 for any r <= 0).
+    const bool cold = k.coldSkip && rNum <= 0 && T >= 1;
+    const scalar r = cold ? 0.0 : __ddiv_rn(rNum, k.TSmooth);
 
     // QvFull = (A*exp(LM*((T - Tvap)/((R*T)*Tvap))))/sqrt(K*T)
     scalar QvFull = 0;
@@ -178,10 +186,25 @@ __device__ void thermoSources
                 __dmul_rn(posf(eps), posf(__dsub_rn(Tl, T)))
             );
         p.pc[i] = pc;
-        const scalar deltaTm = mx(__dsub_rn(Tl, Ts), k.small);
-        const scalar rhoByDeltaT = __ddiv_rn(p.rho[i], k.deltaT);
-        const scalar lc =
-            __ddiv_rn(__dmul_rn(__dmul_rn(pc, p.L[i]), rhoByDeltaT), deltaTm);
+        const scalar rho = p.rho[i];
+        scalar lc;
+        if (pc == 0 && ::fabs(rho) <= k.rhoSkipMax)
+        {
+            // No phase change (pc is +0 or 1): (+-0*rhoByDeltaT)/deltaTm
+            // is a zero whose sign is that of (pc*L)*rho, since deltaT > 0,
+            // rho/deltaT does not overflow (rhoSkipMax) and deltaTm >=
+            // small > 0. NaN and infinite rho take the full path.
+            lc = __dmul_rn(__dmul_rn(pc, p.L[i]), rho);
+        }
+        else
+        {
+            const scalar deltaTm = mx(__dsub_rn(Tl, Ts), k.small);
+            const scalar rhoByDeltaT = __ddiv_rn(rho, k.deltaT);
+            lc = __ddiv_rn
+            (
+                __dmul_rn(__dmul_rn(pc, p.L[i]), rhoByDeltaT), deltaTm
+            );
+        }
         p.lc[i] = lc;
         p.lcTcorr[i] = __dmul_rn(lc, p.Tcorr[i]);
     }
@@ -429,6 +452,8 @@ void EngineImpl::beamThermoSources(const BeamThermoCall& call)
     k.latent = call.latentLinearisation;
     k.evap = call.evaporationLinearisation;
     k.coldSkip = coldSkippable(k.A, k.K, k.R, k.Tvap, k.TSmooth, k.LM);
+    k.rhoSkipMax =
+        (k.deltaT > 0 && k.deltaT < 1e8 && k.small > 0) ? k.deltaT*1e300 : -1.0;
 
     for (int loc = 0; loc < 2; loc++)
     {

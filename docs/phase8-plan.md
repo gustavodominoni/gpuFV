@@ -60,6 +60,29 @@ Estimates are not measurements. If the sum falls short, the remaining lever is h
 - Item 6 (α and T tolerances) is rejected: it halves the T and α iterations but costs 12% more steps, net slower than r05t9.
 - The choice between base, r05 and r05t9 is the user's (type A).
 
+### Item 3 results (2026-10-14, type S: every step bitwise identical to the run before)
+
+The ε loop runs ≈ 6 iterations per step; each T solve does about one PBiCGStab iteration (`build/t_iters.sh`). Three fusions and one exact shortcut:
+
+| Change | Where | Switch |
+|---|---|---|
+| TEqn.relax() in beamTemperatureMatrix's pass; the off-diagonal magnitude sum once per step | EngineBeam.cu, session | `GPUFV_THERMAL_FUSED` bit 1 |
+| ε update: both residual maxima reduced in its kernel (block reduce + atomicMax on the bits of values ≥ +0), delta written directly | EngineBeam.cu | bit 2 |
+| TRHS = L·(ddt(ρ,ε) + div(ρφ,ε)) in one cell pass (`beamLatentRhs`; Gauss linear only, else the separate calls) | EngineBeam.cu, session | bit 4 |
+| beamThermoSources: cold cells skip r's division; cells without phase change skip lc's two divisions (signed zero of (pc·L)·ρ) | EngineBeam.cu | none (exact, like the cold-cell skip) |
+
+`GPUFV_THERMAL_FUSED` defaults to 7; 0 runs the separate kernels. Stage table (last 10 of 40 steps, default otherwise), before → after:
+
+| Stage (ms/step) | Before (`tf_0`) | After (`tf3`) |
+|---|---|---|
+| TRHS, sources | 6.48 | 3.76 |
+| TEqn terms, relax | 2.13 | 1.72 |
+| T solve | 7.42 | 7.56 |
+| ε update | 2.90 | 2.56 |
+| ε loop | 18.93 | 15.60 (−3.3) |
+
+beamThermoSources alone: 3.04 → 1.24 ms/step. A single 10-step table's total varies by ±2 ms (the p_rgh solve mostly), so the gain is read per stage. Left in the loop: the T solve, ≈ 1.25 ms per one-iteration solve (start residual, DILU setup, syncs).
+
 Goal: on single-block structured meshes (EB_3D_coarse, LasSim_1), read fewer bytes per step. After Phase 7 the step is bound by memory traffic, not FP64 arithmetic: the p_rgh V-cycle runs at ~75% of the bus bandwidth, and most of the remaining kernels move geometry and addressing data they could compute.
 
 Milestone 1 (0.08 s/step, the full EB_3D_coarse tutorial in ~12 h) is the target; the user decided on 2026-10-13 to close Phase 7 (v19: FP32 default 3, safer FP32 MULES) and move here.
