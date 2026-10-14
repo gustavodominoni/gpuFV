@@ -287,12 +287,16 @@ int main(int argc, char* argv[])
         return fail(s, "run", code);
     }
 
+    // The run's average s/step last (scripts read the last "N s/step");
+    // seconds_per_step is a moving average, so it carries the final write
     gpufv_status st;
     gpufv_session_get_status(s, &st);
     std::printf
     (
-        "gpuFV: %lld steps, %.3f s stepping, %.3g s/step\n",
-        st.steps_done, st.wall_seconds, st.seconds_per_step
+        "gpuFV: %lld steps, %.3f s stepping (last steps %.3g s/step),"
+        " %.4g s/step\n",
+        st.steps_done, st.wall_seconds, st.seconds_per_step,
+        st.steps_done > 0 ? st.wall_seconds/double(st.steps_done) : 0.0
     );
 
     gpufv_session_destroy(s);

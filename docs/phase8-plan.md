@@ -35,6 +35,31 @@ Budget (default run, graph on, steady 10-step table, `build/p8_s2_unfb.out`): 11
 
 Estimates are not measurements. If the sum falls short, the remaining lever is hardware: a datacenter GPU (full-rate FP64, 2–3 TB/s) runs the same code several times faster. The question of access is still open with the user.
 
+### 2026-10-14: the true s/step
+
+- gpuFVRun printed the moving average of the last steps (0.9·old + 0.1·step), which carries the final write. The 1 ms check's "0.151 s/step" is really 505.1 s / 4521 steps = **0.112 s/step**. kt_profile's "0.127" is 4.205 s / 35 = 0.120, warm-up included. gpuFVRun now prints both, with the run average last, which is what the scripts read.
+- The user's CPU run takes ≈ 4 300 steps per ms throughout (time indices of its writes), so 0 → 0.12 is ≈ 525k steps. The fair metric for the overnight goal is **wall time per simulated ms**: the 1 ms check gives 506 s/ms, i.e. ≈ 17 h for 0.12 s if the whole run behaves like the melting regime. Milestone 1 (12 h) needs ≤ 360 s/ms.
+- The wall time (112 ms/step) is close to the GPU stage total (≈ 104 ms with `=7`), so the GPU idles ≈ 8 ms/step. The stage table's per-stage "host ms" includes the timing's own synchronisation; it is not a measure of idle time.
+
+### Item 1 results (2026-10-14, `build/i1_tol.log`, runs kept as `build/i1_<variant>`)
+
+1 ms melt check (t = 0.058 → 0.059 from the user's run) per fvSolution variant; only the copied case's fvSolution changes (edited with sed: `foamDictionary -set` rewrites the file at 6 digits and rounds `HS_velocity`).
+
+| Variant | Steps | Stepping s (per ms) | vs base | p_rgh it/step (corr. 1/2/3) | Molten cells (CPU 5809) | Peak T (CPU 3726.7 K) | α max − 1 |
+|---|---|---|---|---|---|---|---|
+| base (1e-12, relTol 0) | 4521 | 505.9 | – | 45.1 (17.6/15.3/12.2) | 5822 | 3713.9 (−0.34%) | 0 |
+| r01: p_rgh relTol 0.01 | 4569 | 426.3 | −15.7% | 19.2 (2.0/3.1/14.1) | 5795 | 3781.5 (+1.47%) | 0 |
+| r05: p_rgh relTol 0.05 | 4705 | 422.1 | −16.6% | 18.4 (1.0/2.2/15.2) | 5805 | 3770.6 (+1.18%) | 0 |
+| r05t9: r05 + p_rgh tolerance 1e-9 | 4630 | 392.1 | **−22.5%** | 11.6 (1.0/2.2/8.5) | 5829 | 3747.2 (+0.55%) | 3e-9 |
+| r05t9at: r05t9 + α, T tolerance 1e-9 | 5203 | 420.1 | −17.0% | 11.9 (1.0/2.2/8.7) | 5825 | 3737.1 (+0.28%) | 1e-9 |
+
+- base reproduces v19's `=7` check exactly (4521 steps, the same metrics).
+- Width, depth and length agree with the CPU within one cell in every variant.
+- Noise reference: v19's `=4` and `=7` checks, which differ only by FP32 rounding, gave peak T 3730.1 and 3713.9 K (0.44% apart). Peak T is a single-cell maximum in a chaotic melt pool; one 1 ms sample per variant can't separate a bias from that noise.
+- Loose solves raise the step count (smaller Courant-limited Δt), so s/step overstates the gain; the per-ms column is the real one.
+- Item 6 (α and T tolerances) is rejected: it halves the T and α iterations but costs 12% more steps, net slower than r05t9.
+- The choice between base, r05 and r05t9 is the user's (type A).
+
 Goal: on single-block structured meshes (EB_3D_coarse, LasSim_1), read fewer bytes per step. After Phase 7 the step is bound by memory traffic, not FP64 arithmetic: the p_rgh V-cycle runs at ~75% of the bus bandwidth, and most of the remaining kernels move geometry and addressing data they could compute.
 
 Milestone 1 (0.08 s/step, the full EB_3D_coarse tutorial in ~12 h) is the target; the user decided on 2026-10-13 to close Phase 7 (v19: FP32 default 3, safer FP32 MULES) and move here.
