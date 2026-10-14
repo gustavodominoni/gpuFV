@@ -60,6 +60,19 @@ Estimates are not measurements. If the sum falls short, the remaining lever is h
 - Item 6 (α and T tolerances) is rejected: it halves the T and α iterations but costs 12% more steps, net slower than r05t9.
 - The choice between base, r05 and r05t9 is the user's (type A).
 
+**3 ms window** (2026-10-14, `build/i4_window.log`, runs `build/i4_<variant>`): base and r05t9 back to back from the user's 0.056, compared with the CPU at 0.057, 0.058 and 0.059.
+
+| t | Molten cells CPU / base / r05t9 | Peak T vs CPU: base / r05t9 |
+|---|---|---|
+| 0.057 | 5770 / 5788 / 5775 | −1.04% / −0.17% |
+| 0.058 | 5797 / 5787 / 5789 | −1.19% / −0.33% |
+| 0.059 | 5809 / 5825 / 5809 | +0.02% / +0.55% |
+
+- Width, depth and length are within one cell of the CPU for both at every time; the deviation does not grow over the 3 ms.
+- Stepping: base 1654.7 s (551.6 s/ms, 15 419 steps), r05t9 1333.6 s (444.5 s/ms, 15 827 steps): **−19.4%** per simulated ms. This window is costlier than 0.058 → 0.059 (more p_rgh iterations in base).
+- Phase-1 volume over the 3 ms: base −1.18e-4, r05t9 −0.84e-4 (relative); outflow/evaporation, no conservation problem.
+- α > 1: r05t9 reaches 1 + 4.8e-8 (in 72% of the alpha sub-steps some α exceeds 1); base never. The p_rgh tolerance 1e-9 leaves a continuity error of that order. r05 (tolerance 1e-12 kept) avoided it over 1 ms.
+
 ### Item 3 results (2026-10-14, type S: every step bitwise identical to the run before)
 
 The ε loop runs ≈ 6 iterations per step; each T solve does about one PBiCGStab iteration (`build/t_iters.sh`). Three fusions and one exact shortcut:
