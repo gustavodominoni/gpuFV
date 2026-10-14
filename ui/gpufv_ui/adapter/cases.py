@@ -180,6 +180,29 @@ def readonly_reason(path: Path, cfg: Config, running: bool = False) -> str:
     return ""
 
 
+def started_reason(case: Path, cfg: Config) -> str:
+    """'' when the case has not run yet (one time directory, no solver log,
+    no gpuFV run record, not decomposed), else why it has."""
+    names = list(_time_names(case))
+    if len(names) > 1:
+        return f"it has already run ({len(names)} time directories)"
+    sess = case / str(cfg.get("files.session_dir", "gpuFV/runs"))
+    try:
+        if sess.is_dir() and any(sess.iterdir()):
+            return "it has already run (gpuFV run records)"
+    except OSError:
+        pass
+    log = case / str(cfg.get("files.log", "log.gpuFVRun"))
+    try:
+        if log.stat().st_size > 0:
+            return f"it has already run ({log.name})"
+    except OSError:
+        pass
+    if any(case.glob("processor[0-9]*")):
+        return "it is decomposed (processor directories)"
+    return ""
+
+
 def controldict_summary(case: Path) -> dict[str, str | None]:
     try:
         fd = FoamDict.from_file(case / "system" / "controlDict")

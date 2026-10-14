@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
+
+import numpy as np
 
 from .theme import CHART, FONT, MONO, SERIES
 
@@ -116,16 +119,58 @@ def line_options(dark: bool, series: list[tuple[str, list[list[float | None]]]],
     return opts
 
 
+@dataclass
+class Clamped:
+    """A value array clamped to a colour range [lo, hi] (ParaView-style
+    "rescale to custom range": outside values take the end colours)."""
+    values: np.ndarray
+    lo: float
+    hi: float
+    below: int
+    above: int
+
+
+def clamp_range(values: Any, lo: float, hi: float) -> Clamped:
+    a = np.asarray(values, dtype=float)
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        raise ValueError("colour range must be finite")
+    if hi <= lo:
+        hi = lo + (abs(lo) * 1e-6 or 1e-12)
+    fin = np.isfinite(a)
+    below = int(np.count_nonzero(fin & (a < lo)))
+    above = int(np.count_nonzero(fin & (a > hi)))
+    return Clamped(np.where(fin, np.clip(a, lo, hi), np.nan), lo, hi, below, above)
+
+
+def data_range(values: Any) -> tuple[float, float]:
+    a = np.asarray(values, dtype=float)
+    fin = a[np.isfinite(a)]
+    if fin.size == 0:
+        return 0.0, 1.0
+    lo, hi = float(fin.min()), float(fin.max())
+    return (lo, hi) if hi > lo else (lo, lo + (abs(lo) * 1e-6 or 1e-12))
+
+
 def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[float]], *, x_name: str, y_name: str,
                     vmin: float, vmax: float, cmap: list[str], invert_y: bool, unit: str, field: str,
                     grid_px: tuple[int, int]) -> dict[str, Any]:
-    """z[row][col] with rows along ys and columns along xs (cell centres, mm)."""
+    """z[row][col] with rows along ys and columns along xs (cell centres, mm).
+
+    Values are clamped to [vmin, vmax] before drawing, so cells outside the
+    range show the end colours and never disappear; the tooltip shows the
+    true value. The colour-bar handles fire 'datarangeselected' on release
+    (realtime off): the view then redraws with that range as [vmin, vmax]."""
     c = chrome(dark)
+    raw = np.asarray(z, dtype=float)
+    cl = clamp_range(raw, vmin, vmax)
+    vmin, vmax = cl.lo, cl.hi
     data = []
-    for j, row in enumerate(z):
-        for i, v in enumerate(row):
-            if v is not None and math.isfinite(v):
-                data.append([i, j, float(f"{v:.6g}"), round(xs[i], 4), round(ys[j], 4)])
+    for j in range(raw.shape[0]):
+        for i in range(raw.shape[1]):
+            v = raw[j, i]
+            if math.isfinite(v):
+                data.append([i, j, float(f"{cl.values[j, i]:.6g}"), round(xs[i], 4), round(ys[j], 4),
+                             float(f"{v:.6g}")])
     xa, ya = x_name.split(" ")[0], y_name.split(" ")[0]
     w, h = grid_px
     axis = {"axisLine": {"lineStyle": {"color": c["axis"]}}, "axisTick": {"lineStyle": {"color": c["axis"]}},
@@ -141,16 +186,20 @@ def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[f
         "tooltip": {"confine": True, "backgroundColor": c["tooltip_bg"], "borderColor": c["tooltip_border"],
                     "textStyle": {"color": c["ink"], "fontSize": 11, "fontFamily": MONO},
                     ":formatter": (f"p => '{xa} = ' + p.value[3] + ' mm<br>{ya} = ' + p.value[4] + ' mm<br>"
-                                   f"{field} = ' + (" + NUM_FMT + f")(p.value[2]) + ' {unit}'")},
+                                   f"{field} = ' + (" + NUM_FMT + f")(p.value[5]) + ' {unit}'"
+                                   f" + (p.value[5] > {vmax!r} ? ' (▲ above max)' : "
+                                   f"(p.value[5] < {vmin!r} ? ' (▼ below min)' : ''))")},
         "xAxis": {"type": "category", "data": xlab, "name": x_name, "nameLocation": "middle", "nameGap": 26, **axis,
                   "axisLabel": {**axis["axisLabel"], "interval": max(0, len(xlab) // 8 - 1)}},
         "yAxis": {"type": "category", "data": ylab, "name": y_name, "nameLocation": "middle", "nameGap": 48,
                   "inverse": invert_y, **axis, "axisLabel": {**axis["axisLabel"], "interval": max(0, len(ylab) // 6 - 1)}},
         "visualMap": {"type": "continuous", "dimension": 2, "min": vmin, "max": vmax, "calculable": True,
-                      "realtime": True,
+                      "realtime": False,
                       "orient": "vertical", "left": 64 + w + 18, "top": 18, "itemHeight": max(80, h - 40),
                       "itemWidth": 12, "inRange": {"color": cmap}, "textStyle": {"color": c["ink2"], "fontSize": 10.5},
-                      "text": [f"{vmax:.4g} {unit}", f"{vmin:.4g} {unit}"], "precision": 4},
+                      "text": [("▲ " if cl.above else "") + f"{vmax:.4g} {unit}",
+                               ("▼ " if cl.below else "") + f"{vmin:.4g} {unit}"],
+                      "precision": 4},
         "series": [{"type": "heatmap", "data": data, "progressive": 0, "emphasis": {"itemStyle": {
             "borderColor": c["ink"], "borderWidth": 1}}}],
     }

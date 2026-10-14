@@ -66,7 +66,8 @@ label = "gpuFV runs"
 
 [[roots.cases]]
 path = "~/gpuFV/cases"
-label = "gpuFV cases"
+label = "gpuFV test cases (read-only)"   # inputs of gpuFV's own tests: copy them first (File > New run)
+readonly = true
 
 [[roots.cases]]
 path = "~/gpuFV/build"
@@ -113,6 +114,223 @@ depth_axis = "y"                   # the beam enters from y = 0: drawn downwards
 beam_velocity_key = "MELTING/HS_velocity"   # beam centre z = HS_velocity*t + HS_lg
 beam_offset_key = "MELTING/HS_lg"
 beam_x_key = "MELTING/HS_bg"
+
+# ---------------------------------------------------------------------------
+# Setup > Geometry & Mesh. "Generate case" copies the case to a NEW
+# directory and runs these OpenFOAM CPU tools there, each after sourcing
+# env_script, at nice level `nice`; {case} is the new case (quoted). The
+# output goes to log.<tool> in the new case. Never gpuFV, never the GPU.
+[mesh]
+env_script = "/opt/openfoam13/etc/bashrc"      # ~/gpuFV/etc/env.sh also sources it
+block_mesh = "blockMesh -case {case}"
+set_fields = "setFields -case {case}"
+check_mesh = "checkMesh -case {case}"          # report only
+timeout_seconds = 900
+nice = 10
+max_cells = 20_000_000                          # refused above this
+
+# Estimates shown while editing (all labelled as estimates)
+[mesh.estimate]
+gpu_bytes_per_cell = 5760       # measured: about 2.1 GB of GPU memory for 364 500 cells (EB_3D_coarse)
+gpu_memory_mib = 8192           # used when nvidia-smi reports no total
+warn_cells = 3_000_000          # above this, warn about this GPU's memory
+# Time step without measured steps in the source case: the r05t9 full run's
+# median step, limited by the interface Courant number (maxAlphaCo 0.1) at a
+# smallest cell of 6 mm / 180. dt scales with the smallest cell size and is
+# capped by maxDeltaT.
+ref_courant_dt = 2.16e-7
+ref_min_cell_m = 3.3333e-5
+
+# ---------------------------------------------------------------------------
+# Setup > Boundary conditions. Editable only in plain-text start-time field
+# files (initial/ and the first time directory) of a case that has not run.
+[boundary]
+fields = ["Temperature", "alpha.phase1", "p_rgh", "U", "gradTSol"]   # shown first, in this order
+
+# The patch-field types gpuFV accepts (session/fieldAdapter.C,
+# bcTypeFromName). Entry kinds: field = uniform value of the field's type,
+# sfield = uniform scalar, vfield = uniform vector, word = a name, number.
+# Switching type adds the required entries (default values) and removes the
+# entries the new type does not know. constraint = true: only on a mesh
+# patch of that type (the UI never changes the mesh's patch types).
+[[boundary.types]]
+name = "zeroGradient"
+help = "Zero normal gradient."
+
+[[boundary.types]]
+name = "fixedValue"
+required = { value = "field" }
+help = "Fixed value on the patch."
+
+[[boundary.types]]
+name = "fixedGradient"
+required = { gradient = "field" }
+optional = { value = "field" }
+help = "Fixed normal gradient (e.g. Temperature heat loss)."
+
+[[boundary.types]]
+name = "calculated"
+required = { value = "field" }
+help = "Set by the solver (e.g. epsilon1)."
+
+[[boundary.types]]
+name = "mixed"
+required = { refValue = "field", refGradient = "field", valueFraction = "sfield" }
+optional = { value = "field" }
+help = "Blend of fixed value and fixed gradient."
+
+[[boundary.types]]
+name = "inletOutlet"
+required = { inletValue = "field" }
+optional = { value = "field", phi = "word" }
+help = "Zero gradient for outflow, inletValue for inflow."
+
+[[boundary.types]]
+name = "slip"
+help = "Slip wall."
+
+[[boundary.types]]
+name = "noSlip"
+applies = "vector"
+help = "No-slip wall (velocity zero)."
+
+[[boundary.types]]
+name = "pressureInletOutletVelocity"
+applies = "vector"
+required = { value = "field" }
+optional = { phi = "word", tangentialVelocity = "vfield" }
+help = "Velocity at an open boundary with a given pressure."
+
+[[boundary.types]]
+name = "fixedFluxPressure"
+applies = "scalar"
+optional = { value = "field", gradient = "field" }
+help = "Pressure gradient set from the flux (walls)."
+
+[[boundary.types]]
+name = "totalPressure"
+applies = "scalar"
+required = { p0 = "field" }
+optional = { U = "word", phi = "word", rho = "word", psi = "word", gamma = "number", value = "field" }
+help = "Total pressure p0 at an open boundary."
+
+[[boundary.types]]
+name = "prghTotalPressure"
+applies = "scalar"
+required = { p0 = "field" }
+optional = { U = "word", phi = "word", rho = "word", value = "field" }
+help = "Total pressure for p_rgh (hydrostatic part included)."
+
+[[boundary.types]]
+name = "empty"
+constraint = true
+help = "2-D/1-D direction (mesh patch type empty)."
+
+[[boundary.types]]
+name = "symmetryPlane"
+constraint = true
+help = "Symmetry plane (mesh patch type symmetryPlane)."
+
+[[boundary.types]]
+name = "symmetry"
+constraint = true
+help = "Symmetry (mesh patch type symmetry)."
+
+# ---------------------------------------------------------------------------
+# Setup > Materials: the entries beamWeldFoam and gpuFV read
+# (beamWeldFoam.C constructor; gpuFV session/beamWeldFoamModule.H and
+# incompressibleVoFModule.C). MELTING in fvSolution has no material
+# constants (only corrector controls and the heat source).
+[materials]
+phase_files = ["constant/physicalProperties.phase1", "constant/physicalProperties.phase2"]
+phase_labels = ["Phase 1 (metal)", "Phase 2 (gas)"]
+interface_file = "constant/phaseProperties"
+
+[[materials.phase]]
+key = "rho"
+label = "Density"
+unit = "kg/m³"
+
+[[materials.phase]]
+key = "nu"
+label = "Kinematic viscosity"
+unit = "m²/s"
+help = "viscosityModel constant (the only model gpuFV supports)."
+
+[[materials.phase]]
+key = "cp"
+label = "Specific heat, liquid"
+unit = "J/(kg·K)"
+
+[[materials.phase]]
+key = "cpsolid"
+label = "Specific heat, solid"
+unit = "J/(kg·K)"
+default_from = "cp"
+
+[[materials.phase]]
+key = "kappa"
+label = "Thermal conductivity, liquid"
+unit = "W/(m·K)"
+
+[[materials.phase]]
+key = "kappasolid"
+label = "Thermal conductivity, solid"
+unit = "W/(m·K)"
+default_from = "kappa"
+
+[[materials.phase]]
+key = "Tsolidus"
+label = "Solidus temperature"
+unit = "K"
+
+[[materials.phase]]
+key = "Tliquidus"
+label = "Liquidus temperature"
+unit = "K"
+
+[[materials.phase]]
+key = "LatentHeat"
+label = "Latent heat of fusion"
+unit = "J/kg"
+
+[[materials.phase]]
+key = "beta"
+label = "Thermal expansion coefficient"
+unit = "1/K"
+help = "Boussinesq buoyancy."
+
+[[materials.interface]]
+key = "sigma"
+label = "Surface tension"
+unit = "N/m"
+
+[[materials.interface]]
+key = "dsigmadT"
+label = "Surface tension temperature coefficient"
+unit = "N/(m·K)"
+help = "Marangoni coefficient dsigma/dT."
+
+[[materials.interface]]
+key = "p0"
+label = "Ambient pressure"
+unit = "Pa"
+help = "Used by the recoil (vapour) pressure model."
+
+[[materials.interface]]
+key = "Tvap"
+label = "Vaporisation temperature"
+unit = "K"
+
+[[materials.interface]]
+key = "Mm"
+label = "Molar mass"
+unit = "kg/mol"
+
+[[materials.interface]]
+key = "LatentHeatVap"
+label = "Latent heat of vaporisation"
+unit = "J/kg"
 
 # ---------------------------------------------------------------------------
 # Log patterns (Python regular expressions with named groups), matched per
@@ -368,9 +586,9 @@ id = "HS_c"
 group = "heat_source"
 file = "system/fvSolution"
 path = "MELTING/HS_c"
-label = "Penetration depth c"
+label = "HS_c (not used)"
 unit = "m"
-help = "Heat-source depth parameter (HS_c)."
+help = "HS_c is in the tutorial's MELTING dictionary but neither beamWeldFoam (heatSource.C) nor gpuFV reads it."
 
 [[settings]]
 id = "HS_bg"

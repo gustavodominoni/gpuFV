@@ -1,0 +1,779 @@
+"""Geometry & mesh of a single-block blockMesh case.
+
+Reads system/blockMeshDict and system/setFieldsDict into small models whose
+numbers keep their exact character spans, so an edit replaces only the
+digits that change (comments, alignment and the boundary section stay byte
+for byte). Only one axis-aligned hex block, with local axes along +x, +y,
++z and plain simpleGrading, is editable: that is what gpuFV's structured
+fast path and the heat-source columns (rays along y) need. Anything else is
+reported read-only with the reason.
+
+Also here: the derived estimates (cell sizes, GPU memory, time step, cost)
+and the beam-path checks. The beam model is beamWeldFoam's heatSource.C
+(and gpuFV's EngineBeam.cu, which reproduces it):
+
+    zc(t)   = HS_velocity*t + HS_lg
+    xc(t)   = HS_bg + Oscillation_Amplitude*cos(2*pi*Oscillation_Frequency*t)
+    focnow  = focY - foc_shift_vel*(t - tshift)       (t > tshift, else focY)
+    w(y)    = HS_a*sqrt(1 + ((y - focnow)/Y_R)^2)
+    I       = 2*Q/(pi*w^2) * exp(-2*((x - xc)^2 + (z - zc)^2)/w^2)
+
+deposited, per (x, z) column, in the lowest-y cell whose alpha.phase1 is
+above HS_deposition_cutoff: the beam enters from the y-min side.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .foamdict import FoamDict
+
+MM = 1e-3
+AXES = "xyz"
+# hex vertex order (OpenFOAM): local (i, j, k) corner of each of the 8 vertices
+CORNERS = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
+
+
+# -- tokens with spans ------------------------------------------------------------
+
+@dataclass
+class Tok:
+    kind: str      # "p" punctuation ( ) { } ;   "n" number   "w" word
+    text: str
+    start: int
+    end: int
+
+    @property
+    def value(self) -> float:
+        return float(self.text)
+
+
+def tokens(text: str, start: int = 0, end: int | None = None) -> list[Tok]:
+    """Tokens of text[start:end], comments skipped, absolute offsets."""
+    end = len(text) if end is None else end
+    out: list[Tok] = []
+    i = start
+    while i < end:
+        c = text[i]
+        if c in " \t\r\n":
+            i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = end if j < 0 or j > end else j + 1
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = end if j < 0 or j > end else j + 2
+        elif c in "(){};":
+            out.append(Tok("p", c, i, i + 1))
+            i += 1
+        elif c == '"':
+            j = text.find('"', i + 1)
+            j = end if j < 0 or j >= end else j + 1
+            out.append(Tok("w", text[i:j], i, j))
+            i = j
+        else:
+            j = i
+            while j < end and text[j] not in " \t\r\n(){};\"" and not text.startswith("//", j) \
+                    and not text.startswith("/*", j):
+                j += 1
+            s = text[i:j]
+            try:
+                float(s)
+                kind = "n"
+            except ValueError:
+                kind = "w"
+            out.append(Tok(kind, s, i, j))
+            i = j
+    return out
+
+
+def strip_comments(text: str) -> str:
+    """Comments replaced by spaces (offsets kept)."""
+    def blank(m: re.Match[str]) -> str:
+        return re.sub(r"[^\n]", " ", m.group(0))
+    return re.sub(r"//[^\n]*|/\*.*?\*/", blank, text, flags=re.S)
+
+
+def fmt_num(v: float) -> str:
+    """Short, exact-enough spelling for a dictionary (12 significant digits)."""
+    if v == 0:
+        return "0"
+    r = round(v)
+    if abs(v - r) <= 1e-12 * max(1.0, abs(v)) and abs(r) < 1e15:
+        return str(int(r))
+    s = f"{v:.12g}"
+    if "e" in s:
+        mant, ex = s.split("e")
+        s = f"{mant}e{int(ex)}"
+    return s
+
+
+def _close(a: float, b: float, rel: float = 1e-10) -> bool:
+    return abs(a - b) <= rel * max(1.0, abs(a), abs(b))
+
+
+def _apply(text: str, repl: list[tuple[int, int, str]]) -> str:
+    for s, e, new in sorted(repl, key=lambda r: r[0], reverse=True):
+        text = text[:s] + new + text[e:]
+    return text
+
+
+# -- blockMeshDict -------------------------------------------------------------------
+
+@dataclass
+class Patch:
+    name: str
+    type: str
+    sides: list[str] = field(default_factory=list)    # e.g. ["y min"]
+
+
+@dataclass
+class BlockMesh:
+    text: str
+    path: Path | None = None
+    scale: float = 1.0
+    scale_key: str = ""
+    vertices: list[list[Tok]] = field(default_factory=list)
+    hex: list[int] = field(default_factory=list)
+    cells: list[Tok] = field(default_factory=list)
+    grading: list[Tok] = field(default_factory=list)
+    patches: list[Patch] = field(default_factory=list)
+    n_blocks: int = 0
+    reason: str = ""                  # '' = editable
+
+    @property
+    def editable(self) -> bool:
+        return not self.reason
+
+    @property
+    def valid(self) -> bool:
+        """The box geometry is known (editable implies valid)."""
+        return len(self.hex) == 8 and len(self.cells) == 3 and len(self.vertices) > max(self.hex, default=-1)
+
+    # geometry in metres / millimetres -----------------------------------------------
+    def _corner(self, i: int) -> list[float]:
+        return [t.value * self.scale for t in self.vertices[self.hex[i]]]
+
+    @property
+    def lo_m(self) -> list[float]:
+        return self._corner(0)
+
+    @property
+    def hi_m(self) -> list[float]:
+        return self._corner(6)
+
+    @property
+    def lo_mm(self) -> list[float]:
+        return [round(v / MM, 12) for v in self.lo_m]
+
+    @property
+    def hi_mm(self) -> list[float]:
+        return [round(v / MM, 12) for v in self.hi_m]
+
+    @property
+    def n(self) -> list[int]:
+        return [int(t.value) for t in self.cells]
+
+    @property
+    def grades(self) -> list[float]:
+        return [t.value for t in self.grading] if len(self.grading) == 3 else [1.0, 1.0, 1.0]
+
+    @property
+    def n_cells(self) -> int:
+        a, b, c = self.n
+        return a * b * c
+
+    def render(self, lo_mm: list[float], hi_mm: list[float], cells: list[int], grading: list[float]) -> str:
+        """The dictionary with new extents/cells/grading: only the numbers
+        that change are rewritten, in the file's own units."""
+        if not self.editable:
+            raise GeometryError(f"blockMeshDict is read-only here: {self.reason}")
+        validate_box(lo_mm, hi_mm, cells, grading)
+        repl: list[tuple[int, int, str]] = []
+        for i, corner in enumerate(CORNERS):
+            for a in range(3):
+                target = (hi_mm[a] if corner[a] else lo_mm[a]) * MM / self.scale
+                tok = self.vertices[self.hex[i]][a]
+                if not _close(tok.value, target):
+                    repl.append((tok.start, tok.end, fmt_num(target)))
+        for a in range(3):
+            if int(self.cells[a].value) != int(cells[a]):
+                repl.append((self.cells[a].start, self.cells[a].end, str(int(cells[a]))))
+            if not _close(self.grading[a].value, float(grading[a])):
+                repl.append((self.grading[a].start, self.grading[a].end, fmt_num(float(grading[a]))))
+        # a vertex shared by... (cannot be: 8 distinct labels) -> no overlapping spans
+        return _apply(self.text, repl)
+
+
+class GeometryError(ValueError):
+    pass
+
+
+def validate_box(lo_mm: list[float], hi_mm: list[float], cells: list[int], grading: list[float]) -> None:
+    for a in range(3):
+        if not (math.isfinite(lo_mm[a]) and math.isfinite(hi_mm[a])):
+            raise GeometryError(f"{AXES[a]}: not a number")
+        if hi_mm[a] <= lo_mm[a]:
+            raise GeometryError(f"{AXES[a]}: max must be larger than min")
+        if int(cells[a]) != cells[a] or int(cells[a]) < 1:
+            raise GeometryError(f"{AXES[a]}: cells must be a whole number >= 1")
+        if not (math.isfinite(grading[a]) and grading[a] > 0):
+            raise GeometryError(f"{AXES[a]}: grading must be a positive number")
+
+
+def _list_body(toks: list[Tok]) -> list[Tok] | None:
+    """Tokens inside an outer ( ... ), or None."""
+    if len(toks) < 2 or toks[0].text != "(" or toks[-1].text != ")":
+        return None
+    return toks[1:-1]
+
+
+def _groups(toks: list[Tok]) -> list[list[Tok]] | None:
+    """A flat sequence of ( a b c ) groups, or None if anything else is there."""
+    out: list[list[Tok]] = []
+    i = 0
+    while i < len(toks):
+        if toks[i].text != "(":
+            return None
+        j = i + 1
+        grp = []
+        while j < len(toks) and toks[j].text != ")":
+            if toks[j].kind != "n":
+                return None
+            grp.append(toks[j])
+            j += 1
+        if j >= len(toks):
+            return None
+        out.append(grp)
+        i = j + 1
+    return out
+
+
+def parse_blockmesh(text: str, path: Path | None = None) -> BlockMesh:
+    bm = BlockMesh(text=text, path=path)
+    fd = FoamDict(text)
+    reasons: list[str] = []
+
+    for key in ("convertToMeters", "scale"):
+        e = fd.find(key)
+        if e is not None and not e.is_block:
+            raw = fd.raw(e)
+            try:
+                bm.scale = float(raw)
+                bm.scale_key = key
+            except ValueError:
+                reasons.append(f"{key} is not a plain number ({raw})")
+            break
+
+    ve, be = fd.find("vertices"), fd.find("blocks")
+    if ve is None or be is None or ve.is_block or be.is_block:
+        bm.reason = "no vertices/blocks lists"
+        return bm
+
+    body = _list_body(tokens(text, ve.value_start, ve.value_end))
+    groups = _groups(body) if body is not None else None
+    if groups is None or any(len(g) != 3 for g in groups):
+        bm.reason = "the vertices use variables, #calc or named vertices"
+        return bm
+    bm.vertices = groups
+
+    body = _list_body(tokens(text, be.value_start, be.value_end))
+    if body is None:
+        bm.reason = "blocks list not understood"
+        return bm
+    bm.n_blocks = sum(1 for t in body if t.kind == "w" and t.text == "hex")
+    if bm.n_blocks != 1:
+        bm.reason = (f"{bm.n_blocks} blocks: gpuFV's structured fast path and the heat-source columns need "
+                     f"exactly one hex block")
+        return bm
+    i = next(k for k, t in enumerate(body) if t.text == "hex")
+    seq = body[i + 1:]
+
+    def take_group(k: int) -> tuple[list[Tok], int] | None:
+        if k >= len(seq) or seq[k].text != "(":
+            return None
+        j = k + 1
+        grp = []
+        while j < len(seq) and seq[j].text != ")":
+            if seq[j].text == "(":
+                return None          # nested: multi-section grading
+            grp.append(seq[j])
+            j += 1
+        return (grp, j + 1) if j < len(seq) else None
+
+    got = take_group(0)
+    if got is None or len(got[0]) != 8 or any(t.kind != "n" for t in got[0]):
+        bm.reason = "the hex vertex labels are not 8 numbers"
+        return bm
+    bm.hex = [int(t.value) for t in got[0]]
+    k = got[1]
+    if k < len(seq) and seq[k].kind == "w":
+        k += 1                   # optional zone name
+    got = take_group(k)
+    if got is None or len(got[0]) != 3 or any(t.kind != "n" for t in got[0]):
+        bm.reason = "the cell counts are not 3 numbers"
+        return bm
+    bm.cells = got[0]
+    k = got[1]
+    if max(bm.hex) >= len(bm.vertices) or min(bm.hex) < 0:
+        bm.reason = "a hex vertex label is out of range"
+        return bm
+    if k >= len(seq) or seq[k].text != "simpleGrading":
+        reasons.append(f"grading '{seq[k].text if k < len(seq) else '?'}' (only simpleGrading is editable)")
+    else:
+        got = take_group(k + 1)
+        if got is None or len(got[0]) != 3 or any(t.kind != "n" for t in got[0]):
+            reasons.append("multi-section or edge grading (only 3-number simpleGrading is editable)")
+        else:
+            bm.grading = got[0]
+            k = got[1]
+    if k < len(seq) and seq[k:] and any(t.text not in (")",) for t in seq[k:]) and not reasons:
+        reasons.append("extra entries after the hex block")
+
+    for key, what in (("edges", "curved edges"), ("mergePatchPairs", "merged patch pairs")):
+        e = fd.find(key)
+        if e is not None and not e.is_block:
+            b = _list_body(tokens(text, e.value_start, e.value_end))
+            if b:
+                reasons.append(f"the dictionary has {what}")
+
+    # axis-aligned box with local axes along +x, +y, +z
+    lo, hi = bm.lo_m, bm.hi_m
+    span = max(abs(hi[a] - lo[a]) for a in range(3)) or 1.0
+    aligned = all(hi[a] > lo[a] for a in range(3))
+    for i, corner in enumerate(CORNERS):
+        p = bm._corner(i)
+        for a in range(3):
+            if abs(p[a] - (hi[a] if corner[a] else lo[a])) > 1e-9 * span:
+                aligned = False
+    if not aligned:
+        reasons.append("the block is not an axis-aligned box with its local axes along +x, +y, +z")
+
+    bm.patches = _patches(text, fd, bm)
+    bm.reason = "; ".join(reasons)
+    return bm
+
+
+def _patches(text: str, fd: FoamDict, bm: BlockMesh) -> list[Patch]:
+    e = fd.find("boundary")
+    if e is None or e.is_block:
+        return []
+    clean = strip_comments(text[e.value_start:e.value_end])
+    out: list[Patch] = []
+    pos = {label: i for i, label in enumerate(bm.hex)}
+    for m in re.finditer(r"(\w[\w.:-]*)\s*\{([^{}]*)\}", clean):
+        name, body = m.group(1), m.group(2)
+        t = re.search(r"\btype\s+(\w+)\s*;", body)
+        sides: list[str] = []
+        for f in re.finditer(r"\(\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\)", body):
+            labels = [int(x) for x in f.groups()]
+            if all(lb in pos for lb in labels):
+                bits = [CORNERS[pos[lb]] for lb in labels]
+                for a in range(3):
+                    vals = {b[a] for b in bits}
+                    if len(vals) == 1:
+                        s = f"{AXES[a]} {'max' if vals.pop() else 'min'}"
+                        if s not in sides:
+                            sides.append(s)
+        out.append(Patch(name, t.group(1) if t else "?", sides))
+    return out
+
+
+def read_blockmesh(case: Path) -> BlockMesh | None:
+    p = case / "system" / "blockMeshDict"
+    try:
+        return parse_blockmesh(p.read_bytes().decode("latin-1"), p)
+    except OSError:
+        return None
+
+
+# -- setFieldsDict -------------------------------------------------------------------
+
+@dataclass
+class SetBox:
+    index: int                 # region number in the regions list
+    lo: list[Tok]
+    hi: list[Tok]
+    values: str                # fieldValues, e.g. "volScalarFieldValue alpha.phase1 1.0"
+
+    @property
+    def lo_m(self) -> list[float]:
+        return [t.value for t in self.lo]
+
+    @property
+    def hi_m(self) -> list[float]:
+        return [t.value for t in self.hi]
+
+
+@dataclass
+class SetFields:
+    text: str
+    path: Path | None = None
+    defaults: str = ""
+    boxes: list[SetBox] = field(default_factory=list)
+    others: list[str] = field(default_factory=list)     # regions shown read-only
+    reason: str = ""
+
+    def render(self, boxes_m: dict[int, tuple[list[float], list[float]]]) -> str:
+        """New box corners in metres (setFields uses mesh coordinates, no
+        convertToMeters); unchanged numbers keep their spelling."""
+        repl: list[tuple[int, int, str]] = []
+        for b in self.boxes:
+            if b.index not in boxes_m:
+                continue
+            lo, hi = boxes_m[b.index]
+            for a in range(3):
+                if not (math.isfinite(lo[a]) and math.isfinite(hi[a])) or hi[a] <= lo[a]:
+                    raise GeometryError(f"plate box {AXES[a]}: max must be larger than min")
+                for tok, v in ((b.lo[a], lo[a]), (b.hi[a], hi[a])):
+                    if not _close(tok.value, v):
+                        repl.append((tok.start, tok.end, fmt_num(v)))
+        return _apply(self.text, repl)
+
+
+def _squash(s: str) -> str:
+    return " ".join(strip_comments(s).replace("(", " ( ").replace(")", " ) ").split()).replace("( ", "(")\
+        .replace(" )", ")")
+
+
+def parse_setfields(text: str, path: Path | None = None) -> SetFields:
+    sf = SetFields(text=text, path=path)
+    fd = FoamDict(text)
+    d = fd.find("defaultFieldValues")
+    if d is not None and not d.is_block:
+        sf.defaults = _squash(fd.raw(d)).strip("()").strip()
+    r = fd.find("regions")
+    if r is None or r.is_block:
+        sf.reason = "no regions list"
+        return sf
+    body = _list_body(tokens(text, r.value_start, r.value_end))
+    if body is None:
+        sf.reason = "regions list not understood"
+        return sf
+    i = 0
+    index = 0
+    while i < len(body):
+        t = body[i]
+        if t.kind == "w" and i + 1 < len(body) and body[i + 1].text == "{":
+            depth = 0
+            j = i + 1
+            while j < len(body):
+                if body[j].text == "{":
+                    depth += 1
+                elif body[j].text == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            inner = body[i + 2:j]
+            box = _box_of(inner) if t.text == "boxToCell" else None
+            fv = _field_values(inner)
+            if box is not None:
+                sf.boxes.append(SetBox(index, box[0], box[1], fv))
+            else:
+                sf.others.append(f"{t.text}" + (f" ({fv})" if fv else "") + " (read-only here)")
+            index += 1
+            i = j + 1
+        else:
+            i += 1
+    return sf
+
+
+def _box_of(toks: list[Tok]) -> tuple[list[Tok], list[Tok]] | None:
+    for k, t in enumerate(toks):
+        if t.kind == "w" and t.text == "box":
+            seq = toks[k + 1:k + 11]
+            if (len(seq) == 10 and seq[0].text == "(" and seq[4].text == ")" and seq[5].text == "("
+                    and seq[9].text == ")" and all(x.kind == "n" for x in seq[1:4] + seq[6:9])):
+                return seq[1:4], seq[6:9]
+            return None
+    return None
+
+
+def _field_values(toks: list[Tok]) -> str:
+    for k, t in enumerate(toks):
+        if t.text == "fieldValues" and k + 1 < len(toks) and toks[k + 1].text == "(":
+            depth, j = 0, k + 1
+            parts = []
+            while j < len(toks):
+                if toks[j].text == "(":
+                    depth += 1
+                elif toks[j].text == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                if j > k + 1:
+                    parts.append(toks[j].text)
+                j += 1
+            return " ".join(parts)
+    return ""
+
+
+def read_setfields(case: Path) -> SetFields | None:
+    p = case / "system" / "setFieldsDict"
+    try:
+        return parse_setfields(p.read_bytes().decode("latin-1"), p)
+    except OSError:
+        return None
+
+
+def unbounded_axes(lo_m: list[float], hi_m: list[float], dom_lo_m: list[float], dom_hi_m: list[float]) -> list[bool]:
+    """Axes along which a setFields box extends beyond the domain on both
+    sides (e.g. +-85 m): kept as they are by the editor."""
+    out = []
+    for a in range(3):
+        span = dom_hi_m[a] - dom_lo_m[a]
+        out.append(lo_m[a] < dom_lo_m[a] - 1e-9 * span and hi_m[a] > dom_hi_m[a] + 1e-9 * span)
+    return out
+
+
+# -- cell sizes and estimates ----------------------------------------------------------
+
+def axis_edges(lo: float, hi: float, n: int, grading: float = 1.0) -> np.ndarray:
+    """Cell edges of a simpleGrading axis (grading = last/first cell size)."""
+    n = max(1, int(n))
+    if n == 1 or _close(grading, 1.0, 1e-12):
+        return np.linspace(lo, hi, n + 1)
+    q = grading ** (1.0 / (n - 1))
+    sizes = q ** np.arange(n)
+    sizes = sizes / sizes.sum() * (hi - lo)
+    return np.concatenate([[lo], lo + np.cumsum(sizes)])
+
+
+def axis_sizes(lo: float, hi: float, n: int, grading: float = 1.0) -> tuple[float, float]:
+    """(smallest, largest) cell size along an axis."""
+    d = np.diff(axis_edges(lo, hi, n, grading))
+    return float(d.min()), float(d.max())
+
+
+def cells_in_box(lo: list[float], hi: list[float], n: list[int], grading: list[float],
+                 blo: list[float], bhi: list[float]) -> int:
+    """Number of cells whose centre is inside a box (what boxToCell selects)."""
+    count = 1
+    for a in range(3):
+        e = axis_edges(lo[a], hi[a], n[a], grading[a])
+        c = (e[:-1] + e[1:]) / 2
+        tol = 1e-12 * max(1.0, abs(hi[a] - lo[a]))
+        count *= int(np.count_nonzero((c >= blo[a] - tol) & (c <= bhi[a] + tol)))
+    return count
+
+
+@dataclass
+class DtModel:
+    """Courant-limited time step proportional to the smallest cell size,
+    capped by maxDeltaT: dt(h) = min(k*h, max_dt)."""
+    k: float                    # [s/m]
+    max_dt: float | None
+    basis: str
+    measured: bool = False
+
+    def dt(self, h: float) -> float:
+        v = self.k * h
+        return min(v, self.max_dt) if self.max_dt else v
+
+
+def dt_model(steps: list[tuple[float, float | None, float | None]], h_src: float, *, max_dt: float | None,
+             max_co: float | None, max_alpha_co: float | None, ref_dt: float, ref_h: float,
+             where: str = "") -> DtModel:
+    """steps: (delta_t, courant_max, alpha_courant_max) of the source run.
+    Each step's Courant-limited dt is delta_t*min(maxCo/Co, maxAlphaCo/aCo);
+    their median gives k = dt_lim/h_src. Without steps: the reference."""
+    lims = []
+    for dt, co, aco in steps:
+        if not dt or dt <= 0:
+            continue
+        f = math.inf
+        if co and co > 0 and max_co:
+            f = min(f, max_co / co)
+        if aco and aco > 0 and max_alpha_co:
+            f = min(f, max_alpha_co / aco)
+        if math.isfinite(f):
+            lims.append(dt * f)
+    if len(lims) >= 5 and h_src > 0:
+        lim = float(np.median(lims))
+        return DtModel(lim / h_src, max_dt, f"measured in {where or 'the source run'}: Courant-limited "
+                       f"time step {lim:.3g} s at {h_src / MM * 1e3:.1f} µm cells (median of {len(lims)} steps)",
+                       True)
+    return DtModel(ref_dt / ref_h, max_dt, f"no steps in the source case: gpuFV reference run ({ref_dt:.3g} s at "
+                   f"{ref_h / MM * 1e3:.1f} µm cells)")
+
+
+@dataclass
+class Estimate:
+    cells: int
+    size_min: list[float]          # smallest cell per axis [m]
+    size_max: list[float]
+    h_min: float
+    gpu_bytes: float
+    gpu_total_bytes: float
+    dt: float
+    dt_src: float
+    cells_ratio: float
+    cost_ratio: float              # GPU time per simulated second, new / source
+    s_per_step: float | None       # when the source has a measured rate
+    gpu_level: str                 # "", "warn", "crit"
+
+
+def estimate(lo_m: list[float], hi_m: list[float], n: list[int], grading: list[float], *, src_cells: int,
+             src_h: float, dtm: DtModel, bytes_per_cell: float, gpu_total_bytes: float, warn_cells: int,
+             src_s_per_step: float | None = None) -> Estimate:
+    smin, smax = [], []
+    for a in range(3):
+        a0, a1 = axis_sizes(lo_m[a], hi_m[a], n[a], grading[a])
+        smin.append(a0)
+        smax.append(a1)
+    cells = int(n[0]) * int(n[1]) * int(n[2])
+    h = min(smin)
+    dt_new, dt_src = dtm.dt(h), dtm.dt(src_h)
+    ratio = cells / src_cells if src_cells else math.nan
+    cost = ratio * (dt_src / dt_new) if dt_new > 0 else math.inf
+    mem = cells * bytes_per_cell
+    level = "crit" if mem > 0.9 * gpu_total_bytes else ("warn" if cells > warn_cells else "")
+    sps = src_s_per_step * ratio if src_s_per_step else None
+    return Estimate(cells, smin, smax, h, mem, gpu_total_bytes, dt_new, dt_src, ratio, cost, sps, level)
+
+
+# -- the beam --------------------------------------------------------------------------
+
+@dataclass
+class Beam:
+    Q: float = 0.0
+    a: float = 0.0
+    bg: float = 0.0
+    lg: float = 0.0
+    velocity: float = 0.0
+    amp: float = 0.0
+    freq: float = 0.0
+    focY: float = 0.0
+    Y_R: float = 1.0
+    foc_shift_vel: float = 0.0
+    tshift: float = math.inf
+    missing: list[str] = field(default_factory=list)
+
+    KEYS = {"Q": "HS_Q", "a": "HS_a", "bg": "HS_bg", "lg": "HS_lg", "velocity": "HS_velocity",
+            "amp": "Oscillation_Amplitude", "freq": "Oscillation_Frequency", "focY": "focY", "Y_R": "Y_R",
+            "foc_shift_vel": "foc_shift_vel", "tshift": "tshift"}
+
+    @classmethod
+    def from_values(cls, get: Callable[[str], float | None]) -> "Beam":
+        """get(key) -> MELTING/<key> value (pending edits included)."""
+        b = cls()
+        for attr, key in cls.KEYS.items():
+            v = get(key)
+            if v is None:
+                b.missing.append(key)
+            else:
+                setattr(b, attr, v)
+        return b
+
+    def zc(self, t: float) -> float:
+        return self.velocity * t + self.lg
+
+    def x_range(self) -> tuple[float, float]:
+        return self.bg - abs(self.amp), self.bg + abs(self.amp)
+
+    def focus(self, t: float) -> float:
+        return self.focY - self.foc_shift_vel * (t - self.tshift) if t > self.tshift else self.focY
+
+    def radius(self, y: float, t: float = 0.0) -> float:
+        yr = self.Y_R if self.Y_R else 1e300
+        return self.a * math.sqrt(1.0 + ((y - self.focus(t)) / yr) ** 2)
+
+
+@dataclass
+class Check:
+    level: str        # "ok", "info", "warn", "crit"
+    text: str
+
+
+def plate_span(lo_m: list[float], hi_m: list[float], boxes: list[tuple[list[float], list[float]]],
+               axis: int = 1) -> tuple[float, float] | None:
+    """The metal's extent along an axis inside the domain (union of the boxes' clipped ranges)."""
+    spans = []
+    for blo, bhi in boxes:
+        a, b = max(blo[axis], lo_m[axis]), min(bhi[axis], hi_m[axis])
+        if b > a and all(min(bhi[k], hi_m[k]) > max(blo[k], lo_m[k]) for k in range(3)):
+            spans.append((a, b))
+    if not spans:
+        return None
+    return min(s[0] for s in spans), max(s[1] for s in spans)
+
+
+def beam_checks(lo_m: list[float], hi_m: list[float], n: list[int], grading: list[float],
+                boxes: list[tuple[list[float], list[float]]], beam: Beam, end_time: float | None, *,
+                src_lo_m: list[float] | None = None, src_hi_m: list[float] | None = None) -> list[Check]:
+    """Does the beam path, its focus and the plate still fit the domain?"""
+    out: list[Check] = []
+    mm = lambda v: f"{v / MM:.4g} mm"  # noqa: E731
+    if beam.missing:
+        out.append(Check("warn", "MELTING is missing " + ", ".join(beam.missing) + ": beam checks are partial"))
+    # z path
+    if beam.velocity or beam.lg:
+        z0 = beam.zc(0.0)
+        if not lo_m[2] <= z0 <= hi_m[2]:
+            out.append(Check("crit", f"The beam starts outside the domain: z = {mm(z0)} at t = 0 "
+                                     f"(domain z {mm(lo_m[2])} … {mm(hi_m[2])})."))
+        if end_time:
+            z1 = beam.zc(end_time)
+            if z1 > hi_m[2] * (1 + 1e-9) + 1e-12 and beam.velocity > 0:
+                t_exit = (hi_m[2] - beam.lg) / beam.velocity
+                out.append(Check("warn", f"The beam centre leaves the domain at t = {t_exit * 1e3:.4g} ms "
+                                         f"(z = {mm(hi_m[2])}); endTime is {end_time * 1e3:.4g} ms (z = {mm(z1)})."))
+            elif z1 < lo_m[2] * (1 + 1e-9) - 1e-12 and beam.velocity < 0:
+                out.append(Check("warn", f"The beam centre leaves the domain at z = {mm(lo_m[2])} before endTime."))
+            else:
+                out.append(Check("ok", f"Beam path z = {mm(z0)} → {mm(z1)} over 0 … {end_time * 1e3:.4g} ms stays "
+                                       f"in the domain."))
+    # x position and spot size
+    x0, x1 = beam.x_range()
+    if x0 < lo_m[0] or x1 > hi_m[0]:
+        out.append(Check("crit", f"The beam axis x = {mm(x0)}" + (f" … {mm(x1)}" if x1 != x0 else "")
+                         + f" is outside the domain x {mm(lo_m[0])} … {mm(hi_m[0])}."))
+    elif beam.a and (x0 - 2 * beam.a < lo_m[0] or x1 + 2 * beam.a > hi_m[0]):
+        out.append(Check("info", f"The beam spot (2·HS_a = {mm(2 * beam.a)}) reaches an x boundary."))
+    # plate
+    span = plate_span(lo_m, hi_m, boxes)
+    dy = (hi_m[1] - lo_m[1]) / max(1, n[1])
+    if not boxes:
+        out.append(Check("warn", "No editable plate box in setFieldsDict: the metal region is not checked."))
+    elif span is None:
+        out.append(Check("crit", "No metal: the setFields box does not overlap the domain."))
+    else:
+        top, bottom = span
+        gas = top - lo_m[1]
+        edges = axis_edges(lo_m[1], hi_m[1], n[1], grading[1])
+        centres = (edges[:-1] + edges[1:]) / 2
+        n_plate = int(np.count_nonzero((centres >= top) & (centres <= bottom)))
+        n_gas = int(np.count_nonzero(centres < top))
+        if gas <= 1e-12:
+            out.append(Check("warn", "No gas layer above the plate: the beam would enter directly in metal "
+                                     "(the beam comes from the y-min side)."))
+        elif n_gas < 3:
+            out.append(Check("warn", f"Only {n_gas} cell(s) of gas above the plate ({mm(gas)})."))
+        if n_plate < 4:
+            out.append(Check("warn", f"Only {n_plate} cell(s) across the plate thickness ({mm(bottom - top)})."))
+        if bottom < hi_m[1] - 1e-9 * (hi_m[1] - lo_m[1]):
+            out.append(Check("warn", f"The plate does not reach the y-max wall: {mm(hi_m[1] - bottom)} of gas "
+                                     f"below it."))
+        if gas > 1e-12 and n_gas >= 3 and n_plate >= 4:
+            out.append(Check("ok", f"Plate y = {mm(top)} … {mm(bottom)}: {n_plate} cells thick, {n_gas} gas cells "
+                                   f"above it (cell height {mm(dy)} if uniform)."))
+        # focus and spot at the surface
+        if beam.a:
+            w = beam.radius(top)
+            inside = lo_m[1] <= beam.focY <= hi_m[1]
+            was_inside = (src_lo_m is not None and src_hi_m is not None
+                          and src_lo_m[1] <= beam.focY <= src_hi_m[1])
+            if was_inside and not inside:
+                out.append(Check("warn", f"The focal plane y = {mm(beam.focY)} was inside the source domain and is "
+                                         f"no longer inside this one."))
+            where = "inside" if inside else "outside"
+            out.append(Check("info", f"Focal plane y = {mm(beam.focY)} ({where} the domain); spot radius at the "
+                                     f"plate surface {mm(w)} = {w / beam.a:.4g} × HS_a (Y_R = {mm(beam.Y_R)})."))
+    return out

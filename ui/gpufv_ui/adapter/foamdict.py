@@ -176,20 +176,65 @@ def parse_entries(text: str) -> list[Entry]:
     return entries
 
 
-class FoamDict:
-    """A dictionary file's text plus its entry index."""
+_FORMAT_RX = re.compile(rb"\bformat\s+(\w+)\s*;")
+_LIST_RX = re.compile(rb"nonuniform\s+List<\w+>\s*(\d+)\s*\(")
+_BOUNDARY_RX = re.compile(r"(?m)^[ \t]*boundaryField\b")
 
-    def __init__(self, text: str, path: Path | None = None) -> None:
+
+def has_binary_data(data: bytes) -> bool:
+    """True when a file holds raw binary list data (format binary and a
+    non-empty `nonuniform List<T> N (`). A binary-format header alone, with
+    uniform values only, is still plain text."""
+    m = _FORMAT_RX.search(data[:4096])
+    if not m or m.group(1).lower() != b"binary":
+        return False
+    return any(int(x.group(1)) > 0 for x in _LIST_RX.finditer(data))
+
+
+class FoamDict:
+    """A dictionary file's text plus its entry index.
+
+    `start` limits parsing (and so editing) to text[start:]; the text before
+    it is kept byte for byte. Field files use it to skip the internalField
+    data and index only boundaryField."""
+
+    def __init__(self, text: str, path: Path | None = None, *, start: int = 0) -> None:
         self.original = text
         self.text = text
         self.path = path
-        self.entries = parse_entries(text)
+        self.start = max(0, start)
+        self.entries = self._parse()
+
+    def _parse(self) -> list[Entry]:
+        if not self.start:
+            return parse_entries(self.text)
+        s = self.start
+        out = parse_entries(self.text[s:])
+        for e in out:
+            e.key_start += s
+            for a in ("value_start", "value_end", "block_open", "block_close"):
+                v = getattr(e, a)
+                if v >= 0:
+                    setattr(e, a, v + s)
+        return out
 
     @classmethod
     def from_file(cls, path: str | os.PathLike[str]) -> "FoamDict":
         p = Path(path)
         # latin-1 round-trips every byte, so saving never alters encoding
         return cls(p.read_bytes().decode("latin-1"), p)
+
+    @classmethod
+    def for_field(cls, path: str | os.PathLike[str]) -> "FoamDict":
+        """A volume-field file opened for boundaryField edits. Raises
+        DictEditError for files with binary data (never edited)."""
+        p = Path(path)
+        data = p.read_bytes()
+        if has_binary_data(data):
+            raise DictEditError(f"{p.parent.name}/{p.name} holds binary data: the UI does not edit it")
+        text = data.decode("latin-1")
+        m = _BOUNDARY_RX.search(text)
+        return cls(text, p, start=m.start() if m else 0)
 
     # -- lookup -------------------------------------------------------------
     def _children(self, parent: tuple[str, ...]) -> list[Entry]:
@@ -285,7 +330,30 @@ class FoamDict:
             if not insert_missing:
                 raise DictEditError(f"{path} not found")
             self._insert(path, v)
-        self.entries = parse_entries(self.text)
+        self.entries = self._parse()
+
+    def remove(self, path: str) -> bool:
+        """Removes one entry (its whole line when nothing else is on it).
+        Returns False when the entry does not exist."""
+        e = self.find(path)
+        if e is None:
+            return False
+        if e.is_block:
+            raise DictEditError(f"{path} is a block: not removed")
+        t = self.text
+        k = e.value_end
+        while k < len(t) and t[k] in " \t":
+            k += 1
+        end = k + 1 if k < len(t) and t[k] == ";" else e.value_end
+        ls = t.rfind("\n", 0, e.key_start) + 1
+        le = self._line_end(end)
+        if t[ls:e.key_start].strip() == "" and t[end:le].strip() == "":
+            s, stop = ls, le
+        else:
+            s, stop = e.key_start, end
+        self.text = t[:s] + t[stop:]
+        self.entries = self._parse()
+        return True
 
     def _insert(self, path: str, value: str) -> None:
         parts = [p for p in path.split("/") if p]
@@ -334,10 +402,20 @@ class FoamDict:
         return self.text != self.original
 
     def diff(self, name: str = "") -> str:
-        a = self.original.splitlines(keepends=True)
-        b = self.text.splitlines(keepends=True)
         label = name or (str(self.path) if self.path else "dictionary")
-        return "".join(difflib.unified_diff(a, b, f"a/{label}", f"b/{label}", n=2))
+        # Only the indexed part can change: diff that (fast on big fields),
+        # with the hunk line numbers shifted to whole-file numbers
+        s = self.text.rfind("\n", 0, self.start) + 1 if self.start else 0
+        a = self.original[s:].splitlines(keepends=True)
+        b = self.text[s:].splitlines(keepends=True)
+        out = "".join(difflib.unified_diff(a, b, f"a/{label}", f"b/{label}", n=2))
+        if s:
+            off = self.text.count("\n", 0, s)
+
+            def shift(m: re.Match[str]) -> str:
+                return f"@@ -{int(m.group(1)) + off}{m.group(2) or ''} +{int(m.group(3)) + off}{m.group(4) or ''} @@"
+            out = re.sub(r"^@@ -(\d+)(,\d+)? \+(\d+)(,\d+)? @@", shift, out, flags=re.M)
+        return out
 
     def save(self, path: str | os.PathLike[str] | None = None) -> None:
         """Atomic write (temp file + rename) keeping the file mode."""

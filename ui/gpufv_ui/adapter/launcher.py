@@ -27,7 +27,7 @@ from pathlib import Path
 
 from ..config import Config
 from .cases import is_case, readonly_reason
-from .fields import time_dirs
+from .fields import is_time_name, time_dirs
 from .foamdict import DictEditError, FoamDict
 from .processes import SolverProcess, processes_by_case
 
@@ -132,9 +132,20 @@ def env_from_run_sh(case: Path, cfg: Config) -> dict[str, str]:
 
 @dataclass
 class Edit:
-    file: str      # relative to the case, e.g. system/fvSolution
-    path: str      # dictionary path, e.g. MELTING/HS_Q
-    value: str
+    file: str            # relative to the case, e.g. system/fvSolution
+    path: str            # dictionary path, e.g. MELTING/HS_Q
+    value: str | None    # None removes the entry (boundary-condition type changes)
+
+
+def is_field_file(rel: str) -> bool:
+    """initial/<field> or <time>/<field>: edited in boundaryField only."""
+    first = rel.split("/", 1)[0]
+    return first == "initial" or is_time_name(first)
+
+
+def open_dict(case: Path, rel: str) -> FoamDict:
+    p = case / rel
+    return FoamDict.for_field(p) if is_field_file(rel) else FoamDict.from_file(p)
 
 
 def apply_edits(case: Path, edits: list[Edit], *, save: bool = True) -> dict[str, FoamDict]:
@@ -143,13 +154,39 @@ def apply_edits(case: Path, edits: list[Edit], *, save: bool = True) -> dict[str
     docs: dict[str, FoamDict] = {}
     for e in edits:
         if e.file not in docs:
-            docs[e.file] = FoamDict.from_file(case / e.file)
-        docs[e.file].set(e.path, e.value)
+            docs[e.file] = open_dict(case, e.file)
+        if e.value is None:
+            docs[e.file].remove(e.path)
+        else:
+            docs[e.file].set(e.path, e.value)
     if save:
         for d in docs.values():
             if d.changed:
                 d.save()
     return docs
+
+
+def finish_new_case(dest: Path, cfg: Config, *, source: Path, start_time: str, edits: list[Edit] | None,
+                    env: dict[str, str] | None, note: str = "", extra: dict | None = None) -> list[str]:
+    """The common end of every case the UI creates: startFrom latestTime,
+    a .foam stub, run.sh and .gpufv-ui/origin.json."""
+    log: list[str] = []
+    cd = FoamDict.from_file(dest / "system" / "controlDict")
+    if (cd.get("startFrom") or "") != "latestTime":
+        cd.set("startFrom", "latestTime")
+        cd.save()
+        log.append("controlDict: startFrom latestTime")
+    (dest / f"{dest.name}{cfg.get('files.foam_file_suffix', '.foam')}").touch()
+    run_sh = dest / str(cfg.get("files.run_script", "run.sh"))
+    run_sh.write_text(render_run_sh(dest, cfg, env))
+    run_sh.chmod(0o755)
+    meta = {"created": time.strftime("%Y-%m-%dT%H:%M:%S"), "source": str(source), "start_time": start_time,
+            "edits": [e.__dict__ for e in edits or []], "env": env or {}, "note": note, **(extra or {})}
+    ui_dir = dest / ".gpufv-ui"
+    ui_dir.mkdir(exist_ok=True)
+    (ui_dir / "origin.json").write_text(json.dumps(meta, indent=2))
+    log.append(f"wrote {run_sh.name} and .gpufv-ui/origin.json")
+    return log
 
 
 def create_run(source: Path, dest: Path, cfg: Config, *, start_time: str = "latest",
@@ -186,26 +223,12 @@ def create_run(source: Path, dest: Path, cfg: Config, *, start_time: str = "late
         for extra in ("initial",):
             if (source / extra).is_dir():
                 shutil.copytree(source / extra, dest / extra, symlinks=True)
-        # Fresh run: always resume from the copied time
-        cd = FoamDict.from_file(dest / "system" / "controlDict")
-        if (cd.get("startFrom") or "") != "latestTime":
-            cd.set("startFrom", "latestTime")
-            cd.save()
-            log.append("controlDict: startFrom latestTime")
         if edits:
             docs = apply_edits(dest, edits)
             for f, d in docs.items():
                 log.append(f"edited {f}:\n{d.diff(f)}")
-        (dest / f"{dest.name}{cfg.get('files.foam_file_suffix', '.foam')}").touch()
-        run_sh = dest / str(cfg.get("files.run_script", "run.sh"))
-        run_sh.write_text(render_run_sh(dest, cfg, env))
-        run_sh.chmod(0o755)
-        meta = {"created": time.strftime("%Y-%m-%dT%H:%M:%S"), "source": str(source), "start_time": tname,
-                "edits": [e.__dict__ for e in edits or []], "env": env or {}, "note": note}
-        ui_dir = dest / ".gpufv-ui"
-        ui_dir.mkdir()
-        (ui_dir / "origin.json").write_text(json.dumps(meta, indent=2))
-        log.append(f"wrote {run_sh.name} and .gpufv-ui/origin.json")
+        # Fresh run: always resume from the copied time
+        log += finish_new_case(dest, cfg, source=source, start_time=tname, edits=edits, env=env, note=note)
     except DictEditError as e:
         shutil.rmtree(dest, ignore_errors=True)
         raise LaunchError(f"edit refused: {e}") from e
@@ -329,6 +352,7 @@ def validate_new_name(name: str) -> str:
     return n
 
 
-__all__ = ["ActionResult", "Edit", "LaunchError", "DictEditError", "apply_edits", "create_run", "render_run_sh",
+__all__ = ["ActionResult", "Edit", "LaunchError", "DictEditError", "apply_edits", "create_run", "finish_new_case",
+           "is_field_file", "open_dict", "render_run_sh",
            "launch_commands", "start", "stop", "send_command", "check_can_start", "env_from_run_sh",
            "snapshot_commands", "validate_new_name"]

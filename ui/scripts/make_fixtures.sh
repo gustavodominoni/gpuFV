@@ -28,6 +28,9 @@ d["fields"] = d.get("fields", [])[:2]
 json.dump(d, open(sys.argv[2], "w"), indent=2)
 EOF
 cp "$RUN/log.run" "$FX/log.run"
-for f in controlDict fvSolution blockMeshDict; do cp "$CASE/system/$f" "$FX/$f"; done
-cp "$CASE/constant/physicalProperties.phase1" "$FX/physicalProperties.phase1"
+for f in controlDict fvSolution fvSchemes blockMeshDict setFieldsDict; do cp "$CASE/system/$f" "$FX/$f"; done
+for f in physicalProperties.phase1 physicalProperties.phase2 phaseProperties; do cp "$CASE/constant/$f" "$FX/$f"; done
+# Start-time field templates (plain text) for the boundary-condition editor
+mkdir -p "$FX/initial"
+cp "$CASE"/initial/* "$FX/initial/"
 ls -la "$FX"

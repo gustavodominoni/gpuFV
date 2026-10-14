@@ -109,6 +109,21 @@ DEFAULTS: dict[str, Any] = {
         },
         "markers": {"step": "\nTime = ", "loop_start": "\nStarting time loop"},
     },
+    "mesh": {
+        "env_script": "/opt/openfoam13/etc/bashrc",
+        "block_mesh": "blockMesh -case {case}",
+        "set_fields": "setFields -case {case}",
+        "check_mesh": "checkMesh -case {case}",
+        "timeout_seconds": 900,
+        "nice": 10,
+        "max_cells": 20_000_000,
+        "estimate": {"gpu_bytes_per_cell": 5760.0, "gpu_memory_mib": 8192, "warn_cells": 3_000_000,
+                     "ref_courant_dt": 2.16e-7, "ref_min_cell_m": 3.3333e-5},
+    },
+    "boundary": {"fields": [], "types": []},
+    "materials": {"phase_files": ["constant/physicalProperties.phase1", "constant/physicalProperties.phase2"],
+                  "phase_labels": ["Phase 1", "Phase 2"], "interface_file": "constant/phaseProperties",
+                  "phase": [], "interface": []},
     "settings": [],
     "presets": [],
     "env_options": [],
@@ -161,6 +176,15 @@ class EnvOption:
     name: str
     default: str
     help: str = ""
+
+
+@dataclass(frozen=True)
+class MaterialSpec:
+    key: str
+    label: str
+    unit: str = ""
+    help: str = ""
+    default_from: str = ""      # optional entry: the solver uses this key's value when it is absent
 
 
 @dataclass
@@ -228,6 +252,15 @@ class Config:
     def env_options(self) -> list[EnvOption]:
         return [EnvOption(str(e["name"]), str(e.get("default", "")), str(e.get("help", "")))
                 for e in self.get("env_options", []) or [] if isinstance(e, dict) and "name" in e]
+
+    def materials(self, section: str) -> list[MaterialSpec]:
+        """[[materials.phase]] or [[materials.interface]] entries."""
+        out = []
+        for m in self.get(f"materials.{section}", []) or []:
+            if isinstance(m, dict) and m.get("key"):
+                out.append(MaterialSpec(str(m["key"]), str(m.get("label", m["key"])), str(m.get("unit", "")),
+                                        str(m.get("help", "")), str(m.get("default_from", ""))))
+        return out
 
     @property
     def distro(self) -> str:

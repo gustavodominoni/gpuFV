@@ -15,7 +15,7 @@ from ..adapter.foamdict import FoamDict
 from ..adapter.meltpool import MeltCache, MeltMetrics
 from ..config import expand
 from . import actions, charts
-from .common import DASH, banner, button, code_block, esc, fnum, group, kv, plural, win_path
+from .common import DASH, banner, button, code_block, esc, fnum, group, kv, plural, text_input, win_path
 from .context import Ctx
 from .shell import register
 from .theme import COLORMAPS
@@ -264,6 +264,8 @@ def preview(ctx: Ctx) -> None:
         tnames = [n for _, n in times]
         if p.get("pv_case") != str(case):
             p.update(pv_case=str(case), pv_time=tnames[-1], pv_field=None, pv_plane="xy", pv_index=None)
+            if not p.get("pv_lock"):
+                p["pv_range"] = None
         with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
             ui.label("Time [s]")
             t_sel = ui.select(tnames, value=p.get("pv_time") if p.get("pv_time") in tnames else tnames[-1])\
@@ -277,19 +279,32 @@ def preview(ctx: Ctx) -> None:
             ui.label("Colours")
             cm_sel = ui.select(list(COLORMAPS), value=p.get("pv_cmap", list(COLORMAPS)[0]))\
                 .props("dense outlined options-dense").classes("gf-input").style("width:150px")
-            fix_cb = ui.checkbox("Fixed range", value=bool(p.get("pv_fixed"))).props("dense")
-            vmin_in = ui.input(value=str(p.get("pv_vmin", "")), placeholder="min")\
-                .props("dense outlined hide-bottom-space").classes("gf-input").style("width:64px")\
-                .tooltip("Minimum of the colour range (Enter to apply)")
-            vmax_in = ui.input(value=str(p.get("pv_vmax", "")), placeholder="max")\
-                .props("dense outlined hide-bottom-space").classes("gf-input").style("width:64px")\
-                .tooltip("Maximum of the colour range (Enter to apply)")
         with ui.row().classes("items-center no-wrap w-full").style("gap:8px"):
             pos_lbl = ui.label("").classes("gf-mono").style("min-width:170px")
             slider = ui.slider(min=0, max=1, step=1, value=0).props("dense label-always=false").style("flex:1")
             beam_btn = button("At beam", icon="my_location", tip="Move the plane to the beam centre at this time")
         info = ui.label("").classes("gf-muted")
-        box = ui.element("div").classes("gf-chart-box").style("flex:1;min-height:300px;overflow:auto")
+        with ui.row().classes("w-full no-wrap items-stretch").style("gap:6px;flex:1;min-height:300px"):
+            box = ui.element("div").classes("gf-chart-box").style("flex:1;min-width:0;overflow:auto")
+            with ui.element("div").classes("gf-group").style("width:172px;flex-shrink:0;align-self:flex-start"):
+                with ui.element("div").classes("gf-group-title"):
+                    ui.icon("palette").style("font-size:14px")
+                    ui.label("Colour range")
+                with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:5px"):
+                    ui.label("Max").classes("gf-muted")
+                    vmax_in = text_input("", placeholder="data max")
+                    ui.label("Min").classes("gf-muted")
+                    vmin_in = text_input("", placeholder="data min")
+                    for w in (vmin_in, vmax_in):
+                        w.tooltip("Enter to apply. Values outside the range take the end colours.")
+                    apply_btn = button("Apply range", icon="check", tip="Stretch the colours over [min, max]")
+                    reset_btn = button("Reset to data range", icon="restart_alt",
+                                       tip="Use the slice's own min/max (also: Enter on empty inputs)")
+                    lock_sw = ui.switch("Lock range", value=bool(p.get("pv_lock"))).props("dense")\
+                        .tooltip("Keep this range when the time, field or plane changes (to compare times)")
+                    range_note = ui.label("").classes("gf-note").style("white-space:pre-line")
+                    ui.label("Drag the colour-bar handles to rescale: the palette is stretched over the new range "
+                             "on release.").classes("gf-muted").style("font-size:10.5px")
 
     axis_of = {"xy": ("z", g.zc), "zy": ("x", g.xc), "zx": ("y", g.yc)}
 
@@ -333,11 +348,52 @@ def preview(ctx: Ctx) -> None:
 
     gen = [0]
 
+    def fmt_v(v: float) -> str:
+        return f"{v:.6g}"
+
+    def redraw() -> None:
+        ui.timer(0.01, draw, once=True)
+
+    def set_range(rng: list[float] | None) -> None:
+        p["pv_range"] = rng
+        redraw()
+
+    def apply_inputs(_=None) -> None:
+        a, b = (vmin_in.value or "").strip(), (vmax_in.value or "").strip()
+        if not a and not b:
+            set_range(None)
+            return
+        try:
+            lo = float(a) if a else float(p.get("pv_shown", [0, 1])[0])
+            hi = float(b) if b else float(p.get("pv_shown", [0, 1])[1])
+        except ValueError:
+            ui.notify("Colour range: enter numbers", type="warning")
+            return
+        if not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
+            ui.notify("Colour range: max must be larger than min", type="warning")
+            return
+        set_range([lo, hi])
+
+    def on_drag(e) -> None:
+        sel = (e.args or {}).get("selected") if isinstance(e.args, dict) else None
+        try:
+            lo, hi = float(sel[0]), float(sel[1])
+        except (TypeError, ValueError, IndexError):
+            return
+        if hi > lo:
+            set_range([float(f"{lo:.6g}"), float(f"{hi:.6g}")])
+
+    def on_lock(e) -> None:
+        p["pv_lock"] = bool(e.value)
+        if e.value and not p.get("pv_range") and p.get("pv_shown"):
+            p["pv_range"] = list(p["pv_shown"])     # lock what is on screen
+            redraw()
+
     async def draw() -> None:
         gen[0] += 1
         mine = gen[0]
         p.update(pv_time=t_sel.value, pv_field=f_sel.value, pv_plane=pl_sel.value, pv_cmap=cm_sel.value,
-                 pv_fixed=fix_cb.value, pv_vmin=vmin_in.value, pv_vmax=vmax_in.value, pv_index=int(slider.value or 0))
+                 pv_index=int(slider.value or 0))
         name, coords = axis_of[pl_sel.value]
         idx = int(slider.value or 0)
         unit = "mm" if g.source != "indices" else "cell"
@@ -370,14 +426,22 @@ def preview(ctx: Ctx) -> None:
         hname = {"xy": "x", "zy": "z", "zx": "z"}[pl_sel.value]
         vname = {"xy": "y", "zy": "y", "zx": "x"}[pl_sel.value]
         invert = vname == ctx.cfg.get("preview.depth_axis", "y")
-        vmin, vmax = float(np.nanmin(sl)), float(np.nanmax(sl))
-        if fix_cb.value:
-            try:
-                vmin, vmax = float(vmin_in.value), float(vmax_in.value)
-            except (TypeError, ValueError):
-                ui.notify("Fixed range: enter numeric minimum and maximum", type="warning")
-        if vmax <= vmin:
-            vmax = vmin + (abs(vmin) * 1e-6 or 1e-12)
+        dmin, dmax = charts.data_range(sl)
+        rng = p.get("pv_range")
+        custom = bool(rng)
+        vmin, vmax = (float(rng[0]), float(rng[1])) if custom else (dmin, dmax)
+        cl = charts.clamp_range(sl, vmin, vmax)
+        vmin, vmax = cl.lo, cl.hi
+        p["pv_shown"] = [vmin, vmax]
+        vmin_in.value, vmax_in.value = fmt_v(vmin), fmt_v(vmax)
+        notes = [("Custom range" + (" (locked)" if p.get("pv_lock") else "")) if custom else "Data range of the slice"]
+        if cl.above:
+            notes.append(f"▲ above max: {cl.above} cell{'s' if cl.above != 1 else ''} (up to {dmax:.5g})")
+        if cl.below:
+            notes.append(f"▼ below min: {cl.below} cell{'s' if cl.below != 1 else ''} (down to {dmin:.5g})")
+        if cl.above or cl.below:
+            notes.append("clamped to the end colours")
+        range_note.text = "\n".join(notes)
         lh = abs(hx[-1] - hx[0]) or 1.0
         lv = abs(vy[-1] - vy[0]) or 1.0
         s = min(820 / lh, 340 / lv)
@@ -388,31 +452,46 @@ def preview(ctx: Ctx) -> None:
                                       invert_y=invert, unit=u, field=f_sel.value, grid_px=(gw, gh))
         whole = vals
         info.text = (f"{f_sel.value} at t = {t_sel.value} s ({fd.fmt}{', uniform' if fd.uniform else ''}): slice "
-                     f"{sl.shape[1]} x {sl.shape[0]} cells, min {vmin:.5g} / max {vmax:.5g} {u}; whole field min "
+                     f"{sl.shape[1]} x {sl.shape[0]} cells, min {dmin:.5g} / max {dmax:.5g} {u}; whole field min "
                      f"{float(whole.min()):.5g}, max {float(whole.max()):.5g} {u}. Depth (y) is drawn downwards: the "
                      f"beam enters from y = 0.")
         with box:
-            ui.label(f"{f_sel.value} [{u}] · {PLANES[pl_sel.value]}, {name} = {coords[idx] * scale:.4f} {unit}")\
-                .classes("cap")
-            ui.echart(opts).style(f"width:{gw + 64 + 110}px;height:{gh + 18 + 52}px;flex-shrink:0")
+            ui.label(f"{f_sel.value} [{u}] · {PLANES[pl_sel.value]}, {name} = {coords[idx] * scale:.4f} {unit}"
+                     + (f"  ·  colours {vmin:.5g} … {vmax:.5g} {u}"
+                        + (" (▲ above max)" if cl.above else "") + (" (▼ below min)" if cl.below else "")
+                        if custom or cl.above or cl.below else "")).classes("cap")
+            ui.echart(opts).style(f"width:{gw + 64 + 110}px;height:{gh + 18 + 52}px;flex-shrink:0")\
+                .on("chart:datarangeselected", on_drag)
+
+    def unlocked_reset() -> None:
+        if not p.get("pv_lock"):
+            p["pv_range"] = None
 
     def on_time(_=None) -> None:
+        unlocked_reset()
         refresh_fields()
-        ui.timer(0.01, draw, once=True)
+        redraw()
+
+    def on_field(_=None) -> None:
+        unlocked_reset()
+        redraw()
 
     def on_plane(_=None) -> None:
+        unlocked_reset()
         p["pv_index"] = None
         set_axis()
-        ui.timer(0.01, draw, once=True)
+        redraw()
 
     t_sel.on_value_change(on_time)
-    f_sel.on_value_change(lambda _: ui.timer(0.01, draw, once=True))
+    f_sel.on_value_change(on_field)
     pl_sel.on_value_change(on_plane)
-    cm_sel.on_value_change(lambda _: ui.timer(0.01, draw, once=True))
-    fix_cb.on_value_change(lambda _: ui.timer(0.01, draw, once=True))
-    slider.on("change", lambda _: ui.timer(0.01, draw, once=True))
-    vmin_in.on("keydown.enter", lambda _: ui.timer(0.01, draw, once=True))
-    vmax_in.on("keydown.enter", lambda _: ui.timer(0.01, draw, once=True))
+    cm_sel.on_value_change(lambda _: redraw())
+    slider.on("change", lambda _: redraw())
+    vmin_in.on("keydown.enter", apply_inputs)
+    vmax_in.on("keydown.enter", apply_inputs)
+    apply_btn.on_click(apply_inputs)
+    reset_btn.on_click(lambda: set_range(None))
+    lock_sw.on_value_change(on_lock)
     beam_btn.on_click(lambda: to_beam(True))
     refresh_fields()
     set_axis()
