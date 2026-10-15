@@ -1,24 +1,23 @@
 """Setup views: case overview and the safe settings editor.
 
-Edits are staged as "pending" (file, dictionary path, value text) and only
-written after a diff review, line by line, into a writable case; for the
-reference case or a running case they can only go into a new run copy.
+Edits are staged as "pending" (file, dictionary path, value text; None
+removes the entry) and only written after a diff review, line by line, into
+a writable case; for the reference case or a running case they can only go
+into a new run copy. pending_bar and _no_case are shared with the
+Materials (views_materials.py) and Boundary conditions (views_boundary.py)
+pages.
 """
 
 from __future__ import annotations
 
-import html as _html
-from pathlib import Path
-
 from nicegui import ui
 
 from ..adapter.cases import controldict_summary, disk_usage
-from ..adapter.fields import read_boundary_types, time_dirs
-from ..adapter.foamdict import DictEditError, FoamDict, entry_comments
+from ..adapter.foamdict import DictEditError, FoamDict
 from ..adapter.launcher import env_from_run_sh, render_run_sh
 from ..config import SettingSpec
 from . import actions, charts
-from .common import (DASH, banner, button, code_block, esc, fage, fbytes, fnum, group, kv, status_html, text_input,
+from .common import (DASH, banner, button, code_block, esc, fage, fbytes, group, kv, set_error, status_html, text_input,
                      win_path)
 from .context import Ctx
 from .shell import register
@@ -60,11 +59,14 @@ def pending_bar(ctx: Ctx) -> None:
                 banner(f"Read-only: this case is {ro}. Changes stay pending and can be applied to a copy with "
                        f"'Save as new run'.", "lock", "warn")
             if n:
+                # boundary edits go into initial/ and 0/ alike: listed once
+                texts = list(dict.fromkeys(actions.pending_text(f, p, v, short=True)
+                                           for (f, p), v in ctx.pending.items()))
                 with ui.element("div").classes("gf-banner warn"):
                     ui.icon("edit_note").classes("st-warn")
-                    ui.label(f"{n} pending change{'s' if n != 1 else ''}: "
-                             + ", ".join(f"{p.split('/')[-1]} = {v}" for (_, p), v in list(ctx.pending.items())[:6])
-                             + (" ..." if n > 6 else ""))
+                    ui.label(f"{n} pending change{'s' if n != 1 else ''}: " + ", ".join(texts[:6])
+                             + (" ..." if len(texts) > 6 else "")).style("min-width:0;overflow-wrap:anywhere")\
+                        .tooltip("\n".join(actions.pending_text(f, p, v) for (f, p), v in ctx.pending.items()))
                     ui.space()
                     b = button("Review & save...", lambda: actions.review_and_save(ctx), icon="difference", primary=True,
                                tip="Show the line-level diff, then write (backup kept)")
@@ -96,11 +98,13 @@ def settings_form(ctx: Ctx, specs: list[SettingSpec], *, on_change=None) -> None
             cur = lk.value if lk else None
             key = (s.file, s.path)
             pend = ctx.pending.get(key)
+            removed = key in ctx.pending and pend is None
             with ui.element("div").classes("lbl"):
                 ui.label(s.label)
                 ui.icon("help_outline").tooltip(f"{s.help}\n{s.file}: {s.path}".strip())
-            inp = text_input(pend if pend is not None else (cur or ""), placeholder="not set")
-            if pend is not None:
+            inp = text_input(pend if pend is not None else ("" if removed else (cur or "")),
+                             placeholder="(removed)" if removed else "not set")
+            if key in ctx.pending:
                 inp.classes("pending")
             ui.label(s.unit or "").classes("unit")
             note = cur if cur is not None else "not set"
@@ -115,16 +119,17 @@ def settings_form(ctx: Ctx, specs: list[SettingSpec], *, on_change=None) -> None
                 if v == (cur or "") or v == "":
                     ctx.pending.pop(key, None)
                     inp.classes(remove="pending")
+                    set_error(inp, "")
                 else:
                     if s.kind == "number" and not _is_number(v):
-                        inp.props("error error-message='not a number'")
+                        set_error(inp, "not a number")
                         return
                     try:
                         FoamDict.validate_value(v)
                     except DictEditError as err:
-                        inp.props(f"error error-message='{_html.escape(str(err))[:60]}'")
+                        set_error(inp, str(err)[:60])
                         return
-                    inp.props(remove="error error-message")
+                    set_error(inp, "")
                     ctx.pending[key] = v
                     inp.classes(add="pending")
                 if ctx.shell:
@@ -202,54 +207,7 @@ def general(ctx: Ctx) -> None:
             kv([(k, v or DASH) for k, v in cd.items() if k not in {s.path for s in _specs(ctx, "general")}])
 
 
-# ---------------------------------------------------------------------- materials
-@register("materials", "Setup", "Materials", "science")
-def materials(ctx: Ctx) -> None:
-    if _no_case(ctx):
-        return
-    const = ctx.case / "constant"
-    with ui.element("div").classes("gf-ws"):
-        banner("Material properties are shown read-only (constant/). Edit them in a case copy from a terminal; "
-               "an editor is on the roadmap.", "info")
-        files = [("phase 1 (metal)", const / "physicalProperties.phase1"),
-                 ("phase 2 (gas)", const / "physicalProperties.phase2")]
-        docs = []
-        for label, p in files:
-            try:
-                text = p.read_text(errors="replace")
-                docs.append((label, FoamDict(text), entry_comments(text)))
-            except OSError:
-                docs.append((label, None, {}))
-        keys: list[str] = []
-        for _, d, _ in docs:
-            if d:
-                for e in d.entries:
-                    if not e.parent and not e.is_block and e.keyword != "FoamFile" and e.keyword not in keys:
-                        keys.append(e.keyword)
-        with group("Phase properties (constant/physicalProperties.*)", "science"):
-            rows = []
-            for k in keys:
-                desc = next((c.get(k) for _, _, c in docs if c.get(k)), "")
-                vals = [esc(d.get(k) or DASH) if d else DASH for _, d, _ in docs]
-                rows.append(f"<tr><td class='gf-mono'>{esc(k)}</td>"
-                            + "".join(f"<td class='num gf-mono'>{v}</td>" for v in vals)
-                            + f"<td>{esc(desc)}</td></tr>")
-            head = "".join(f"<th class='num'>{esc(lbl)}</th>" for lbl, _, _ in docs)
-            ui.html(f"<table class='gf-plain'><tr><th>Entry</th>{head}<th>Description [unit]</th></tr>"
-                    + "".join(rows) + "</table>", sanitize=False)
-        pp = const / "phaseProperties"
-        try:
-            text = pp.read_text(errors="replace")
-            d = FoamDict(text)
-            com = entry_comments(text)
-            with group("Interface and vaporisation (constant/phaseProperties)", "bubble_chart"):
-                rows = "".join(f"<tr><td class='gf-mono'>{esc(e.keyword)}</td><td class='num gf-mono'>{esc(d.raw(e))}"
-                               f"</td><td>{esc(com.get(e.keyword, ''))}</td></tr>"
-                               for e in d.entries if not e.parent and not e.is_block and e.keyword != "FoamFile")
-                ui.html(f"<table class='gf-plain'><tr><th>Entry</th><th class='num'>Value</th><th>Description [unit]"
-                        f"</th></tr>{rows}</table>", sanitize=False)
-        except OSError:
-            pass
+# Setup > Materials and Setup > Boundary conditions: views_materials.py, views_boundary.py
 
 
 # ---------------------------------------------------------------------- heat source
@@ -268,10 +226,11 @@ def heat_source(ctx: Ctx) -> None:
                 b2 = ui.element("div").classes("gf-chart-box").style("flex:1")
 
     def val(path: str) -> float | None:
-        p = ctx.pending.get(("system/fvSolution", path))
-        if p is not None:
+        key = ("system/fvSolution", path)
+        if key in ctx.pending:
+            p = ctx.pending[key]
             try:
-                return float(p)
+                return float(p) if p is not None else None     # None: entry removed
             except ValueError:
                 return None
         d = _load(ctx, "system/fvSolution")
@@ -300,47 +259,6 @@ def heat_source(ctx: Ctx) -> None:
                 ui.echart(charts.line_options(ctx.dark, [(name, data)], x_name="Simulated time [ms]", y_name=yname,
                                               slots=[slot], zoom=False, legend=False)).classes("gf-chart")
     draw()
-
-
-# ---------------------------------------------------------------------- boundaries
-@register("boundaries", "Setup", "Boundary conditions", "border_outer")
-def boundaries(ctx: Ctx) -> None:
-    if _no_case(ctx):
-        return
-    times = time_dirs(ctx.case)
-    with ui.element("div").classes("gf-ws"):
-        banner("Boundary conditions are read-only here (from the start-time fields).", "info")
-        if not times:
-            ui.label("No time directory.").classes("gf-muted")
-            return
-        tname = times[0][1]
-        bnd = ctx.case / "constant" / "polyMesh" / "boundary"
-        patches: dict[str, str] = {}
-        try:
-            d = FoamDict(bnd.read_text(errors="replace"))
-            for e in d.entries:
-                if e.keyword == "type" and len(e.parent) == 1:
-                    patches[e.parent[0]] = d.raw(e)
-        except OSError:
-            pass
-        fields = sorted(p.name for p in (ctx.case / tname).iterdir() if p.is_file()) if (ctx.case / tname).is_dir() else []
-        shown = [f for f in ("Temperature", "alpha.phase1", "p_rgh", "U", "gradTSol", "epsilon1") if f in fields]
-        table: dict[str, dict[str, str]] = {}
-        for f in shown:
-            for patch, entry in read_boundary_types(ctx.case / tname / f).items():
-                t = entry.get("type", "?")
-                # A nonuniform value is the current boundary state, not a
-                # setting: left out (the summary only says how many values)
-                extra = [f"{k} {v}" for k, v in entry.items()
-                         if k != "type" and not (k == "value" and v.startswith("nonuniform"))]
-                table.setdefault(patch, {})[f] = t + (f" ({'; '.join(extra)})" if extra else "")
-        with group(f"Patches x fields at t = {tname} s", "border_outer"):
-            head = "".join(f"<th>{esc(f)}</th>" for f in shown)
-            rows = "".join(f"<tr><td class='gf-mono'>{esc(p)}<br><span class='gf-muted'>{esc(patches.get(p, ''))}"
-                           f"</span></td>" + "".join(f"<td class='gf-mono'>{esc(table[p].get(f, DASH))}</td>"
-                                                     for f in shown) + "</tr>"
-                           for p in table)
-            ui.html(f"<table class='gf-plain'><tr><th>Patch</th>{head}</tr>{rows}</table>", sanitize=False)
 
 
 # ---------------------------------------------------------------------- solution controls

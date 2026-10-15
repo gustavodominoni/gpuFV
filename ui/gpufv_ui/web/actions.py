@@ -179,7 +179,25 @@ def copy_path(ctx: Ctx, windows: bool = True) -> None:
 # -- settings: save pending edits ----------------------------------------------------
 
 def pending_edits(ctx: Ctx) -> list[la.Edit]:
+    """The pending changes as edits (value None removes the entry)."""
     return [la.Edit(f, p, v) for (f, p), v in ctx.pending.items()]
+
+
+def pending_text(file: str, path: str, value: str | None, *, short: bool = False) -> str:
+    """One pending change for display: 'system/controlDict: endTime = 0.1',
+    or short 'endTime = 0.1'; boundary entries as 'U atmosphere/value = ...';
+    removals as '... (removed)'."""
+    if short:
+        base = file.rsplit("/", 1)[-1]
+        if path.startswith("boundaryField/"):
+            name = f"{base} {path[len('boundaryField/'):]}"
+        elif file.startswith("constant/") and "." in base:      # physicalProperties.phase2: "phase2 cp"
+            name = f"{base.rsplit('.', 1)[-1]} {path.split('/')[-1]}"
+        else:
+            name = path.split("/")[-1]
+    else:
+        name = f"{file}: {path}"
+    return f"{name} (removed)" if value is None else f"{name} = {value}"
 
 
 async def review_and_save(ctx: Ctx) -> None:
@@ -257,7 +275,7 @@ async def new_run_dialog(ctx: Ctx) -> None:
                      "No pending settings changes (edit them in Setup first, or later in the new case).")\
                 .classes("gf-note")
             if edits:
-                code_block([f"{e.file}: {e.path} = {e.value}" for e in edits], copy=False)
+                code_block([pending_text(e.file, e.path, e.value) for e in edits], copy=False)
             ui.label("gpuFV environment overrides written into run.sh (unchecked: gpuFV defaults)").classes("gf-note")
             env_inputs: dict[str, tuple[ui.checkbox, ui.input]] = {}
             with ui.element("div").classes("gf-form"):

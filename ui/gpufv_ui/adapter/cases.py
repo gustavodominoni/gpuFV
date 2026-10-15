@@ -23,6 +23,9 @@ from .processes import SolverProcess
 SKIP_DIRS = {"constant", "system", "gpufv-binaries", "gpuFV", "third_party", "node_modules", "__pycache__",
              "amgx", "lnInclude", "Make", "platforms"}
 
+# Logs of OpenFOAM pre-processing tools (meshgen writes them): not a solver run
+PREP_LOGS = {"log.blockMesh", "log.setFields", "log.checkMesh", "log.topoSet", "log.decomposePar"}
+
 STATUS_LABELS = {
     "running": "Running",
     "replay": "Replay",
@@ -249,7 +252,8 @@ def case_status(case: Path, cfg: Config, procs: dict[Path, SolverProcess], patte
     manifest = ev.read_manifest(session, cfg) if session else None
     result = (manifest or {}).get("result") or {}
     if not log.exists() and not manifest:
-        others = sorted(p.name for p in case.glob("log.*") if p.name != log.name)
+        # pre-processing logs (a case made by Setup > Geometry & mesh) are not a solver's
+        others = sorted(p.name for p in case.glob("log.*") if p.name != log.name and p.name not in PREP_LOGS)
         n_times = sum(1 for _ in _time_names(case))
         if n_times > 1 or others:
             return CaseStatus("nolog", f"results from another solver ({', '.join(others[:3]) or 'no log'})",

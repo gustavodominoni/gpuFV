@@ -91,8 +91,12 @@ def check_target(root: Path, name: str, cfg: Config) -> Path:
     return dest
 
 
-def start_fields_plan(source: Path) -> tuple[str, str]:
-    """How 0/ will be rebuilt: ("initial", "") or ("copy0", "") or ("", reason)."""
+def start_fields_plan(source: Path, initial_from: Path | None = None) -> tuple[str, str]:
+    """How 0/ will be rebuilt: ("initial", "") or ("copy0", "") or ("", reason).
+    initial_from: take initial/ from that case instead (e.g. the tutorial a
+    run copy came from, when the copy has no initial/)."""
+    if initial_from is not None:
+        return ("initial", "") if (initial_from / "initial").is_dir() else ("", f"{initial_from} has no initial/")
     if (source / "initial").is_dir():
         return "initial", ""
     zero = source / "0"
@@ -150,9 +154,10 @@ def generate_case(source: Path, dest: Path, cfg: Config, *, blockmesh_text: str,
                   expected: tuple[list[float], list[float], list[int], list[float]],
                   plate_boxes_m: list[tuple[list[float], list[float]]] | None = None,
                   edits: list[Edit] | None = None, env: dict[str, str] | None = None,
-                  note: str = "") -> GenResult:
+                  note: str = "", initial_from: Path | None = None) -> GenResult:
     """See the module docstring. expected = (lo_m, hi_m, cells, grading) of
-    the edited block, used to verify the generated mesh."""
+    the edited block, used to verify the generated mesh. initial_from: the
+    case whose initial/ rebuilds 0/ (default: the source's own)."""
     lo_m, hi_m, n, grading = expected
     n_expected = int(n[0]) * int(n[1]) * int(n[2])
     res = GenResult(False, dest, "", commands=human_commands(dest, cfg, setfields_text is not None))
@@ -163,7 +168,7 @@ def generate_case(source: Path, dest: Path, cfg: Config, *, blockmesh_text: str,
     if not is_case(source):
         res.message = f"{source} is not a case"
         return res
-    plan, why = start_fields_plan(source)
+    plan, why = start_fields_plan(source, initial_from)
     if not plan:
         res.message = f"Refused: {why}"
         return res
@@ -208,7 +213,9 @@ def generate_case(source: Path, dest: Path, cfg: Config, *, blockmesh_text: str,
             else:
                 skipped.append(e)
         if plan == "initial":
-            shutil.copytree(source / "initial", dest / "initial", symlinks=True)
+            shutil.copytree((initial_from or source) / "initial", dest / "initial", symlinks=True)
+            if initial_from is not None:
+                res.log.append(f"initial/ copied from {initial_from}")
         else:
             shutil.copytree(source / "0", dest / "0", symlinks=True)
         if own:
@@ -261,7 +268,8 @@ def generate_case(source: Path, dest: Path, cfg: Config, *, blockmesh_text: str,
         res.log += finish_new_case(dest, cfg, source=source, start_time="0", edits=edits, env=env, note=note,
                                    extra={"generated_mesh": {"cells": [int(v) for v in n],
                                                              "lo_m": lo_m, "hi_m": hi_m,
-                                                             "grading": [float(g) for g in grading]}})
+                                                             "grading": [float(g) for g in grading]},
+                                          **({"initial_from": str(initial_from)} if initial_from else {})})
         if len(time_dirs(dest)) != 1:
             res.log.append("warning: the new case has more than one time directory")
     except Exception as e:  # roll back: never leave a half-made case

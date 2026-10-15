@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from nicegui import ui
+from nicegui.elements.mixins.validation_element import ValidationElement
 
 from ..adapter.cases import CaseStatus
 from .theme import STATUS
@@ -163,6 +164,23 @@ def text_input(value: str = "", *, placeholder: str = "", width: str = "100%", v
     return i
 
 
+def set_error(inp: ui.element, message: str = "") -> None:
+    """Shows (message) or clears ('') a validation message under an input.
+
+    NiceGUI validates an input right after its change handlers and, without
+    a validation function, clears the error props again: auto-validation is
+    turned off for this input, so the message set here stays."""
+    if isinstance(inp, ValidationElement):
+        inp.without_auto_validation()
+        inp.error = message or None
+    elif message:
+        inp.props["error-message"] = message
+        inp.props["error"] = True
+    else:
+        inp.props.pop("error", None)
+        inp.props.pop("error-message", None)
+
+
 def code_block(lines: list[str] | str, *, copy: bool = True) -> ui.element:
     text = lines if isinstance(lines, str) else "\n".join(lines)
     with ui.element("div").classes("gf-code") as box:
@@ -183,8 +201,9 @@ def diff_html(diff: str) -> str:
             cls = "add"
         elif line.startswith("-") and not line.startswith("---"):
             cls = "del"
-        out.append(f'<span class="{cls}">{esc(line) or " "}</span>' if cls else esc(line))
-    return '<div class="gf-code gf-diff">' + "\n".join(out) + "</div>"
+        # coloured lines are blocks (they end their own line): a newline only after plain lines
+        out.append(f'<span class="{cls}">{esc(line) or " "}</span>' if cls else esc(line) + "\n")
+    return '<div class="gf-code gf-diff">' + "".join(out).rstrip("\n") + "</div>"
 
 
 async def confirm(title: str, message: str, *, ok_label: str = "OK", danger: bool = False,

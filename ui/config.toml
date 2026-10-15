@@ -140,6 +140,10 @@ warn_cells = 3_000_000          # above this, warn about this GPU's memory
 # capped by maxDeltaT.
 ref_courant_dt = 2.16e-7
 ref_min_cell_m = 3.3333e-5
+# GPU time per step without a gpuFV log in the source case: the r05t9 full
+# run (2026-10-14/15, 544 383 steps to 0.12 s), scaled with the cell count
+ref_s_per_step = 0.085
+ref_cells = 364_500
 
 # ---------------------------------------------------------------------------
 # Setup > Boundary conditions. Editable only in plain-text start-time field

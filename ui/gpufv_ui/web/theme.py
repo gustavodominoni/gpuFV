@@ -73,6 +73,10 @@ CSS = r"""
   --gf-warn-bg: #fdf3dc;
   --gf-diff-add: #e3f4e3;
   --gf-diff-del: #fbe6e6;
+  --gf-metal: #b4bfcc;
+  --gf-gas: #eef3f9;
+  --gf-mesh: rgba(40, 52, 70, .16);
+  --gf-beam: #eb6834;
 }
 body.body--dark {
   --gf-frame: #101113;
@@ -101,6 +105,10 @@ body.body--dark {
   --gf-warn-bg: #3a3017;
   --gf-diff-add: #17301a;
   --gf-diff-del: #3a1d1d;
+  --gf-metal: #4b5666;
+  --gf-gas: #1d242d;
+  --gf-mesh: rgba(220, 228, 240, .13);
+  --gf-beam: #f07a45;
 }
 html, body { height: 100%; overflow: hidden; }
 body { font-family: var(--gf-font); font-size: 12px; color: var(--gf-text); background: var(--gf-frame); }
@@ -209,6 +217,39 @@ body { font-family: var(--gf-font); font-size: 12px; color: var(--gf-text); back
 .gf-input .q-field__marginal { height: 24px; }
 .gf-input.q-field--outlined .q-field__control:before { border-color: var(--gf-border); }
 .gf-input .q-field__bottom { padding: 1px 0 0; min-height: 0; font-size: 10.5px; }
+.gf-input.changed .q-field__control, .gf-cell-input.changed .q-field__control { background: var(--gf-warn-bg) !important; }
+
+/* table-like input grids (geometry, materials, boundary conditions) */
+.gf-grid { display: grid; align-items: center; column-gap: 8px; row-gap: 3px; }
+.gf-grid .h { font-size: 10.5px; color: var(--gf-muted); text-transform: uppercase; letter-spacing: .4px; white-space: nowrap; }
+.gf-grid .ax { font-weight: 600; color: var(--gf-text); white-space: nowrap; display: flex; align-items: center; gap: 4px; }
+.gf-grid .ax .q-icon { font-size: 13px; color: var(--gf-muted); cursor: help; }
+.gf-grid .d { color: var(--gf-text2); font-family: var(--gf-mono); font-size: 11px; white-space: nowrap; }
+.gf-grid .u { color: var(--gf-muted); font-size: 11px; white-space: nowrap; }
+.gf-grid .desc { color: var(--gf-text2); font-size: 11px; line-height: 1.35; white-space: normal; min-width: 0; }
+.gf-grid .ax .k { font-family: var(--gf-mono); font-weight: 400; color: var(--gf-muted); font-size: 11px; }
+.gf-grid .ax.mono { font-family: var(--gf-mono); font-size: 11.5px; font-weight: 500; }
+.gf-grid .note { display: flex; align-items: center; gap: 4px; color: var(--gf-muted); font-size: 11px; white-space: nowrap; }
+.gf-grid .note .q-btn { min-height: 20px !important; }
+.gf-mat { row-gap: 4px; }
+.gf-mat .ax { white-space: normal; flex-wrap: wrap; column-gap: 6px; row-gap: 0; line-height: 1.3; min-width: 0; }
+.gf-bc .gf-input { max-width: 340px; }
+.gf-checks { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; }
+.gf-checks .row1 { display: flex; gap: 6px; align-items: flex-start; line-height: 1.4; }
+.gf-checks .q-icon { font-size: 15px; margin-top: 1px; }
+.gf-membar { height: 8px; background: var(--gf-head); border: 1px solid var(--gf-border-soft); position: relative; margin-top: 3px; }
+.gf-membar > div { position: absolute; left: 0; top: 0; bottom: 0; background: var(--gf-accent); }
+.gf-membar.warn > div { background: var(--gf-warn); }
+.gf-membar.crit > div { background: var(--gf-crit); }
+.gf-patch { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; cursor: pointer;
+  border-left: 2px solid transparent; white-space: nowrap; }
+.gf-patch:hover { background: var(--gf-hover); }
+.gf-patch.sel { background: var(--gf-sel); border-left-color: var(--gf-accent); }
+.gf-patch .t { color: var(--gf-muted); font-size: 11px; }
+.gf-patch .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--gf-warn); flex: none; }
+.gf-patch .n { color: var(--gf-text); font-family: var(--gf-mono); font-size: 11.5px; }
+.gf-patch.extra .n { color: var(--gf-muted); font-style: italic; }
+.gf-patch-list { margin: -4px -10px 0; }
 
 /* buttons */
 .gf-btn { text-transform: none !important; font-size: 12px !important; min-height: 26px !important; padding: 0 10px !important;
@@ -297,6 +338,8 @@ table.gf-plain th { text-align: left; font-weight: 600; color: var(--gf-text2); 
 table.gf-plain th, table.gf-plain td { border: 1px solid var(--gf-border-soft); padding: 3px 8px; font-variant-numeric: tabular-nums; }
 table.gf-plain td.num, table.gf-plain th.num { text-align: right; }
 table.gf-plain tr.diff td { background: var(--gf-warn-bg); }
+table.gf-plain td.pend { background: var(--gf-warn-bg); }
+table.gf-plain tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--gf-accent); background: var(--gf-sel); }
 
 /* dialogs */
 .gf-dialog { min-width: 420px; max-width: 92vw; background: var(--gf-panel) !important; border: 1px solid var(--gf-border);

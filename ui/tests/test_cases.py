@@ -30,6 +30,11 @@ def test_status_detection(tmp_path, cfg, fix):
     p = pats(cfg)
     c = make_case(tmp_path / "runs", "c")
     assert cs.case_status(c, cfg, {}, p).state == "new"
+    (c / "log.blockMesh").write_text("blockMesh output\n")       # a case made by Geometry & mesh
+    assert cs.case_status(c, cfg, {}, p).state == "new"
+    (c / "log.interFoam").write_text("another solver\n")
+    assert cs.case_status(c, cfg, {}, p).state == "nolog"
+    (c / "log.interFoam").unlink()
     shutil.copy(fix / "log_excerpt.log", c / "log.gpuFVRun")
     st = cs.case_status(c, cfg, {}, p, end_time=0.12)
     assert st.state == "stopped" and "no end marker" in st.detail and st.log_time > 0.001

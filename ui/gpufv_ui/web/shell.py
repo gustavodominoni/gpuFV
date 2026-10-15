@@ -34,7 +34,7 @@ class View:
 
 OUTLINE: list[tuple[str, str, list[str]]] = [
     ("Case", "folder_open", ["overview"]),
-    ("Setup", "tune", ["general", "materials", "heat_source", "boundaries", "controls", "run_settings"]),
+    ("Setup", "tune", ["general", "geometry", "materials", "heat_source", "boundaries", "controls", "run_settings"]),
     ("Solution", "play_circle_outline", ["run", "queue", "sweep"]),
     ("Monitors", "monitor_heart", ["dashboard", "residuals", "reports", "gpu"]),
     ("Results", "insights", ["meltpool", "compare_ref", "preview", "paraview"]),

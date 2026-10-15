@@ -55,7 +55,10 @@ real in both modes, always after a confirmation with a diff.
 | Workspace | **Runs & cases** browser over configurable roots: status (running / finished / stopped / failed / not started / no gpuFV log / replay) from processes, run.json, log and launcher-log tails; progress, latest time, endTime, write interval, disk size, last activity; read-only marks | done |
 | Setup | **Settings editor**: controlDict (endTime, writeInterval, deltaT, maxCo, maxAlphaCo, maxDeltaT), tolerances (p_rgh, p_rghFinal incl. `$p_rgh` inheritance, Temperature, alpha via the regex key), PIMPLE/MELTING controls, heat source (HS_*, Q_ramp_rate, tshift, focY, ...) with Q(t) and z(t) plots; presets "Reference" and "Fast (r05t9)"; gpuFV environment overrides (GPUFV_FP32_KERNELS, GPUFV_THERMAL_FUSED, GPUFV_MESH_BACKEND) | done |
 | | **Line-level edits only** (the value span is replaced, every other byte kept; `0.04166666` stays as typed), diff before saving, backup in `<case>/.gpufv-ui/backups/`, never into the reference case, protected paths or a running case (those edits go into a new run copy) | done |
-| | Materials (with the units from the dictionary comments) and boundary conditions, read-only | done |
+| | **Geometry & mesh** (single hex block): extents in mm, cells and simpleGrading per axis (keep the cell size, refine ×2, coarsen ×½, uniform cell size), the metal plate (setFieldsDict boxToCell, optionally kept on the y-max wall); live side and cross-section schematic (mesh lines, plate, beam path from t = 0 to endTime, focal plane, spot); estimates (cells, time step, steps and GPU run time to endTime, GPU memory) and beam/plate/mesh checks | done |
+| | **Generate new case** from the edited geometry: always a NEW folder, OpenFOAM CPU tools only (blockMesh, setFields, checkMesh), verified, rolled back on failure; start fields from the case's initial/, or from another case's initial/ when it has none | done |
+| | **Materials** editor: phase 1/phase 2 properties (constant/physicalProperties.*) and interface/vaporisation (phaseProperties) as a table with units and descriptions; only the number is edited (dimension prefixes kept); optional entries show the value the solver uses instead (`= cp (1100)`); live checks (melting range, Tvap > Tliquidus, positive properties) and derived values (diffusivities, Prandtl number, latent heat / cp) | done |
+| | **Boundary conditions** editor (Fluent-like): patch list with mesh type and side of the block, per-field type (gpuFV's types only) with its required/optional entries, validation, add/remove entries, "Apply to other patches", patch × field overview; editable only in a case that has not run | done |
 | Solution | **New run** from any case (choose the start time): copies system/constant/time dir, applies pending edits, writes `run.sh` (snapshots the binaries on first use, like `build/full_r05t9.sh`; resumable with `startFrom latestTime`) | done |
 | | **Start / Resume** detached (hidden `wsl.exe` via `Start-Process`, or `setsid nohup`), **Stop** with SIGINT (or gpuFV's command file), **Write fields now** (command file); confirmation dialogs; terminal equivalents everywhere | done (dry-run tested) |
 | | **One-GPU queue**: starts the next case only when no gpuFVRun runs, only with auto-start on, only while the UI runs | done (dry-run tested) |
@@ -69,12 +72,117 @@ real in both modes, always after a confirmation with a diff.
 | | **Health**: gpuFV root, env script, build present, git commit, GPU, other gpuFVRun on the GPU, disk, WSL memory, interop, launch mode | done |
 | Frame | Title bar (menus, case selector, status, mode), toolbar, outline, properties, docked console (solver log / launcher log / UI messages), status bar (sim time, step, Δt, s/step, ETA, GPU, mode, gpuFV commit), About dialog, browser notification when a watched run finishes or fails | done |
 
+## Editing a case (Setup)
+
+Every Setup page stages its changes as **pending edits** (file, dictionary
+path, value; a removal is a pending "(removed)"). The bar at the top of each
+page lists them, with three actions:
+
+- **Review & save** shows the line-level diff, then writes it into the case
+  (writable cases only) and keeps a backup of each changed file in
+  `<case>/.gpufv-ui/backups/<file>.<date-time>`.
+- **Save as new run** copies the case (File > New run) with the edits applied.
+- **Discard** drops them. Changing the case also drops them.
+
+### Geometry & mesh
+
+Edits `system/blockMeshDict` (one axis-aligned hex block: extents, cells,
+simpleGrading) and the `boxToCell` plate of `system/setFieldsDict`. Nothing
+is written into the selected case. **Generate new case** always makes a NEW
+folder:
+
+1. copies `system/` and `constant/` (without `polyMesh`);
+2. writes the edited dictionaries (only the changed numbers differ) and
+   applies the other pending Setup edits line by line;
+3. rebuilds `0/` from `initial/`. A case without `initial/` (a run copy) can
+   take `initial/` from another case, by default the case it was copied from
+   or the reference tutorial; that choice is recorded as `initial_from` in
+   `.gpufv-ui/origin.json`. A case whose `0/` is all uniform can also reuse
+   it as is;
+4. runs **blockMesh, setFields and checkMesh on the CPU** (OpenFOAM's
+   `[mesh] env_script`, `nice` 10, timeout); never gpuFV, never the GPU;
+5. checks the cell count, the single structured block and the cell centres,
+   and compares the metal cell count with the plate box. A failed step
+   removes the new folder and shows the tool logs.
+
+The new case starts from t = 0 and has run.sh, a `.foam` file and
+`origin.json` like every case the UI creates.
+
+All the **estimates** are marked as estimates. Hover a row to see what it
+is based on:
+
+- cells, cell sizes and aspect ratio come from the edited block;
+- the time step comes from this case's logged steps (Courant-limited, scaled
+  with the smallest cell, capped by maxDeltaT). Without a log it uses the
+  gpuFV reference run (2.16e-7 s at a 33.3 µm smallest cell);
+- the GPU time per step comes from this case's gpuFV log, else from the
+  reference run (0.085 s/step at 364 500 cells), scaled with the cell count;
+- the GPU memory is 5760 bytes per cell (measured: about 2.1 GB for
+  EB_3D_coarse), compared with the GPU's total from nvidia-smi.
+
+The reference values are in `config.toml [mesh.estimate]`.
+
+### Materials
+
+One table for both phases (`constant/physicalProperties.phase1/.phase2`) and
+one for the interface (`constant/phaseProperties`). Labels, units and help
+come from `config.toml [materials]`; otherwise the description is the comment
+line above the entry in the file. Only the number of a value is edited: a
+dimension prefix such as `[0 2 -1 0 0 0 0]` or `nu [0 2 -1 0 0]` stays as
+written. An absent optional entry shows the value the solver uses instead
+(`= cp (1100)`), and typing a value adds the entry. The Checks panel is
+recomputed as you type. Other top-level entries (`viscosityModel`, `phases`)
+are shown read-only.
+
+### Boundary conditions
+
+The patches are listed on the left with their mesh type and side of the
+block (e.g. `wall · y max`). The selected patch is edited on the right, one
+group per start-time field:
+
+- the type, from gpuFV's list in `config.toml [[boundary.types]]`. The
+  constraint types must match the mesh patch;
+- its required entries and the optional ones that are present, each checked
+  (`uniform <number>`, `uniform (x y z)`, a name). Missing optional entries
+  can be added from the "Add entry" menu;
+- per-face (`nonuniform`) values are shown and kept as they are.
+
+Changing the type keeps the entries the new type understands and adds
+defaults for its required ones.
+
+The page is **editable only while the case has not run** (one time
+directory, no solver log or gpuFV run record). The solver reads the
+conditions from the start time and a run continues from its latest time, so
+later edits would not take effect. For a case that has run, the page is
+read-only and points to Geometry & mesh > Generate new case, or to File >
+New run.
+
+An edit goes into every plain-text start-time file of the field
+(`initial/<field>` and `0/<field>`). setFields writes `0/alpha.phase1` as
+binary data, so in a fresh case only `initial/alpha.phase1` can change. The
+page warns that such an edit reaches the run only when `0/` is rebuilt from
+`initial/`, which Generate new case does.
+
+### Safety rules
+
+- **Line-level edits only.** The value span is replaced and every other
+  byte is kept (comments, alignment, number spellings). A diff comes before
+  every write, and a backup is kept.
+- **Read-only cases are never written.** These are the reference case, the
+  protected paths (`~/OpenFOAM`, `/opt`), the read-only roots and running
+  cases. Their edits can only go into a new run copy.
+- **Binary data is never edited.** Field files holding binary lists (setFields
+  or solver output) are refused by the editor and only summarised for display.
+- New meshes are made only in new folders, with OpenFOAM's CPU tools.
+
 ## Architecture
 
 ```
 browser (Windows)  <-- websocket -->  NiceGUI server in WSL (127.0.0.1)
                                       |
-  gpufv_ui/web/        frame (shell.py), views_*.py, charts.py, theme.py, actions.py
+  gpufv_ui/web/        frame (shell.py), views_*.py, charts.py, theme.py, actions.py,
+                       schematic.py (geometry SVG); Setup pages: views_setup.py (settings,
+                       pending bar), views_geometry.py, views_materials.py, views_boundary.py
   gpufv_ui/services/   state.py (background loops), monitor.py (per-run tail + rates),
                        runqueue.py, sweep.py, replay.py
   gpufv_ui/adapter/    the ONLY gpuFV-aware code:
@@ -83,10 +191,15 @@ browser (Windows)  <-- websocket -->  NiceGUI server in WSL (127.0.0.1)
                        events.py     events.jsonl / run.json (schemas/) readers
                        fields.py     binary/ASCII field reader, structured grid, slices
                        meltpool.py   melt-pool metrics + cache
-                       cases.py      discovery, status, protection rules
+                       cases.py      discovery, status, protection rules, "has it run"
                        processes.py  gpuFVRun detection from /proc
                        launcher.py   run.sh, case copies, start/stop/resume/commands
                        gpu.py        nvidia-smi queries
+                       geometry.py   blockMeshDict/setFieldsDict model, line-level render, estimates
+                       meshgen.py    new case with a new mesh (CPU tools), verification
+                       materials.py  dimensioned values, material checks
+                       boundary.py   start-time field BCs: types, validation, edit plans,
+                                     desired entries <-> pending edits
   config.toml          paths, command templates, file names, log patterns, settings, presets
 ```
 
@@ -107,6 +220,9 @@ Edit `config.toml` first; the defaults in `gpufv_ui/config.py` cover missing key
 | log/record/command file names or locations | `[files]` |
 | a log line's wording | `[log.patterns]` (named groups; unknown lines are ignored), and `[log.markers]` for the fast step count |
 | a new setting to show/edit | add a `[[settings]]` entry (file, dictionary path, unit, help) |
+| a material property the solver reads | `[[materials.phase]]` / `[[materials.interface]]` (key, label, unit, help, default_from) |
+| the boundary-condition types gpuFV accepts | `[[boundary.types]]` (required/optional entries and their kinds) |
+| mesh tools, limits, estimate references | `[mesh]`, `[mesh.estimate]` |
 | presets, env options | `[[presets]]`, `[[env_options]]` |
 | case roots, protected paths, reference case | `[roots]`, `[protection]`, `[reference]` |
 | events/run.json schema | `adapter/events.py` (fields are read with defaults) |
@@ -120,7 +236,7 @@ the config is reported under Health and in the Messages console.
 ## Testing
 
 ```bash
-bash ~/gpuFV/ui/scripts/check.sh          # byte-compile, import every module, pytest (37 tests)
+bash ~/gpuFV/ui/scripts/check.sh          # byte-compile, import every module, pytest (87 tests)
 bash ~/gpuFV/ui/run_ui.sh --replay        # also plays tests/fixtures/log_excerpt.log into
                                           # ui/.runtime/replay/ as a live, growing run
 ```
@@ -135,6 +251,14 @@ bash ~/gpuFV/ui/run_ui.sh --replay        # also plays tests/fixtures/log_excerp
   `create_run` (copy, edits, run.sh validated with `bash -n`), protection
   refusals, dry-run start/stop/command (nothing executed), the one-GPU queue,
   sweeps; the monitor on a growing log.
+- Setup editors: the blockMeshDict/setFieldsDict model (byte-identical
+  render, only the numbers change), estimates and checks; the schematics
+  (both views, plate, beam, degenerate extents, escaped labels); case
+  generation with OpenFOAM's blockMesh/setFields/checkMesh on a 6×6×12 mesh,
+  also with another case's initial/ (skipped when OpenFOAM is not installed);
+  material values (dimension prefixes kept) and checks; boundary conditions
+  (types, validation, binary files refused, type switches, the desired-entries
+  to pending-edits sync and its inverse, going back to the file's state).
 - `scripts/restart_and_probe.sh` restarts the server and requests every view
   once (server-side render check). `scripts/make_fixtures.sh` re-creates the
   fixtures (head/tail only of a run's log and events).
@@ -153,7 +277,10 @@ ui/.venv/, ui/.runtime/ (pid, port, logs, caches, queue, replay case), ui/.cache
 ## Roadmap
 
 - Live parameter changes through gpuFV's command file (`set_end_time`, pause/resume buttons; the channel already exists).
-- Materials and boundary-condition editors (line-level, like the settings editor).
+- Geometry: multi-block and graded-section meshes (now read-only), cylinder/sphere setFields regions.
+- Boundary conditions: rebuild `0/` from `initial/` (rerunning setFields) in place for a case that has not run, so an
+  `alpha.phase1` change takes effect without a new mesh; per-face (nonuniform) values from a file.
+- Materials: temperature-dependent properties if gpuFV gains them; a material library (save/load a property set).
 - Interface contour (alpha = 0.5) and beam marker on the field preview; probes; 3-D view (vtk.js) of the melt pool.
 - Melt-pool metrics streamed during the run once gpuFV writes them (see hooks); calibration view: metric vs parameter across a sweep, with the reference.
 - Queue runner as a small detached process, so queued runs start without the UI open.

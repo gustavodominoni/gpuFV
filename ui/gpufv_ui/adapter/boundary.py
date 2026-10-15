@@ -7,11 +7,18 @@ binary data are read-only. The offered types are gpuFV's (config.toml
 [[boundary.types]], from session/fieldAdapter.C bcTypeFromName), each with
 the entries it needs; constraint types (empty, symmetryPlane, symmetry)
 must match the mesh patch type, which the UI never changes.
+
+The editor (web/views_boundary.py) keeps the desired entries of each
+(field, patch); sync_pending turns them into the pending edits of that
+patch (replacing its previous plan; None removes an entry) and
+desired_entries rebuilds them from the pending edits. Per-face
+(nonuniform) values are never rewritten.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -249,9 +256,34 @@ def switch_type(entries: dict[str, str], new_type: str, bt: BcType, fkind: str) 
     return out
 
 
+def is_nonuniform(value: str) -> bool:
+    return value.lstrip().startswith("nonuniform")
+
+
+def summarize(value: str, limit: int = 60) -> str:
+    """A value short enough for a table cell: per-face lists become
+    'nonuniform List<scalar> (N values)'."""
+    v = " ".join(value.split())
+    if is_nonuniform(v):
+        m = re.match(r"nonuniform\s+(List<\w+>)\s*(\d+)?", v)
+        if m and m.group(2):
+            return f"nonuniform {m.group(1)} ({m.group(2)} values)"
+        if m and "values)" in v:
+            return v[:limit]
+        return f"nonuniform {m.group(1)}" if m else "nonuniform"
+    return v if len(v) <= limit else v[:limit - 3] + "..."
+
+
+def pattern_files(fld: BcField, patch: str) -> list[str]:
+    """Editable files where `patch` has no block of its own (set through a
+    regex key such as ".*Wall"): the patch cannot be edited there."""
+    return [f.rel for f in fld.targets if patch not in f.exact]
+
+
 def plan_edits(fld: BcField, patch: str, desired: dict[str, str]) -> list[Edit]:
     """Line-level edits that turn every editable file's entries for `patch`
-    into `desired` (changed values set, new ones added, dropped ones removed)."""
+    into `desired` (changed values set, new ones added, dropped ones removed).
+    Per-face (nonuniform) values are never written: each file keeps its own."""
     edits: list[Edit] = []
     for f in fld.targets:
         if patch not in f.exact:
@@ -261,9 +293,69 @@ def plan_edits(fld: BcField, patch: str, desired: dict[str, str]) -> list[Edit]:
         if desired.get("type") and cur.get("type") != desired["type"]:
             edits.append(Edit(f.rel, f"{base}/type", desired["type"]))
         for k, v in desired.items():
-            if k != "type" and cur.get(k) != v:
+            if k != "type" and cur.get(k) != v and not is_nonuniform(v):
                 edits.append(Edit(f.rel, f"{base}/{k}", v))
         for k in cur:
             if k not in desired:
                 edits.append(Edit(f.rel, f"{base}/{k}", None))
     return edits
+
+
+# -- pending edits <-> desired entries (Setup > Boundary conditions) -------------------------
+
+Pending = Mapping[tuple[str, str], str | None]      # (file, dictionary path) -> value text; None removes
+
+
+def _patch_prefix(patch: str) -> str:
+    return f"boundaryField/{patch}/"
+
+
+def desired_entries(fld: BcField, patch: str, pending: Pending) -> dict[str, str]:
+    """The entries the user wants for `patch`: the reference file's entries
+    with its pending edits applied (None removes). The inverse of sync_pending,
+    so the editor can always be rebuilt from the pending edits alone."""
+    out = fld.entries(patch)
+    ref = fld.reference
+    if ref is None or not ref.editable:
+        return out
+    prefix = _patch_prefix(patch)
+    for (rel, path), v in pending.items():
+        if rel != ref.rel or not path.startswith(prefix):
+            continue
+        k = path[len(prefix):]
+        if not k or "/" in k:
+            continue
+        if v is None:
+            out.pop(k, None)
+        else:
+            out[k] = v
+    if "type" in out:
+        out = {"type": out["type"], **{k: v for k, v in out.items() if k != "type"}}
+    return out
+
+
+def sync_pending(pending: Pending, fld: BcField, patch: str, desired: dict[str, str]) -> dict[tuple[str, str], str | None]:
+    """A new pending map: the pending keys of `patch` in fld's editable files
+    (keys (rel, 'boundaryField/<patch>/...')) replaced by the edits that turn
+    those files into `desired`. Desired entries equal to the reference file's
+    leave no pending edit for the patch (going back to the file's state
+    discards the change, also in a start-time file that is out of sync).
+    Raises DictEditError when a file sets the patch through a pattern."""
+    rels = {f.rel for f in fld.targets}
+    prefix = _patch_prefix(patch)
+    out = {k: v for k, v in pending.items() if not (k[0] in rels and k[1].startswith(prefix))}
+    if desired != fld.entries(patch):
+        for e in plan_edits(fld, patch, desired):
+            out[(e.file, e.path)] = e.value
+    return out
+
+
+def pending_by_patch(pending: Pending) -> dict[str, set[str]]:
+    """patch -> names of the fields with pending boundary edits on it."""
+    out: dict[str, set[str]] = {}
+    for (rel, path), _ in pending.items():
+        if path.startswith("boundaryField/"):
+            parts = path.split("/")
+            if len(parts) >= 3:
+                out.setdefault(parts[1], set()).add(rel.rsplit("/", 1)[-1])
+    return out

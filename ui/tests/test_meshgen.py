@@ -101,7 +101,53 @@ def test_generate_tiny_case(tmp_path, cfg, fix):
     assert [p.name for p in dest.iterdir() if p.name[0].isdigit()] == ["0"]
     meta = json.loads((dest / ".gpufv-ui" / "origin.json").read_text())
     assert meta["generated_mesh"]["cells"] == [6, 6, 12] and meta["start_time"] == "0"
+    assert "initial_from" not in meta and not any("initial/ copied from" in line for line in res.log)
     assert "startFrom       latestTime" in (dest / "system" / "controlDict").read_text()
+
+
+NONUNIFORM = "FoamFile{format ascii;class volScalarField;}\ninternalField nonuniform List<scalar> 2(0 1);\n"
+
+
+def test_start_fields_plan_initial_from(tmp_path, fix):
+    run = source_case(tmp_path, fix, name="run", initial=False)         # a run copy: no initial/
+    tut = source_case(tmp_path, fix, name="tut", initial=True)
+    assert meshgen.start_fields_plan(run) == ("copy0", "")
+    assert meshgen.start_fields_plan(run, tut) == ("initial", "")
+    (run / "0" / "alpha.phase1").write_text(NONUNIFORM)                  # per-cell data: 0/ cannot be reused
+    assert meshgen.start_fields_plan(run)[0] == ""
+    assert meshgen.start_fields_plan(run, tut) == ("initial", "")       # ... but another case's initial/ can
+    plan, why = meshgen.start_fields_plan(tut, run)                      # initial_from wins over the own initial/
+    assert plan == "" and why == f"{run} has no initial/"
+    assert meshgen.start_fields_plan(run, tmp_path / "missing")[0] == ""
+
+
+def test_generate_with_initial_from(tmp_path, cfg, fix):
+    if not openfoam_available(cfg):
+        pytest.skip("OpenFOAM (blockMesh/setFields) not available")
+    src = source_case(tmp_path / "runs", fix, name="run", initial=False)
+    (src / "0" / "alpha.phase1").write_text(NONUNIFORM)
+    # the tutorial lives in a read-only root (conftest: tmp/ref); mark its initial/ to trace the copy
+    tut = source_case(tmp_path / "ref", fix, name="tut", initial=True)
+    t_file = tut / "initial" / "Temperature"
+    t_file.write_text(t_file.read_text().replace("gradient uniform -1.0e2;\n    }\n    atmosphere",
+                                                 "gradient uniform -42;\n    }\n    atmosphere"))
+    tut_before = {p.name: p.read_bytes() for p in (tut / "initial").iterdir()}
+    bm, sf, text, n, boxes = tiny(src)
+    dest = meshgen.check_target(tmp_path / "runs", "from_tut", cfg)
+    res = meshgen.generate_case(src, dest, cfg, blockmesh_text=text, setfields_text=sf.text,
+                                expected=(bm.lo_m, bm.hi_m, n, bm.grades), plate_boxes_m=boxes,
+                                edits=[Edit("initial/Temperature", "boundaryField/atmosphere/gradient", "uniform -7")],
+                                note="test", initial_from=tut)
+    assert res.ok, (res.message, res.log, res.tool_logs)
+    assert res.cells == 432 and res.metal_cells == res.expected_metal == 288
+    assert f"initial/ copied from {tut}" in res.log
+    for rel in ("initial/Temperature", "0/Temperature"):
+        t = (dest / rel).read_text()
+        assert "gradient uniform -42;" in t and "gradient uniform -7;" in t      # tutorial's initial/ + the edit
+    meta = json.loads((dest / ".gpufv-ui" / "origin.json").read_text())
+    assert meta["initial_from"] == str(tut) and meta["source"] == str(src)
+    assert {p.name: p.read_bytes() for p in (tut / "initial").iterdir()} == tut_before     # read only
+    assert not list(tut.glob("log.*")) and not (tut / "constant" / "polyMesh" / "owner").exists()
 
 
 def test_generate_failure_rolls_back(tmp_path, cfg, fix):

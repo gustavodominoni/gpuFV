@@ -126,6 +126,97 @@ def test_remove_and_field_diff_line_numbers(fix, tmp_path):
     assert first <= line <= first + 4
 
 
+def test_sync_pending_round_trip_and_back_to_original(case, cfg):
+    types = bc.bc_types(cfg)
+    fields = {f.name: f for f in bc.scan_fields(case, cfg)}
+    t = fields["Temperature"]
+    other = {("system/controlDict", "endTime"): "0.2",
+             ("initial/Temperature", "boundaryField/atmosphere/gradient"): "uniform -5"}
+    pending = dict(other)
+    # a type change: both start-time files get the same edits, other keys stay
+    desired = bc.switch_type(t.entries("lowerWall"), "fixedValue", types["fixedValue"], "scalar")
+    desired["value"] = "uniform 301.3"
+    new = bc.sync_pending(pending, t, "lowerWall", desired)
+    assert pending == other                       # pure: the input is not changed
+    for rel in ("initial/Temperature", "0/Temperature"):
+        assert new[(rel, "boundaryField/lowerWall/type")] == "fixedValue"
+        assert new[(rel, "boundaryField/lowerWall/value")] == "uniform 301.3"
+        assert new[(rel, "boundaryField/lowerWall/gradient")] is None
+    assert {k: v for k, v in new.items() if k in other} == other
+    # the editor state is rebuilt from the pending edits alone
+    assert bc.desired_entries(t, "lowerWall", new) == desired
+    assert list(bc.desired_entries(t, "lowerWall", new))[0] == "type"
+    assert bc.desired_entries(t, "atmosphere", new)["gradient"] == "uniform -5"
+    assert bc.pending_by_patch(new) == {"lowerWall": {"Temperature"}, "atmosphere": {"Temperature"}}
+    # a second change replaces the first plan, it does not add to it
+    desired2 = {"type": "fixedGradient", "gradient": "uniform -50"}
+    new2 = bc.sync_pending(new, t, "lowerWall", desired2)
+    assert {k: v for k, v in new2.items() if "lowerWall" in k[1]} == {
+        ("initial/Temperature", "boundaryField/lowerWall/gradient"): "uniform -50",
+        ("0/Temperature", "boundaryField/lowerWall/gradient"): "uniform -50"}
+    # back to the file's state: no pending edit left for the patch
+    for p in (new, new2):
+        back = bc.sync_pending(p, t, "lowerWall", t.entries("lowerWall"))
+        assert back == other
+    assert bc.sync_pending({}, t, "lowerWall", dict(t.entries("lowerWall"))) == {}
+    # applying the plan gives files whose entries are the desired ones
+    apply_edits(case, [Edit(f, p, v) for (f, p), v in new.items() if f.endswith("Temperature")])
+    t2 = {f.name: f for f in bc.scan_fields(case, cfg)}["Temperature"]
+    assert t2.entries("lowerWall") == desired
+    assert [f.patches["lowerWall"] for f in t2.files] == [desired, desired]
+
+
+def test_sync_pending_binary_and_out_of_sync(case, cfg):
+    fields = {f.name: f for f in bc.scan_fields(case, cfg)}
+    a = fields["alpha.phase1"]
+    want = dict(a.entries("atmosphere"), inletValue="uniform 1")
+    new = bc.sync_pending({}, a, "atmosphere", want)
+    # 0/alpha.phase1 is binary (setFields): only initial/ is planned
+    assert new == {("initial/alpha.phase1", "boundaryField/atmosphere/inletValue"): "uniform 1"}
+    # a start-time file out of sync with initial/: untouched until something is changed
+    p = case / "0" / "Temperature"
+    p.write_text(p.read_text().replace("gradient uniform -1.0e2;\n    }\n    atmosphere",
+                                       "gradient uniform -7;\n    }\n    atmosphere"))
+    t = {f.name: f for f in bc.scan_fields(case, cfg)}["Temperature"]
+    assert t.out_of_sync("lowerWall") == ["0/Temperature"] and t.out_of_sync("atmosphere") == []
+    assert bc.sync_pending({}, t, "lowerWall", t.entries("lowerWall")) == {}
+    changed = bc.sync_pending({}, t, "lowerWall", {"type": "fixedGradient", "gradient": "uniform -1.0e2", "value":
+                                                   "uniform 300"})
+    assert changed == {("initial/Temperature", "boundaryField/lowerWall/value"): "uniform 300",
+                       ("0/Temperature", "boundaryField/lowerWall/gradient"): "uniform -1.0e2",
+                       ("0/Temperature", "boundaryField/lowerWall/value"): "uniform 300"}
+
+
+def test_sync_pending_keeps_nonuniform_and_refuses_patterns():
+    big = "nonuniform List<scalar> 2(1 2)"
+    f1 = bc.FieldFile("initial/X", True, field_class="volScalarField",
+                      patches={"w": {"type": "fixedValue", "value": big}}, exact={"w"})
+    f2 = bc.FieldFile("0/X", True, field_class="volScalarField",
+                      patches={"w": {"type": "fixedValue", "value": "nonuniform List<scalar> 2(3 4)"}}, exact={"w"})
+    fld = bc.BcField("X", [f1, f2])
+    new = bc.sync_pending({}, fld, "w", {"type": "calculated", "value": big})
+    # the type changes in both files; each file keeps its own per-face values
+    assert new == {("initial/X", "boundaryField/w/type"): "calculated", ("0/X", "boundaryField/w/type"): "calculated"}
+    assert bc.summarize(big) == "nonuniform List<scalar> (2 values)"
+    assert bc.summarize("uniform   (0 0  0)") == "uniform (0 0 0)"
+    # a patch set through a regex key cannot be edited
+    f3 = bc.FieldFile("initial/Y", True, field_class="volScalarField",
+                      patches={"w": {"type": "zeroGradient"}}, exact=set())
+    fy = bc.BcField("Y", [f3])
+    assert bc.pattern_files(fy, "w") == ["initial/Y"]
+    with pytest.raises(DictEditError):
+        bc.sync_pending({}, fy, "w", {"type": "fixedValue", "value": "uniform 1"})
+
+
+def test_pending_text_shows_removals():
+    from gpufv_ui.web.actions import pending_text
+    assert pending_text("0/U", "boundaryField/atmosphere/rho", None) == "0/U: boundaryField/atmosphere/rho (removed)"
+    assert pending_text("0/U", "boundaryField/atmosphere/rho", None, short=True) == "U atmosphere/rho (removed)"
+    assert pending_text("system/controlDict", "endTime", "0.1", short=True) == "endTime = 0.1"
+    assert pending_text("constant/physicalProperties.phase2", "cp", "600", short=True) == "phase2 cp = 600"
+    assert pending_text("constant/phaseProperties", "sigma", "1.6", short=True) == "sigma = 1.6"
+
+
 def test_started_reason(case, cfg):
     assert started_reason(case, cfg) == ""
     (case / "0.001").mkdir()

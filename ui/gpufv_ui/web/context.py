@@ -24,8 +24,9 @@ class Ctx:
     case: Path | None = None
     view: str = "dashboard"
     dark: bool = False
-    # pending settings edits for the current case: (file, dict path) -> value text
-    pending: dict[tuple[str, str], str] = field(default_factory=dict)
+    # pending settings edits for the current case: (file, dict path) -> value
+    # text, or None to remove the entry (boundary-condition entries)
+    pending: dict[tuple[str, str], str | None] = field(default_factory=dict)
     # gpuFV environment overrides for new runs: name -> value
     env_overrides: dict[str, str] = field(default_factory=dict)
     tick_hooks: list[Callable[[], Any]] = field(default_factory=list)
