@@ -164,7 +164,7 @@ def domain_svg(*, view: str, lo_mm: list[float], hi_mm: list[float], n: list[int
                    f"{2 * beam.a / geo.MM:.3g} mm at y = {_mm(f)} mm, Y_R = {_mm(beam.Y_R / geo.MM)} mm; "
                    f"deposited at the plate surface")
             out.append(f'<g clip-path="url(#{clip})"><title>{escape(tip)}</title>')
-            if y_low > surf:
+            if y_low > surf and f <= hi_mm[v_ax]:          # only when the waist itself is in the domain
                 out.append(f'<path d="{outline(beam_envelope(beam, c_lo, c_hi, surf, y_low))}" '
                            f'style="fill:var(--gf-beam);fill-opacity:.08;stroke:var(--gf-beam);stroke-width:.8;'
                            f'stroke-dasharray:3 2"/>')
