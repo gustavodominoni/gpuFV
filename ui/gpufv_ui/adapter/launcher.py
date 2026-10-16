@@ -28,7 +28,7 @@ from pathlib import Path
 from ..config import Config
 from .cases import is_case, readonly_reason
 from .fields import is_time_name, time_dirs
-from .foamdict import DictEditError, FoamDict
+from .foamdict import NEW_FILE, DictEditError, FoamDict
 from .processes import SolverProcess, processes_by_case
 
 
@@ -150,9 +150,22 @@ def open_dict(case: Path, rel: str) -> FoamDict:
 
 def apply_edits(case: Path, edits: list[Edit], *, save: bool = True) -> dict[str, FoamDict]:
     """Line-level edits grouped per file; returns the edited dictionaries
-    (unsaved when save=False, for previews/diffs)."""
+    (unsaved when save=False, for previews/diffs). An edit with path
+    NEW_FILE creates its file (value = the whole text; refused when the file
+    exists); it is applied before the other edits of that file."""
     docs: dict[str, FoamDict] = {}
-    for e in edits:
+    for e in sorted(edits, key=lambda e: e.path != NEW_FILE):
+        if e.path == NEW_FILE:
+            p = case / e.file
+            if p.exists() or e.file in docs:
+                raise DictEditError(f"{e.file} already exists: not created again")
+            if not p.parent.is_dir():
+                raise DictEditError(f"{e.file}: the folder {p.parent.name}/ does not exist")
+            d = FoamDict("", p)
+            d.text = e.value or ""
+            d.entries = d._parse()
+            docs[e.file] = d
+            continue
         if e.file not in docs:
             docs[e.file] = open_dict(case, e.file)
         if e.value is None:

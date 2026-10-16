@@ -15,7 +15,7 @@ from nicegui import run, ui
 from ..adapter import launcher as la
 from ..adapter.cases import unsupported_files
 from ..adapter.fields import time_dirs
-from ..adapter.foamdict import DictEditError
+from ..adapter.foamdict import NEW_FILE, DictEditError
 from .common import button, code_block, confirm, dialog_frame, diff_html, text_input, win_path
 from .context import Ctx
 
@@ -188,7 +188,9 @@ def pending_edits(ctx: Ctx) -> list[la.Edit]:
 def pending_text(file: str, path: str, value: str | None, *, short: bool = False) -> str:
     """One pending change for display: 'system/controlDict: endTime = 0.1',
     or short 'endTime = 0.1'; boundary entries as 'U atmosphere/value = ...';
-    removals as '... (removed)'."""
+    removals as '... (removed)'; new files as 'physicalProperties.metalB (new file)'."""
+    if path == NEW_FILE:
+        return f"{file.rsplit('/', 1)[-1] if short else file} (new file)"
     if short:
         base = file.rsplit("/", 1)[-1]
         if path.startswith("boundaryField/"):
@@ -230,7 +232,8 @@ async def review_and_save(ctx: Ctx) -> None:
         bdir.mkdir(parents=True, exist_ok=True)
         for f, d in docs.items():
             if d.changed:
-                shutil.copy2(ctx.case / f, bdir / f"{f.replace('/', '_')}.{stamp}")
+                if (ctx.case / f).exists():          # a new file has nothing to back up
+                    shutil.copy2(ctx.case / f, bdir / f"{f.replace('/', '_')}.{stamp}")
                 d.save()
     except OSError as e:
         ui.notify(f"Save failed: {e}", type="negative")

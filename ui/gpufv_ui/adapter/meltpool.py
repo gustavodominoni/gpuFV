@@ -45,6 +45,13 @@ class MeltMetrics:
     fusion_zone: Extent | None = None
     peak_Tmax: float | None = None
     error: str = ""
+    # beamWeldFoam's second metal, when alpha.metalB is written: cells where
+    # metal B is most of the metal (alpha.metalB/alpha.phase1 > 0.5), the
+    # molten ones (epsilon1 definition) and metal B's share of the molten
+    # metal (sum alpha.metalB / sum alpha.phase1 over the molten cells)
+    metal_b_cells: int | None = None
+    molten_b_cells: int | None = None
+    pool_b_share: float | None = None
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -59,7 +66,8 @@ class MeltMetrics:
                 v[k] = tuple(v.get(k) or (0.0, 0.0))
             return Extent(**v)
         return cls(d["time"], d["time_name"], d.get("peak_T"), d.get("metal_cells", 0), ext(d.get("molten_eps")),
-                   ext(d.get("molten_T")), ext(d.get("fusion_zone")), d.get("peak_Tmax"), d.get("error", ""))
+                   ext(d.get("molten_T")), ext(d.get("fusion_zone")), d.get("peak_Tmax"), d.get("error", ""),
+                   d.get("metal_b_cells"), d.get("molten_b_cells"), d.get("pool_b_share"))
 
 
 def extent(mask: np.ndarray, grid: StructuredGrid) -> Extent | None:
@@ -109,6 +117,18 @@ def compute(case: Path, time_name: str, cfg: Config) -> MeltMetrics:
             out.peak_Tmax = float(read_field(tm).scalar(n).max())
         except (OSError, ValueError):
             pass
+    fb = d / mp.get("metal_b_field", "alpha.metalB")
+    if field_exists(fb):
+        try:
+            ab = read_field(fb).scalar(n)
+            if ab.size == n:
+                b_major = metal & (ab > 0.5 * alpha)
+                out.metal_b_cells = int(b_major.sum())
+                out.molten_b_cells = int((molten_eps & b_major).sum())
+                a_m = float(alpha[molten_eps].sum())
+                out.pool_b_share = float(ab[molten_eps].sum()) / a_m if a_m > 0 else None
+        except (OSError, ValueError):
+            pass
     return out
 
 
@@ -127,8 +147,9 @@ class MeltCache:
     @staticmethod
     def _key(case: Path, time_name: str, cfg: Config) -> str:
         mt = 0
-        for f in ("temperature_field", "metal_field", "molten_field"):
-            p = case / time_name / str(cfg.get(f"meltpool.{f}", ""))
+        for f, default in (("temperature_field", ""), ("metal_field", ""), ("molten_field", ""),
+                           ("metal_b_field", "alpha.metalB")):
+            p = case / time_name / str(cfg.get(f"meltpool.{f}", default))
             try:
                 mt += p.stat().st_mtime_ns
             except OSError:

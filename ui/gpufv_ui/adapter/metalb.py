@@ -1,0 +1,227 @@
+"""beamWeldFoam's optional second metal, "metal B" (the user's fork,
+gustavodominoni/beamWeldFoam PR #4; gpuFV does not support it yet).
+
+The solver enables it when constant/physicalProperties.metalB exists, and
+then reads the field alpha.metalB (metal B's volume fraction, MUST_READ) at
+the start time. Phase 1 is the metal, metal A where alpha.metalB is 0
+(metalB.C, readMetalB):
+
+- required in physicalProperties.metalB: rho nu cp kappa Tsolidus Tliquidus
+  LatentHeat beta (plain numbers); cpsolid and kappasolid default to metal
+  B's cp and kappa;
+- optional: Tvap, Mm, LatentHeatVap, dsigmadT (default: metal A's, in
+  constant/phaseProperties) and sigma (only when metal A's sigma is a plain
+  number; the solver stops otherwise). Values that differ from metal A's
+  switch on Raoult's-law vaporisation, the solutal Marangoni term and the
+  blended dsigma/dT.
+
+Here: the starting files the UI writes when metal B is added (a property
+file with metal A's values, alpha.metalB made from alpha.phase1 with every
+value 0) and the checks shown in Setup > Materials.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..config import Config
+from .cases import started_reason
+from .fields import time_dirs
+from .foamdict import NEW_FILE, FoamDict, has_binary_data  # noqa: F401  (NEW_FILE re-exported)
+from .materials import Derived, derived, split_value
+
+PROPS = "constant/physicalProperties.metalB"
+ALPHA = "alpha.metalB"
+FRACTION = "metalBFraction"
+PHASE1 = "constant/physicalProperties.phase1"
+IFACE = "constant/phaseProperties"
+
+REQUIRED = ("rho", "nu", "cp", "kappa", "Tsolidus", "Tliquidus", "LatentHeat", "beta")
+OPTIONAL_OWN = {"cpsolid": "cp", "kappasolid": "kappa"}           # default: metal B's own value
+FROM_METAL_A = ("Tvap", "Mm", "LatentHeatVap", "dsigmadT", "sigma")   # default: metal A's (phaseProperties)
+
+# (key, comment) in the order written; units in ASCII (the files are latin-1)
+_LAYOUT = [
+    ("nu", "Kinematic viscosity of the liquid [m^2/s]"),
+    ("rho", "Density [kg/m^3]"),
+    ("cp", "Liquid specific heat capacity [J/kg/K]"),
+    ("cpsolid", "Solid specific heat capacity [J/kg/K]"),
+    ("kappa", "Liquid thermal conductivity [W/m/K]"),
+    ("kappasolid", "Solid thermal conductivity [W/m/K]"),
+    ("Tsolidus", "Solidus temperature [K]"),
+    ("Tliquidus", "Liquidus temperature [K]"),
+    ("LatentHeat", "Latent heat of fusion [J/kg]"),
+    ("beta", "Thermal expansion coefficient [1/K]"),
+]
+
+_HEADER = """/*--------------------------------*- C++ -*----------------------------------*\\
+  =========                 |
+  \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\\\    /   O peration     | Website:  https://openfoam.org
+    \\\\  /    A nd           | Version:  13
+     \\\\/     M anipulation  |
+\\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      physicalProperties.metalB;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Metal B: beamWeldFoam's second metal (its volume fraction is alpha.metalB).
+// The presence of this file enables it. Written by the gpuFV UI with the
+// values of metal A (constant/physicalProperties.phase1): replace them with
+// the data of metal B.
+
+"""
+
+_FOOTER = """
+// Optional vaporisation and surface properties of metal B: Tvap, Mm,
+// LatentHeatVap, sigma, dsigmadT. When absent, those of metal A in
+// constant/phaseProperties are used.
+
+// ************************************************************************* //
+"""
+
+
+def _num(doc: FoamDict | None, key: str) -> str | None:
+    if doc is None:
+        return None
+    e = doc.find(key)
+    if e is None or e.parent or e.is_block:
+        return None
+    sv = split_value(doc.raw(e))
+    return sv[1] if sv else None
+
+
+def props_template(phase1: FoamDict | None) -> str:
+    """physicalProperties.metalB with metal A's numbers (plain numbers: the
+    solver reads them as scalars, without dimensions). An entry metal A does
+    not have is left out (a required one is then flagged by the checks)."""
+    lines = []
+    for key, comment in _LAYOUT:
+        v = _num(phase1, key)
+        if v is None:
+            continue
+        lines.append(f"// {comment}\n{key:<15} {v};\n\n")
+    return _HEADER + "".join(lines).rstrip("\n") + "\n" + _FOOTER
+
+
+def alpha_template(alpha1_text: str) -> str | None:
+    """alpha.metalB from a plain-text alpha.phase1: the same boundary types,
+    every value 0. None when alpha.phase1 holds per-cell/per-face data."""
+    if has_binary_data(alpha1_text.encode("latin-1")) or re.search(r"\bnonuniform\b", alpha1_text):
+        return None
+    t = re.sub(r'(\bobject\s+)"?alpha\.phase1"?(\s*;)', r"\1alpha.metalB\2", alpha1_text)
+    return re.sub(r"\buniform\s+[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", "uniform 0", t)
+
+
+def alpha_source(case: Path) -> str | None:
+    """The text alpha.metalB is made from: a plain-text alpha.phase1 of
+    initial/, else of the first time directory."""
+    cands = [case / "initial" / "alpha.phase1"]
+    times = time_dirs(case)
+    if times:
+        cands.append(case / times[0][1] / "alpha.phase1")
+    for p in cands:
+        try:
+            t = alpha_template(p.read_bytes().decode("latin-1"))
+        except OSError:
+            continue
+        if t is not None:
+            return t
+    return None
+
+
+@dataclass
+class Staging:
+    files: dict[str, str] = field(default_factory=dict)      # rel -> text of the new file
+    notes: list[str] = field(default_factory=list)
+
+
+def stage_new(case: Path, cfg: Config) -> Staging:
+    """The files 'Add metal B' creates: the property file and alpha.metalB in
+    initial/ and, in a case that has not run, in its start-time directory."""
+    st = Staging()
+    if not (case / PROPS).exists():
+        try:
+            phase1 = FoamDict.from_file(case / PHASE1)
+        except OSError:
+            phase1 = None
+        st.files[PROPS] = props_template(phase1)
+    alpha = alpha_source(case)
+    targets = []
+    if (case / "initial").is_dir():
+        targets.append("initial")
+    times = time_dirs(case)
+    if times and not started_reason(case, cfg):
+        targets.append(times[0][1])
+    for d in targets:
+        if (case / d / ALPHA).exists():
+            continue
+        if alpha is None:
+            st.notes.append(f"{d}/{ALPHA} is not created: alpha.phase1 holds per-cell data. Setup > Geometry & mesh "
+                            f"> Generate new case creates it.")
+        else:
+            st.files[f"{d}/{ALPHA}"] = alpha
+    if not targets:
+        st.notes.append(f"{ALPHA} is not created here (the case has run and has no initial/): Generate new case "
+                        f"(Geometry & mesh) creates it.")
+    return st
+
+
+def start_field_ok(case: Path, pending_new: set[str]) -> tuple[bool, str]:
+    """Is alpha.metalB in the time directory the solver starts from (the
+    latest), on disk or as a pending new file?"""
+    times = time_dirs(case)
+    if not times:
+        return False, ""
+    t = times[-1][1]
+    return (case / t / ALPHA).exists() or f"{t}/{ALPHA}" in pending_new, t
+
+
+def options(b: dict[str, float | None], a_iface: dict[str, float | None], sigma_given: bool) -> list[str]:
+    """The solver switches these values turn on (metalB.C readMetalB)."""
+    out = []
+    vap = [k for k in ("Tvap", "Mm", "LatentHeatVap") if b.get(k) is not None and b.get(k) != a_iface.get(k)]
+    if vap:
+        out.append("vaporisation of each metal (Raoult's law), from " + ", ".join(vap))
+    if sigma_given and b.get("sigma") is not None and b.get("sigma") != a_iface.get("sigma"):
+        out.append("blended surface tension and the solutal Marangoni force, from sigma")
+    if b.get("dsigmadT") is not None and b.get("dsigmadT") != a_iface.get("dsigmadT"):
+        out.append("blended dsigma/dT (thermal Marangoni), from dsigmadT")
+    return out
+
+
+def checks(b: dict[str, float | None], a_iface: dict[str, float | None], *, sigma_a_number: bool,
+           sigma_given: bool, alpha_ok: bool, start: str) -> list[Derived]:
+    """Metal B's checks and derived values; b holds metal B's values
+    (pending edits included, None when absent)."""
+    out: list[Derived] = []
+    missing = [k for k in REQUIRED if b.get(k) is None]
+    if missing:
+        out.append(Derived("Metal B", "missing " + ", ".join(missing), "crit",
+                           "beamWeldFoam stops: these entries of physicalProperties.metalB have no default."))
+    if sigma_given and not sigma_a_number:
+        out.append(Derived("Metal B surface tension", "not allowed here", "crit",
+                           "sigma of metal B can only be given when metal A's sigma (phaseProperties) is a constant: "
+                           "beamWeldFoam stops otherwise."))
+    if not alpha_ok:
+        where = f"{start}/" if start else "the start time"
+        out.append(Derived("Start field", f"{ALPHA} missing in {where}", "warn",
+                           f"beamWeldFoam must read {ALPHA} at the start time. Setup > Geometry & mesh > Generate new "
+                           f"case creates it with the plate regions of metal B."))
+    full = dict(b)
+    for k in ("cpsolid", "kappasolid"):
+        if full.get(k) is None:
+            full[k] = full.get(OPTIONAL_OWN[k])
+    iface_b = {k: (b.get(k) if b.get(k) is not None else a_iface.get(k)) for k in ("Tvap", "Mm", "LatentHeatVap")}
+    for d in derived(full, iface_b):
+        out.append(Derived(f"Metal B: {d.label}", d.value, d.level, d.help))
+    for o in options(b, a_iface, sigma_given):
+        out.append(Derived("Metal B switches on", o, "", "These differ from metal A's values (metalB.C readMetalB)."))
+    return out

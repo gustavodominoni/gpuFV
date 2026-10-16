@@ -108,9 +108,10 @@ temperature_field = "Temperature"
 solidus_K = 1878.0                 # EB_3D_coarse phase 1 (constant/physicalProperties.phase1)
 fusion_zone_field = "fusionZone"   # gpuFV running maxima, when written
 tmax_field = "Tmax"
+metal_b_field = "alpha.metalB"     # beamWeldFoam's second metal, when written
 
 [preview]
-fields = ["Temperature", "alpha.phase1", "epsilon1"]
+fields = ["Temperature", "alpha.phase1", "epsilon1", "alpha.metalB", "metalBFraction"]   # listed first when written
 depth_axis = "y"                   # the beam enters from y = 0: drawn downwards
 beam_velocity_key = "MELTING/HS_velocity"   # beam centre z = HS_velocity*t + HS_lg
 beam_offset_key = "MELTING/HS_lg"
@@ -258,6 +259,12 @@ message = "This case has a second metal (constant/physicalProperties.metalB, bea
 phase_files = ["constant/physicalProperties.phase1", "constant/physicalProperties.phase2"]
 phase_labels = ["Phase 1 (metal)", "Phase 2 (gas)"]
 interface_file = "constant/phaseProperties"
+# beamWeldFoam's optional second metal (the user's fork, PR #4): enabled by
+# this file, with the field alpha.metalB. The interface entries marked
+# metal_b = true can be set for metal B too (absent: metal A's value).
+metal_b_file = "constant/physicalProperties.metalB"
+metal_b_label = "Metal B"
+phase_labels_two_metals = ["Phase 1 (metal A)", "Phase 2 (gas)"]
 
 [[materials.phase]]
 key = "rho"
@@ -315,11 +322,13 @@ help = "Boussinesq buoyancy."
 
 [[materials.interface]]
 key = "sigma"
+metal_b = true
 label = "Surface tension"
 unit = "N/m"
 
 [[materials.interface]]
 key = "dsigmadT"
+metal_b = true
 label = "Surface tension temperature coefficient"
 unit = "N/(m·K)"
 help = "Marangoni coefficient dsigma/dT."
@@ -332,16 +341,19 @@ help = "Used by the recoil (vapour) pressure model."
 
 [[materials.interface]]
 key = "Tvap"
+metal_b = true
 label = "Vaporisation temperature"
 unit = "K"
 
 [[materials.interface]]
 key = "Mm"
+metal_b = true
 label = "Molar mass"
 unit = "kg/mol"
 
 [[materials.interface]]
 key = "LatentHeatVap"
+metal_b = true
 label = "Latent heat of vaporisation"
 unit = "J/kg"
 

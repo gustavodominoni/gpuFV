@@ -701,12 +701,62 @@ def read_blockmesh(case: Path) -> BlockMesh | None:
 
 # -- setFieldsDict -------------------------------------------------------------------
 
+METAL_FIELD = "alpha.phase1"
+METAL_B_FIELD = "alpha.metalB"
+METAL_NAMES = {"A": "Metal A", "B": "Metal B", "gas": "Gas", "other": "Other fields"}
+
+
+def field_values(text: str) -> dict[str, float]:
+    """'volScalarFieldValue alpha.phase1 1.0 volScalarFieldValue alpha.metalB 1'
+    -> {'alpha.phase1': 1.0, 'alpha.metalB': 1.0} (scalar values only)."""
+    out: dict[str, float] = {}
+    toks = text.split()
+    for i, t in enumerate(toks[:-2]):
+        if t == "volScalarFieldValue":
+            try:
+                out[toks[i + 1]] = float(toks[i + 2])
+            except ValueError:
+                pass
+    return out
+
+
+def region_metal(values: dict[str, float]) -> str:
+    """What a region fills: 'B' (alpha.metalB set), 'A' (alpha.phase1 set),
+    'gas' (alpha.phase1 cleared) or 'other'."""
+    if values.get(METAL_B_FIELD, 0.0) > 0.5:
+        return "B"
+    if METAL_FIELD in values:
+        return "A" if values[METAL_FIELD] > 0.5 else "gas"
+    return "other"
+
+
+def metal_values(metal: str, two_metals: bool) -> list[tuple[str, str]]:
+    """fieldValues of a new region. A metal-A region also clears
+    alpha.metalB when the case has metal B (it may cover a metal-B region
+    listed before it: setFields applies the regions in order)."""
+    if metal == "B":
+        return [(METAL_FIELD, "1"), (METAL_B_FIELD, "1")]
+    if metal == "gas":
+        return [(METAL_FIELD, "0")] + ([(METAL_B_FIELD, "0")] if two_metals else [])
+    return [(METAL_FIELD, "1")] + ([(METAL_B_FIELD, "0")] if two_metals else [])
+
+
+@dataclass
+class NewRegion:
+    """A boxToCell region added in the editor (corners in metres)."""
+    metal: str
+    lo: list[float]
+    hi: list[float]
+
+
 @dataclass
 class SetBox:
     index: int                 # region number in the regions list
     lo: list[Tok]
     hi: list[Tok]
     values: str                # fieldValues, e.g. "volScalarFieldValue alpha.phase1 1.0"
+    start: int = -1            # span of the whole region (name ... closing brace)
+    end: int = -1
 
     @property
     def lo_m(self) -> list[float]:
@@ -715,6 +765,14 @@ class SetBox:
     @property
     def hi_m(self) -> list[float]:
         return [t.value for t in self.hi]
+
+    @property
+    def values_d(self) -> dict[str, float]:
+        return field_values(self.values)
+
+    @property
+    def metal(self) -> str:
+        return region_metal(self.values_d)
 
 
 @dataclass
@@ -725,12 +783,37 @@ class SetFields:
     boxes: list[SetBox] = field(default_factory=list)
     others: list[str] = field(default_factory=list)     # regions shown read-only
     reason: str = ""
+    defaults_close: int = -1      # offset of the ')' closing defaultFieldValues
+    regions_close: int = -1       # offset of the ')' closing regions
 
-    def render(self, boxes_m: dict[int, tuple[list[float], list[float]]]) -> str:
+    @property
+    def defaults_d(self) -> dict[str, float]:
+        return field_values(self.defaults)
+
+    @property
+    def has_metal_b(self) -> bool:
+        return METAL_B_FIELD in self.defaults_d or any(METAL_B_FIELD in b.values_d for b in self.boxes)
+
+    def render(self, boxes_m: dict[int, tuple[list[float], list[float]]], *, removed: frozenset[int] | set[int] = frozenset(),
+               added: list[NewRegion] | tuple = ()) -> str:
         """New box corners in metres (setFields uses mesh coordinates, no
-        convertToMeters); unchanged numbers keep their spelling."""
+        convertToMeters); unchanged numbers keep their spelling. `removed`:
+        region indices whose whole region is deleted; `added`: regions
+        appended at the end of the list (applied last by setFields). When a
+        region sets alpha.metalB and defaultFieldValues does not, it gets
+        'volScalarFieldValue alpha.metalB 0'."""
         repl: list[tuple[int, int, str]] = []
         for b in self.boxes:
+            if b.index in removed:
+                if b.start < 0:
+                    raise GeometryError(f"region {b.index + 1} cannot be removed")
+                ls = self.text.rfind("\n", 0, b.start) + 1
+                le = self.text.find("\n", b.end)
+                le = len(self.text) if le < 0 else le + 1
+                if self.text[ls:b.start].strip() or self.text[b.end:le].strip():
+                    ls, le = b.start, b.end
+                repl.append((ls, le, ""))
+                continue
             if b.index not in boxes_m:
                 continue
             lo, hi = boxes_m[b.index]
@@ -740,7 +823,77 @@ class SetFields:
                 for tok, v in ((b.lo[a], lo[a]), (b.hi[a], hi[a])):
                     if not _close(tok.value, v):
                         repl.append((tok.start, tok.end, fmt_num(v)))
+        if added:
+            if self.regions_close < 0:
+                raise GeometryError(f"setFieldsDict: {self.reason or 'no regions list'}: regions cannot be added")
+            two = self.has_metal_b or any(r.metal == "B" for r in added)
+            blocks = []
+            for r in added:
+                for a in range(3):
+                    if not (math.isfinite(r.lo[a]) and math.isfinite(r.hi[a])) or r.hi[a] <= r.lo[a]:
+                        raise GeometryError(f"new region {AXES[a]}: max must be larger than min")
+                vals = "".join(f"            volScalarFieldValue {f} {v}\n" for f, v in metal_values(r.metal, two))
+                blocks.append(f"    // {METAL_NAMES.get(r.metal, r.metal)} (added in the gpuFV UI)\n"
+                              f"    boxToCell\n    {{\n"
+                              f"        box ({' '.join(fmt_num(v) for v in r.lo)}) "
+                              f"({' '.join(fmt_num(v) for v in r.hi)});\n"
+                              f"        fieldValues\n        (\n{vals}        );\n    }}\n")
+            repl.append(self._before_close(self.regions_close, "\n" + "\n".join(blocks)))
+        kept = [b for b in self.boxes if b.index not in removed]
+        needs_b = any(METAL_B_FIELD in b.values_d for b in kept) or any(r.metal == "B" for r in added)
+        if needs_b and METAL_B_FIELD not in self.defaults_d:
+            if self.defaults_close < 0:
+                raise GeometryError("setFieldsDict has no defaultFieldValues list: alpha.metalB cannot be added")
+            repl.append(self._before_close(self.defaults_close, f"    volScalarFieldValue {METAL_B_FIELD} 0\n",
+                                           inline=f" volScalarFieldValue {METAL_B_FIELD} 0 "))
         return _apply(self.text, repl)
+
+    def _before_close(self, close: int, block: str, inline: str | None = None) -> tuple[int, int, str]:
+        """Insert before a list's closing ')': on its own line when the ')'
+        starts a line, else inline."""
+        ls = self.text.rfind("\n", 0, close) + 1
+        if self.text[ls:close].strip() == "":
+            return ls, ls, block
+        return close, close, inline if inline is not None else "\n" + block
+
+
+def setfields_cells(lo_m: list[float], hi_m: list[float], n: list[int], grading: list[Grading],
+                    defaults: dict[str, float], regions: list[tuple[dict[str, float], list[float], list[float]]],
+                    fields: tuple[str, ...] = (METAL_FIELD, METAL_B_FIELD)) -> dict[str, int]:
+    """Cells whose value is above 0.5 after setFields, per field: defaults
+    first, then each boxToCell region in order (cell centres inside the
+    box), later regions overriding earlier ones. Fields neither set nor
+    defaulted stay 0 (the start fields are uniform 0). Exact and cheap: the
+    cells are grouped into the blocks the region boundaries cut."""
+    ranges: list[list[tuple[int, int]]] = []
+    cuts: list[list[int]] = []
+    for a in range(3):
+        e = axis_edges(lo_m[a], hi_m[a], n[a], grading[a])
+        c = (e[:-1] + e[1:]) / 2
+        tol = 1e-12 * max(1.0, abs(hi_m[a] - lo_m[a]))
+        ra, ca = [], {0, int(n[a])}
+        for _, blo, bhi in regions:
+            idx = np.nonzero((c >= blo[a] - tol) & (c <= bhi[a] + tol))[0]
+            r = (int(idx[0]), int(idx[-1]) + 1) if idx.size else (0, 0)
+            ra.append(r)
+            ca.update(r)
+        ranges.append(ra)
+        cuts.append(sorted(ca))
+    out = {f: 0 for f in fields}
+    for i0, i1 in zip(cuts[0][:-1], cuts[0][1:]):
+        for j0, j1 in zip(cuts[1][:-1], cuts[1][1:]):
+            for k0, k1 in zip(cuts[2][:-1], cuts[2][1:]):
+                vals = {f: defaults.get(f, 0.0) for f in fields}
+                for r, (v, _, _) in enumerate(regions):
+                    (a0, a1), (b0, b1), (c0, c1) = ranges[0][r], ranges[1][r], ranges[2][r]
+                    if a0 <= i0 < a1 and b0 <= j0 < b1 and c0 <= k0 < c1:
+                        for f in fields:
+                            if f in v:
+                                vals[f] = v[f]
+                for f in fields:
+                    if vals[f] > 0.5:
+                        out[f] += (i1 - i0) * (j1 - j0) * (k1 - k0)
+    return out
 
 
 def _squash(s: str) -> str:
@@ -754,14 +907,19 @@ def parse_setfields(text: str, path: Path | None = None) -> SetFields:
     d = fd.find("defaultFieldValues")
     if d is not None and not d.is_block:
         sf.defaults = _squash(fd.raw(d)).strip("()").strip()
+        dt = tokens(text, d.value_start, d.value_end)
+        if dt and dt[-1].text == ")":
+            sf.defaults_close = dt[-1].start
     r = fd.find("regions")
     if r is None or r.is_block:
         sf.reason = "no regions list"
         return sf
-    body = _list_body(tokens(text, r.value_start, r.value_end))
+    rt = tokens(text, r.value_start, r.value_end)
+    body = _list_body(rt)
     if body is None:
         sf.reason = "regions list not understood"
         return sf
+    sf.regions_close = rt[-1].start
     i = 0
     index = 0
     while i < len(body):
@@ -781,7 +939,8 @@ def parse_setfields(text: str, path: Path | None = None) -> SetFields:
             box = _box_of(inner) if t.text == "boxToCell" else None
             fv = _field_values(inner)
             if box is not None:
-                sf.boxes.append(SetBox(index, box[0], box[1], fv))
+                end = body[j].end if j < len(body) else body[-1].end
+                sf.boxes.append(SetBox(index, box[0], box[1], fv, t.start, end))
             else:
                 sf.others.append(f"{t.text}" + (f" ({fv})" if fv else "") + " (read-only here)")
             index += 1
@@ -998,6 +1157,44 @@ def plate_span(lo_m: list[float], hi_m: list[float], boxes: list[tuple[list[floa
     if not spans:
         return None
     return min(s[0] for s in spans), max(s[1] for s in spans)
+
+
+def metal_checks(lo_m: list[float], hi_m: list[float], n: list[int], grading: list[Grading],
+                 regions: list[tuple[str, list[float], list[float]]], *, has_props: bool) -> list[Check]:
+    """Per-metal plate checks for two metals (beamWeldFoam's metal B):
+    regions = (metal 'A'/'B'/..., lo, hi) in metres, has_props = the case
+    has (or will have) constant/physicalProperties.metalB."""
+    out: list[Check] = []
+    mm = lambda v: f"{v / MM:.4g} mm"  # noqa: E731
+    kinds = {k for k, _, _ in regions}
+    if "B" not in kinds and not has_props:
+        return out
+    edges = axis_edges(lo_m[1], hi_m[1], n[1], grading[1])
+    yc = (edges[:-1] + edges[1:]) / 2
+    tops: dict[str, float] = {}
+    for k in ("A", "B"):
+        boxes = [(blo, bhi) for kk, blo, bhi in regions if kk == k]
+        span = plate_span(lo_m, hi_m, boxes) if boxes else None
+        if span is None:
+            continue
+        xs = plate_span(lo_m, hi_m, boxes, axis=0)
+        top, bottom = span
+        tops[k] = top
+        cells = int(np.count_nonzero((yc >= top) & (yc <= bottom)))
+        out.append(Check("info", f"{METAL_NAMES[k]}: x {mm(xs[0])} … {mm(xs[1])}, y {mm(top)} … {mm(bottom)} "
+                                 f"({mm(bottom - top)}, {cells} cells thick)." if xs else
+                         f"{METAL_NAMES[k]}: y {mm(top)} … {mm(bottom)}."))
+    if "A" in tops and "B" in tops and abs(tops["A"] - tops["B"]) > 0.5 * float(np.min(np.diff(edges))):
+        out.append(Check("info", f"The plates have different thickness: surface at y = {mm(tops['A'])} (metal A) and "
+                                 f"{mm(tops['B'])} (metal B). The beam heats the first metal cell of each column from "
+                                 f"the y-min side, so it follows the step."))
+    if "B" in kinds and not has_props:
+        out.append(Check("warn", "Metal B regions, but no constant/physicalProperties.metalB: beamWeldFoam then "
+                                 "ignores alpha.metalB (all metal is metal A). Add metal B in Setup > Materials."))
+    if has_props and "B" not in kinds:
+        out.append(Check("warn", "constant/physicalProperties.metalB is set, but no region fills metal B "
+                                 "(alpha.metalB): all the metal would be metal A. Add a metal-B plate region."))
+    return out
 
 
 def beam_checks(lo_m: list[float], hi_m: list[float], n: list[int], grading: list[Grading],

@@ -57,12 +57,19 @@ def _f(v: float | None, d: int = 4) -> str:
 
 def metrics_rows(ms: list[MeltMetrics]) -> str:
     rows = []
+    two = any(m.metal_b_cells is not None for m in ms)        # beamWeldFoam's second metal written
     for m in ms:
         e, t, fz = m.molten_eps, m.molten_T, m.fusion_zone
         if m.error:
-            rows.append(f"<tr><td class='num'>{m.time * 1e3:.3f}</td><td colspan='9' class='st-warn'>{esc(m.error)}"
-                        f"</td></tr>")
+            rows.append(f"<tr><td class='num'>{m.time * 1e3:.3f}</td><td colspan='{12 if two else 9}' "
+                        f"class='st-warn'>{esc(m.error)}</td></tr>")
             continue
+        b_cols = ""
+        if two:
+            share = f"{m.pool_b_share:.1%}" if m.pool_b_share is not None else DASH
+            b_cols = (f"<td class='num'>{m.metal_b_cells if m.metal_b_cells is not None else DASH}</td>"
+                      f"<td class='num'>{m.molten_b_cells if m.molten_b_cells is not None else DASH}</td>"
+                      f"<td class='num'>{share}</td>")
         rows.append(
             f"<tr><td class='num'>{m.time * 1e3:.3f}</td><td class='num'>{_f(m.peak_T, 5)}</td>"
             f"<td class='num'>{e.cells if e else 0}</td><td class='num'>{_f(e.width_mm if e else None)}</td>"
@@ -71,18 +78,22 @@ def metrics_rows(ms: list[MeltMetrics]) -> str:
             f"<td class='num'>{t.cells if t else 0}</td>"
             f"<td class='num'>{(_f(t.width_mm) + ' / ' + _f(t.depth_mm) + ' / ' + _f(t.length_mm)) if t else DASH}</td>"
             f"<td class='num'>{(_f(fz.width_mm) + ' / ' + _f(fz.depth_mm) + ' / ' + _f(fz.length_mm)) if fz else DASH}"
-            f"</td></tr>")
+            f"</td>{b_cols}</tr>")
     head = ("<tr><th class='num'>Time [ms]</th><th class='num'>Peak T [K]</th><th class='num'>Molten cells</th>"
             "<th class='num'>Width [mm]</th><th class='num'>Depth [mm]</th><th class='num'>Length [mm]</th>"
             "<th class='num'>Volume [mm³]</th><th class='num'>Cells T&gt;Ts</th>"
-            "<th class='num'>W / D / L, T&gt;Ts [mm]</th><th class='num'>Fusion zone W / D / L [mm]</th></tr>")
+            "<th class='num'>W / D / L, T&gt;Ts [mm]</th><th class='num'>Fusion zone W / D / L [mm]</th>"
+            + ("<th class='num'>Metal-B cells</th><th class='num'>Molten metal-B cells</th>"
+               "<th class='num'>Metal B in the pool</th>" if two else "") + "</tr>")
     return "<table class='gf-plain'>" + head + "".join(rows) + "</table>"
 
 
 DEFINITION = ("Molten = metal (alpha.phase1 > 0.5) and epsilon1 > 0.5; second definition T > Tsolidus. Width, depth "
               "and length are the x, y and z extents between the centres of the molten cells (add one cell for the "
-              "full extent), as in gpuFV's tools/meltpool.py. Peak T over all cells. Results are cached in "
-              "ui/.runtime/cache (never in the case).")
+              "full extent), as in gpuFV's tools/meltpool.py. Peak T over all cells. With a second metal "
+              "(alpha.metalB written): metal-B cells are metal cells where metal B is most of the metal, and 'metal B "
+              "in the pool' is metal B's share of the molten metal (sum of alpha.metalB / sum of alpha.phase1 over "
+              "the molten cells). Results are cached in ui/.runtime/cache (never in the case).")
 
 
 # ---------------------------------------------------------------------- melt pool

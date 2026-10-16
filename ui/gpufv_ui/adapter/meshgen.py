@@ -31,6 +31,7 @@ from pathlib import Path
 import numpy as np
 
 from ..config import Config
+from . import metalb
 from .cases import is_case, readonly_reason
 from .fields import FieldFormatError, is_time_name, read_field, structured_grid, time_dirs
 from .foamdict import has_binary_data
@@ -52,6 +53,7 @@ class GenResult:
     expected_metal: int | None = None
     check_mesh: str = ""
     commands: list[str] = field(default_factory=list)
+    field_cells: dict[str, tuple[int, int]] = field(default_factory=dict)    # field -> (after setFields, expected)
 
 
 def tool_commands(dest: Path, cfg: Config, with_setfields: bool = True) -> list[tuple[str, str]]:
@@ -154,10 +156,14 @@ def generate_case(source: Path, dest: Path, cfg: Config, *, blockmesh_text: str,
                   expected: tuple[list[float], list[float], list[int], list[Grading]],
                   plate_boxes_m: list[tuple[list[float], list[float]]] | None = None,
                   edits: list[Edit] | None = None, env: dict[str, str] | None = None,
-                  note: str = "", initial_from: Path | None = None) -> GenResult:
+                  note: str = "", initial_from: Path | None = None,
+                  expected_cells: dict[str, int] | None = None) -> GenResult:
     """See the module docstring. expected = (lo_m, hi_m, cells, grading) of
     the edited block, used to verify the generated mesh. initial_from: the
-    case whose initial/ rebuilds 0/ (default: the source's own)."""
+    case whose initial/ rebuilds 0/ (default: the source's own).
+    expected_cells: field -> cells above 0.5 after setFields (the regions in
+    order, geometry.setfields_cells), checked and reported; without it the
+    metal cells are the sum over plate_boxes_m."""
     lo_m, hi_m, n, grading = expected
     n_expected = int(n[0]) * int(n[1]) * int(n[2])
     res = GenResult(False, dest, "", commands=human_commands(dest, cfg, setfields_text is not None))
@@ -224,6 +230,22 @@ def generate_case(source: Path, dest: Path, cfg: Config, *, blockmesh_text: str,
         if skipped:
             res.log.append(f"{len(skipped)} pending edit(s) of start-time files not applied: 0/ is rebuilt from "
                            f"initial/ (their initial/ counterparts are applied)")
+        # metal B (beamWeldFoam's second metal): its start field, when the regions or the properties need it
+        start_dir = dest / ("initial" if plan == "initial" else "0")
+        needs_b = (setfields_text is not None and re.search(r"\balpha\.metalB\b", setfields_text)) \
+            or (dest / metalb.PROPS).exists()
+        if needs_b and not (start_dir / metalb.ALPHA).exists():
+            src_alpha = start_dir / "alpha.phase1"
+            try:
+                tmpl = metalb.alpha_template(src_alpha.read_bytes().decode("latin-1"))
+            except OSError:
+                tmpl = None
+            if tmpl is None:
+                raise LaunchError(f"{start_dir.name}/{metalb.ALPHA} is needed (metal B) but cannot be made: "
+                                  f"{start_dir.name}/alpha.phase1 is missing or holds per-cell data")
+            (start_dir / metalb.ALPHA).write_text(tmpl, encoding="latin-1")
+            res.log.append(f"created {start_dir.name}/{metalb.ALPHA} from alpha.phase1 (same boundary types, all "
+                           f"values 0); setFields fills the metal-B regions")
         if plan == "initial":
             shutil.copytree(dest / "initial", dest / "0", symlinks=True)
             res.log.append("0/ rebuilt from initial/")
@@ -253,7 +275,20 @@ def generate_case(source: Path, dest: Path, cfg: Config, *, blockmesh_text: str,
             if not np.allclose(cs, (e[:-1] + e[1:]) / 2, rtol=0, atol=1e-7 * (hi_m[a] - lo_m[a])):
                 raise LaunchError(f"the generated cell centres along {'xyz'[a]} differ from the edited geometry")
         res.log.append(f"verified: {res.cells:,} cells, one structured {n[0]}×{n[1]}×{n[2]} block")
-        if setfields_text is not None and plate_boxes_m:
+        if setfields_text is not None and expected_cells:
+            for fname, exp in expected_cells.items():
+                try:
+                    vals = read_field(dest / "0" / fname).scalar(res.cells)
+                    got = int(np.count_nonzero(vals > 0.5))
+                except (OSError, FieldFormatError, ValueError) as e:
+                    res.log.append(f"could not read 0/{fname}: {e}")
+                    continue
+                res.field_cells[fname] = (got, exp)
+                res.log.append(f"setFields: {got:,} cells with {fname} > 0.5 (expected {exp:,} from the regions)")
+            metal = str(cfg.get("meltpool.metal_field", "alpha.phase1"))
+            if metal in res.field_cells:
+                res.metal_cells, res.expected_metal = res.field_cells[metal]
+        elif setfields_text is not None and plate_boxes_m:
             res.expected_metal = 0
             for blo, bhi in plate_boxes_m:
                 res.expected_metal += cells_in_box(lo_m, hi_m, list(n), list(grading), blo, bhi)

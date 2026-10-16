@@ -65,9 +65,10 @@ DEFAULTS: dict[str, Any] = {
         "solidus_K": 1878.0,
         "fusion_zone_field": "fusionZone",
         "tmax_field": "Tmax",
+        "metal_b_field": "alpha.metalB",
     },
     "preview": {
-        "fields": ["Temperature", "alpha.phase1", "epsilon1"],
+        "fields": ["Temperature", "alpha.phase1", "epsilon1", "alpha.metalB", "metalBFraction"],
         "depth_axis": "y",
         "beam_velocity_key": "MELTING/HS_velocity",
         "beam_offset_key": "MELTING/HS_lg",
@@ -125,6 +126,8 @@ DEFAULTS: dict[str, Any] = {
     "boundary": {"fields": [], "types": []},
     "materials": {"phase_files": ["constant/physicalProperties.phase1", "constant/physicalProperties.phase2"],
                   "phase_labels": ["Phase 1", "Phase 2"], "interface_file": "constant/phaseProperties",
+                  "metal_b_file": "constant/physicalProperties.metalB", "metal_b_label": "Metal B",
+                  "phase_labels_two_metals": ["Phase 1 (metal A)", "Phase 2 (gas)"],
                   "phase": [], "interface": []},
     "unsupported_files": [],
     "settings": [],
@@ -188,6 +191,7 @@ class MaterialSpec:
     unit: str = ""
     help: str = ""
     default_from: str = ""      # optional entry: the solver uses this key's value when it is absent
+    metal_b: bool = False       # interface entry metal B can override (physicalProperties.metalB)
 
 
 @dataclass
@@ -262,7 +266,8 @@ class Config:
         for m in self.get(f"materials.{section}", []) or []:
             if isinstance(m, dict) and m.get("key"):
                 out.append(MaterialSpec(str(m["key"]), str(m.get("label", m["key"])), str(m.get("unit", "")),
-                                        str(m.get("help", "")), str(m.get("default_from", ""))))
+                                        str(m.get("help", "")), str(m.get("default_from", "")),
+                                        bool(m.get("metal_b", False))))
         return out
 
     @property

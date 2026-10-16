@@ -23,6 +23,10 @@ from pathlib import Path
 
 _WORD_STOP = set(' \t\r\n;{}"')
 
+# Pending-edit path of a file the UI creates (launcher.apply_edits): the
+# edit's value is the whole text of the new file
+NEW_FILE = "<new file>"
+
 
 @dataclass
 class Entry:
@@ -427,7 +431,7 @@ class FoamDict:
         try:
             mode = target.stat().st_mode & 0o7777
         except OSError:
-            pass
+            mode = 0o644         # a new file (mkstemp would leave it 0600)
         fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
         try:
             with os.fdopen(fd, "wb") as f:

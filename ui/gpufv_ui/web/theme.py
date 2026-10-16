@@ -74,6 +74,7 @@ CSS = r"""
   --gf-diff-add: #e3f4e3;
   --gf-diff-del: #fbe6e6;
   --gf-metal: #b4bfcc;
+  --gf-metalB: #d2bc92;
   --gf-gas: #eef3f9;
   --gf-mesh: rgba(40, 52, 70, .16);
   --gf-beam: #eb6834;
@@ -106,6 +107,7 @@ body.body--dark {
   --gf-diff-add: #17301a;
   --gf-diff-del: #3a1d1d;
   --gf-metal: #4b5666;
+  --gf-metalB: #6e5c3d;
   --gf-gas: #1d242d;
   --gf-mesh: rgba(220, 228, 240, .13);
   --gf-beam: #f07a45;
