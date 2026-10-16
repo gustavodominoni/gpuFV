@@ -282,7 +282,12 @@ class Page:
         with ui.element("div").classes("gf-grid").style(
                 "grid-template-columns:64px 34px repeat(4,minmax(62px,1fr)) minmax(150px,2fr)"):
             for h in ("Axis", "On", "Centre [mm]", "Width [mm]", "Cell [µm]", "Max growth", "Result"):
-                ui.label(h).classes("h")
+                if "µ" in h:     # the headers are upper-cased, and an upper-case µ is a Greek M ("MM")
+                    name, unit = h.split(" ", 1)
+                    ui.html(f'{esc(name)} <span style="text-transform:none">{esc(unit)}</span>', sanitize=False)\
+                        .classes("h")
+                else:
+                    ui.label(h).classes("h")
             for a in range(3):
                 band = d.bands.get(a) or self._band_default(a)
                 with ui.element("div").classes("ax"):
