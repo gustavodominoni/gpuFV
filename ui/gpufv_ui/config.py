@@ -41,6 +41,7 @@ DEFAULTS: dict[str, Any] = {
         "events": "events.jsonl",
         "manifest": "run.json",
         "command_file": "gpuFV/commands.jsonl",
+        "status": "gpuFV/status.json",
         "foam_file_suffix": ".foam",
     },
     "launch": {"dry_run": True, "mode": "windows_hidden", "stop_method": "signal", "queue_poll_seconds": 15.0},

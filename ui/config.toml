@@ -36,6 +36,7 @@ session_dir = "gpuFV/runs"                  # <case>/gpuFV/runs/<id>/{events.jso
 events = "events.jsonl"
 manifest = "run.json"
 command_file = "gpuFV/commands.jsonl"       # gpuFV's command channel (schemas/commands.json)
+status = "gpuFV/status.json"                # gpuFV's current status (schemas/status.json)
 foam_file_suffix = ".foam"                  # ParaView reader stub
 
 [launch]

@@ -59,6 +59,48 @@
         "message": {"type": "string"}
       }
     },
-    "metrics": {"type": "object", "description": "Solver results such as melt-pool dimensions (from Phase 6)"}
+    "metrics": {"type": "object", "description": "Solver results such as melt-pool dimensions (from Phase 6)"},
+    "process": {"$ref": "#/$defs/process"},
+    "binaries": {
+      "type": "object",
+      "description": "The binaries of the run",
+      "properties": {
+        "executable": {"type": "string"},
+        "session_library": {"type": "string", "description": "libgpuFVSession.so"},
+        "core_library": {"type": "string", "description": "libgpuFVcore.so (the oracle build when GPUFV_ORACLE=1)"},
+        "git": {"type": "string"}
+      }
+    },
+    "options": {
+      "type": "object",
+      "description": "Effective options",
+      "properties": {
+        "session": {"type": "object", "description": "Session options (gpufv_set_option): device, max_steps, write_at_end, events_file, command_file, function_objects, status_interval"},
+        "env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Every GPUFV_* environment variable of the process, as set"},
+        "resolved": {
+          "type": "object",
+          "description": "What the engine resolved (written at initialize)",
+          "properties": {
+            "mesh_backend": {"enum": ["structured", "unstructured"]},
+            "structured_block": {"type": "array", "items": {"type": "integer"}},
+            "fp32_kernels": {"type": "integer", "description": "Fp32Kernel bits in effect; 0 = every kernel in FP64"}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "process": {
+      "type": "object",
+      "description": "The process running the session",
+      "required": ["pid", "host", "command_line"],
+      "properties": {
+        "pid": {"type": "integer"},
+        "host": {"type": "string"},
+        "user": {"type": "string"},
+        "cwd": {"type": "string"},
+        "command_line": {"type": "array", "items": {"type": "string"}}
+      }
+    }
   }
 }

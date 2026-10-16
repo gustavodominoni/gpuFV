@@ -34,7 +34,7 @@ from ..config import Config
 from .cases import is_case, readonly_reason
 from .fields import FieldFormatError, is_time_name, read_field, structured_grid, time_dirs
 from .foamdict import has_binary_data
-from .geometry import axis_edges, cells_in_box
+from .geometry import Grading, axis_edges, cells_in_box, grading_text, is_sections
 from .launcher import Edit, LaunchError, apply_edits, finish_new_case, validate_new_name
 
 TOOLS = ("blockMesh", "setFields", "checkMesh")
@@ -151,7 +151,7 @@ def _check_mesh_summary(text: str) -> str:
 
 
 def generate_case(source: Path, dest: Path, cfg: Config, *, blockmesh_text: str, setfields_text: str | None,
-                  expected: tuple[list[float], list[float], list[int], list[float]],
+                  expected: tuple[list[float], list[float], list[int], list[Grading]],
                   plate_boxes_m: list[tuple[list[float], list[float]]] | None = None,
                   edits: list[Edit] | None = None, env: dict[str, str] | None = None,
                   note: str = "", initial_from: Path | None = None) -> GenResult:
@@ -249,7 +249,7 @@ def generate_case(source: Path, dest: Path, cfg: Config, *, blockmesh_text: str,
         if grid is None or grid.source != "points" or (grid.nx, grid.ny, grid.nz) != tuple(int(v) for v in n):
             raise LaunchError("the mesh is not the expected single structured block")
         for a, cs in enumerate((grid.xc, grid.yc, grid.zc)):
-            e = axis_edges(lo_m[a], hi_m[a], int(n[a]), float(grading[a]))
+            e = axis_edges(lo_m[a], hi_m[a], int(n[a]), grading[a])
             if not np.allclose(cs, (e[:-1] + e[1:]) / 2, rtol=0, atol=1e-7 * (hi_m[a] - lo_m[a])):
                 raise LaunchError(f"the generated cell centres along {'xyz'[a]} differ from the edited geometry")
         res.log.append(f"verified: {res.cells:,} cells, one structured {n[0]}×{n[1]}×{n[2]} block")
@@ -268,7 +268,8 @@ def generate_case(source: Path, dest: Path, cfg: Config, *, blockmesh_text: str,
         res.log += finish_new_case(dest, cfg, source=source, start_time="0", edits=edits, env=env, note=note,
                                    extra={"generated_mesh": {"cells": [int(v) for v in n],
                                                              "lo_m": lo_m, "hi_m": hi_m,
-                                                             "grading": [float(g) for g in grading]},
+                                                             "grading": [grading_text(g) if is_sections(g)
+                                                                         else float(g) for g in grading]},
                                           **({"initial_from": str(initial_from)} if initial_from else {})})
         if len(time_dirs(dest)) != 1:
             res.log.append("warning: the new case has more than one time directory")

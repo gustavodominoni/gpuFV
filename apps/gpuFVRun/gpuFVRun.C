@@ -21,6 +21,8 @@ Usage
                           they would see stale host fields)
       -noEventsFile       do not write events.jsonl
       -noCommandFile      do not poll gpuFV/commands.jsonl
+      -statusInterval <s> rewrite gpuFV/status.json at most every s seconds
+                          (default 5; 0 every step; negative: not written)
       -quiet              no OpenFOAM-style log
       -help
 
@@ -56,7 +58,8 @@ void usage(const char* exe)
     (
         "Usage: %s [-case dir] [-solver name] [-steps n] [-writeAtEnd]\n"
         "       [-device n] [-check roundtrip,boundaries] [-functionObjects]\n"
-        "       [-noEventsFile] [-noCommandFile] [-quiet] [-help]\n",
+        "       [-noEventsFile] [-noCommandFile] [-statusInterval s] [-quiet]\n"
+        "       [-help]\n",
         exe
     );
 }
@@ -196,6 +199,7 @@ int main(int argc, char* argv[])
         else if (a == "-functionObjects") options.push_back({"function_objects", "yes"});
         else if (a == "-noEventsFile") options.push_back({"events_file", "no"});
         else if (a == "-noCommandFile") options.push_back({"command_file", "no"});
+        else if (a == "-statusInterval") options.push_back({"status_interval", next()});
         else if (a == "-quiet") options.push_back({"log", "no"});
         else if (a == "-help" || a == "--help" || a == "-h")
         {

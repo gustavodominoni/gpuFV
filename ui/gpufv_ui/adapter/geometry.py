@@ -4,9 +4,15 @@ Reads system/blockMeshDict and system/setFieldsDict into small models whose
 numbers keep their exact character spans, so an edit replaces only the
 digits that change (comments, alignment and the boundary section stay byte
 for byte). Only one axis-aligned hex block, with local axes along +x, +y,
-+z and plain simpleGrading, is editable: that is what gpuFV's structured
-fast path and the heat-source columns (rays along y) need. Anything else is
-reported read-only with the reason.
++z and simpleGrading, is editable: that is what gpuFV's structured fast path
+and the heat-source columns (rays along y) need. Anything else is reported
+read-only with the reason.
+
+The grading of an axis is a number (last/first cell size) or blockMesh's
+multi-section form, a tuple of (length fraction, cell fraction, last/first
+cell size) sections; axis_edges divides them as blockMesh's lineDivide.C
+does. Band/band_grading build the sections of a fine band (e.g. around the
+beam) whose cells grow geometrically towards both walls.
 
 Also here: the derived estimates (cell sizes, GPU memory, time step, cost)
 and the beam-path checks. The beam model is beamWeldFoam's heatSource.C
@@ -124,6 +130,264 @@ def _apply(text: str, repl: list[tuple[int, int, str]]) -> str:
     return text
 
 
+# -- grading -------------------------------------------------------------------------
+
+Section = tuple[float, float, float]          # (length fraction, cell fraction, last/first cell size)
+Grading = float | tuple[Section, ...]
+
+
+def is_sections(g: Grading) -> bool:
+    return isinstance(g, tuple)
+
+
+def is_uniform(g: Grading) -> bool:
+    if is_sections(g):
+        return all(_close(s[2], 1.0, 1e-12) for s in g)
+    return _close(float(g), 1.0, 1e-12)
+
+
+def grading_text(g: Grading) -> str:
+    """As written in simpleGrading: 2 or ((0.3 12 0.25) (0.4 60 1) (0.3 12 4))."""
+    if not is_sections(g):
+        return fmt_num(float(g))
+    return "(" + " ".join(f"({fmt_num(a)} {fmt_num(b)} {fmt_num(c)})" for a, b, c in g) + ")"
+
+
+def grading_close(a: Grading, b: Grading, rel: float = 1e-10) -> bool:
+    """Same grading. Section fractions are relative (blockMesh normalises them)."""
+    if is_sections(a) != is_sections(b):
+        if is_sections(a) and len(a) == 1:
+            return _close(a[0][2], float(b), rel)
+        if is_sections(b) and len(b) == 1:
+            return _close(b[0][2], float(a), rel)
+        return False
+    if not is_sections(a):
+        return _close(float(a), float(b), rel)
+    if len(a) != len(b):
+        return False
+    sa = [sum(s[i] for s in a) for i in (0, 1)]
+    sb = [sum(s[i] for s in b) for i in (0, 1)]
+    return all(_close(x[0] / sa[0], y[0] / sb[0], rel) and _close(x[1] / sa[1], y[1] / sb[1], rel)
+               and _close(x[2], y[2], rel) for x, y in zip(a, b))
+
+
+def validate_grading(g: Grading) -> None:
+    if not is_sections(g):
+        if not (math.isfinite(float(g)) and float(g) > 0):
+            raise GeometryError("grading must be a positive number")
+        return
+    if not g:
+        raise GeometryError("grading has no sections")
+    for i, s in enumerate(g):
+        if len(s) != 3 or not all(math.isfinite(v) and v > 0 for v in s):
+            raise GeometryError(f"grading section {i + 1}: three positive numbers (length, cells, ratio)")
+
+
+def parse_grading_text(text: str) -> Grading:
+    """'2', '((0.3 0.2 0.25) (0.4 0.6 1) (0.3 0.2 4))' (a bare number inside the
+    list is a section with fractions 1 1, as blockMesh reads it)."""
+    toks = tokens(text)
+    if len(toks) == 1 and toks[0].kind == "n":
+        g: Grading = toks[0].value
+    else:
+        got = _sections(toks, 0)
+        if got is None or got[1] != len(toks):
+            raise GeometryError("grading: a number, or sections ((length cells ratio) ...)")
+        g = got[0]
+    validate_grading(g)
+    return g
+
+
+def _sections(toks: list[Tok], k: int) -> tuple[tuple[Section, ...], int] | None:
+    """A multi-section grading list starting at toks[k] == '(': (sections, index after)."""
+    if k >= len(toks) or toks[k].text != "(":
+        return None
+    out: list[Section] = []
+    j = k + 1
+    while j < len(toks) and toks[j].text != ")":
+        if toks[j].kind == "n":
+            out.append((1.0, 1.0, toks[j].value))
+            j += 1
+        elif toks[j].text == "(":
+            grp = toks[j + 1:j + 4]
+            if len(grp) != 3 or any(t.kind != "n" for t in grp) or j + 4 >= len(toks) or toks[j + 4].text != ")":
+                return None
+            out.append((grp[0].value, grp[1].value, grp[2].value))
+            j += 5
+        else:
+            return None
+    if j >= len(toks) or not out:
+        return None
+    return tuple(out), j + 1
+
+
+def section_cells(n: int, secs: tuple[Section, ...]) -> list[int]:
+    """Cells per section, as blockMesh's lineDivide distributes them (the
+    largest section takes the rounding remainder)."""
+    tot = sum(s[1] for s in secs)
+    fr = [s[1] / tot for s in secs]
+    divs = [int(f * n + 0.5) for f in fr]
+    big = 0
+    for i, f in enumerate(fr):
+        if f > fr[big]:
+            big = i
+    divs[big] += n - sum(divs)
+    return divs
+
+
+def axis_edges(lo: float, hi: float, n: int, grading: Grading = 1.0) -> np.ndarray:
+    """Cell edges of a graded axis (grading = last/first cell size, or
+    sections divided as blockMesh's lineDivide.C)."""
+    n = max(1, int(n))
+    if is_sections(grading):
+        secs = grading
+        lam = np.empty(n + 1)
+        lam[0], lam[n] = 0.0, 1.0
+        if n >= len(secs):
+            tot = sum(s[0] for s in secs)
+            start, i0 = 0.0, 1
+            for s, m in zip(secs, section_cells(n, secs)):
+                frac, ratio = s[0] / tot, s[2]
+                k = np.arange(1, m + 1)
+                if ratio == 1.0:
+                    lam[i0:i0 + m] = start + frac * k / m
+                else:
+                    q = ratio ** (1.0 / (m - 1)) if m > 1 else 0.0
+                    lam[i0:i0 + m] = start + frac * (1.0 - q ** k) / (1.0 - q ** m)
+                start = lam[i0 + m - 1] if m else start
+                i0 += m
+        else:
+            lam = np.arange(n + 1) / n
+        lam[n] = 1.0
+        return lo + (hi - lo) * lam
+    if n == 1 or _close(grading, 1.0, 1e-12):
+        return np.linspace(lo, hi, n + 1)
+    q = grading ** (1.0 / (n - 1))
+    sizes = q ** np.arange(n)
+    sizes = sizes / sizes.sum() * (hi - lo)
+    return np.concatenate([[lo], lo + np.cumsum(sizes)])
+
+
+def max_neighbour_ratio(edges: np.ndarray) -> float:
+    """Largest size ratio of two neighbouring cells (>= 1)."""
+    d = np.diff(edges)
+    if len(d) < 2 or d.min() <= 0:
+        return 1.0
+    r = d[1:] / d[:-1]
+    return float(max(r.max(), (1.0 / r).max()))
+
+
+def max_size_in(edges: np.ndarray, a: float, b: float) -> float:
+    """Largest cell overlapping [a, b] (the cell holding a when a == b)."""
+    d = np.diff(edges)
+    a, b = min(a, b), max(a, b)
+    sel = (edges[1:] > a) & (edges[:-1] < b)
+    if not sel.any():
+        i = int(np.clip(np.searchsorted(edges, a) - 1, 0, len(d) - 1))
+        return float(d[i])
+    return float(d[sel].max())
+
+
+@dataclass
+class Band:
+    """A fine band of uniform cells on one axis, cells growing geometrically
+    (at most `growth` from one cell to the next) towards both walls. mm/µm."""
+    centre: float          # mm
+    width: float           # mm
+    cell_um: float         # cell size in the band [µm]
+    growth: float          # max neighbour size ratio in the sides (>= 1)
+
+
+@dataclass
+class BandGrading:
+    n: int
+    grading: tuple[Section, ...]
+    cells: tuple[int, int, int]          # low side, band, high side
+    band_cell: float                     # mm (the band's own, after rounding to whole cells)
+    largest: tuple[float, float]         # largest cell of the low / high side [mm]
+    q: tuple[float, float]               # actual neighbour ratio of the low / high side
+    lo_band: float = 0.0                 # band edges [mm] (clipped to the domain)
+    hi_band: float = 0.0
+
+
+def _side(length: float, h: float, growth: float) -> tuple[int, float]:
+    """(cells, ratio q) of a side of `length` whose cells are h*q, h*q^2, ...,
+    h*q^m (q <= growth, as few cells as that allows)."""
+    if growth <= 1.0 + 1e-12:
+        m = max(1, round(length / h))
+        return m, 1.0
+    x = math.log(1.0 + length * (growth - 1.0) / (h * growth)) / math.log(growth)
+    m = max(1, math.ceil(x - 1e-9))
+
+    def total(q: float) -> float:
+        return h * m if abs(q - 1.0) < 1e-14 else h * q * (q ** m - 1.0) / (q - 1.0)
+    a, b = 1e-6, max(growth, 1.0) * 1.0001
+    while total(b) < length:
+        b *= 2.0
+    for _ in range(200):
+        c = 0.5 * (a + b)
+        if total(c) < length:
+            a = c
+        else:
+            b = c
+    return m, 0.5 * (a + b)
+
+
+def band_grading(lo: float, hi: float, band: Band) -> BandGrading:
+    """Sections for blockMesh (lengths in mm and cell counts as weights:
+    blockMesh normalises both)."""
+    if not (band.width > 0 and band.cell_um > 0 and band.growth >= 1.0) or not all(
+            math.isfinite(v) for v in (band.centre, band.width, band.cell_um, band.growth)):
+        raise GeometryError("band: width and cell size > 0, growth >= 1")
+    length = hi - lo
+    a0, a1 = max(lo, band.centre - band.width / 2), min(hi, band.centre + band.width / 2)
+    if a1 - a0 <= 1e-9 * length:
+        raise GeometryError("band: outside the domain")
+    h = band.cell_um / 1e3
+    nb = max(1, round((a1 - a0) / h))
+    hb = (a1 - a0) / nb
+    secs: list[Section] = []
+    cells = [0, nb, 0]
+    largest = [0.0, 0.0]
+    qs = [1.0, 1.0]
+    tiny = 1e-9 * length
+    if a0 - lo > tiny:
+        m, q = _side(a0 - lo, hb, band.growth)
+        secs.append((a0 - lo, float(m), q ** -(m - 1) if m > 1 else 1.0))
+        cells[0], largest[0], qs[0] = m, hb * q ** m, q
+    secs.append((a1 - a0, float(nb), 1.0))
+    if hi - a1 > tiny:
+        m, q = _side(hi - a1, hb, band.growth)
+        secs.append((hi - a1, float(m), q ** (m - 1) if m > 1 else 1.0))
+        cells[2], largest[1], qs[1] = m, hb * q ** m, q
+    return BandGrading(sum(cells), tuple(secs), (cells[0], cells[1], cells[2]), hb, (largest[0], largest[1]),
+                       (qs[0], qs[1]), a0, a1)
+
+
+def band_from(lo: float, hi: float, n: int, g: Grading) -> Band | None:
+    """The Band a multi-section grading looks like (one uniform section,
+    shrinking towards it from below, growing above it), or None."""
+    if not is_sections(g) or len(g) > 3 or n < len(g):
+        return None
+    mids = [i for i, s in enumerate(g) if _close(s[2], 1.0, 1e-9)]
+    if len(mids) != 1 or len(g) == 1:
+        return None
+    i = mids[0]
+    if any(g[k][2] > 1.0 + 1e-9 for k in range(i)) or any(g[k][2] < 1.0 - 1e-9 for k in range(i + 1, len(g))):
+        return None
+    e = axis_edges(lo, hi, n, g)
+    cells = section_cells(n, g)
+    i0 = sum(cells[:i])
+    a0, a1 = e[i0], e[i0 + cells[i]]
+    hb = (a1 - a0) / cells[i]
+    growth = max_neighbour_ratio(e) if len(e) > 2 else 1.0
+    tidy = 1e-9 * (hi - lo)          # drop round-off such as a centre of -2.2e-16
+
+    def r(v: float) -> float:
+        return round(round(v / tidy) * tidy, 12)
+    return Band(r((a0 + a1) / 2), r(a1 - a0), round(hb * 1e3, 6), round(growth, 6))
+
+
 # -- blockMeshDict -------------------------------------------------------------------
 
 @dataclass
@@ -131,6 +395,14 @@ class Patch:
     name: str
     type: str
     sides: list[str] = field(default_factory=list)    # e.g. ["y min"]
+
+
+@dataclass
+class GradeSpec:
+    """One simpleGrading entry: its text span and value."""
+    start: int
+    end: int
+    value: Grading
 
 
 @dataclass
@@ -142,7 +414,7 @@ class BlockMesh:
     vertices: list[list[Tok]] = field(default_factory=list)
     hex: list[int] = field(default_factory=list)
     cells: list[Tok] = field(default_factory=list)
-    grading: list[Tok] = field(default_factory=list)
+    grading: list[GradeSpec] = field(default_factory=list)
     patches: list[Patch] = field(default_factory=list)
     n_blocks: int = 0
     reason: str = ""                  # '' = editable
@@ -181,15 +453,15 @@ class BlockMesh:
         return [int(t.value) for t in self.cells]
 
     @property
-    def grades(self) -> list[float]:
-        return [t.value for t in self.grading] if len(self.grading) == 3 else [1.0, 1.0, 1.0]
+    def grades(self) -> list[Grading]:
+        return [s.value for s in self.grading] if len(self.grading) == 3 else [1.0, 1.0, 1.0]
 
     @property
     def n_cells(self) -> int:
         a, b, c = self.n
         return a * b * c
 
-    def render(self, lo_mm: list[float], hi_mm: list[float], cells: list[int], grading: list[float]) -> str:
+    def render(self, lo_mm: list[float], hi_mm: list[float], cells: list[int], grading: list[Grading]) -> str:
         """The dictionary with new extents/cells/grading: only the numbers
         that change are rewritten, in the file's own units."""
         if not self.editable:
@@ -205,8 +477,8 @@ class BlockMesh:
         for a in range(3):
             if int(self.cells[a].value) != int(cells[a]):
                 repl.append((self.cells[a].start, self.cells[a].end, str(int(cells[a]))))
-            if not _close(self.grading[a].value, float(grading[a])):
-                repl.append((self.grading[a].start, self.grading[a].end, fmt_num(float(grading[a]))))
+            if not grading_close(self.grading[a].value, grading[a]):
+                repl.append((self.grading[a].start, self.grading[a].end, grading_text(grading[a])))
         # a vertex shared by... (cannot be: 8 distinct labels) -> no overlapping spans
         return _apply(self.text, repl)
 
@@ -215,7 +487,7 @@ class GeometryError(ValueError):
     pass
 
 
-def validate_box(lo_mm: list[float], hi_mm: list[float], cells: list[int], grading: list[float]) -> None:
+def validate_box(lo_mm: list[float], hi_mm: list[float], cells: list[int], grading: list[Grading]) -> None:
     for a in range(3):
         if not (math.isfinite(lo_mm[a]) and math.isfinite(hi_mm[a])):
             raise GeometryError(f"{AXES[a]}: not a number")
@@ -223,8 +495,15 @@ def validate_box(lo_mm: list[float], hi_mm: list[float], cells: list[int], gradi
             raise GeometryError(f"{AXES[a]}: max must be larger than min")
         if int(cells[a]) != cells[a] or int(cells[a]) < 1:
             raise GeometryError(f"{AXES[a]}: cells must be a whole number >= 1")
-        if not (math.isfinite(grading[a]) and grading[a] > 0):
-            raise GeometryError(f"{AXES[a]}: grading must be a positive number")
+        try:
+            validate_grading(grading[a])
+        except GeometryError as e:
+            raise GeometryError(f"{AXES[a]}: {e}") from None
+        if is_sections(grading[a]) and int(cells[a]) < len(grading[a]):
+            raise GeometryError(f"{AXES[a]}: fewer cells ({int(cells[a])}) than grading sections "
+                                f"({len(grading[a])})")
+        if is_sections(grading[a]) and 0 in section_cells(int(cells[a]), grading[a]):
+            raise GeometryError(f"{AXES[a]}: a grading section gets no cells (blockMesh would drop its length)")
 
 
 def _list_body(toks: list[Tok]) -> list[Tok] | None:
@@ -327,12 +606,12 @@ def parse_blockmesh(text: str, path: Path | None = None) -> BlockMesh:
     if k >= len(seq) or seq[k].text != "simpleGrading":
         reasons.append(f"grading '{seq[k].text if k < len(seq) else '?'}' (only simpleGrading is editable)")
     else:
-        got = take_group(k + 1)
-        if got is None or len(got[0]) != 3 or any(t.kind != "n" for t in got[0]):
-            reasons.append("multi-section or edge grading (only 3-number simpleGrading is editable)")
+        got_g = _simple_grading(seq, k + 1)
+        if got_g is None:
+            reasons.append("grading not understood (simpleGrading needs 3 entries: numbers or "
+                           "((length cells ratio) ...) sections)")
         else:
-            bm.grading = got[0]
-            k = got[1]
+            bm.grading, k = got_g
     if k < len(seq) and seq[k:] and any(t.text not in (")",) for t in seq[k:]) and not reasons:
         reasons.append("extra entries after the hex block")
 
@@ -358,6 +637,33 @@ def parse_blockmesh(text: str, path: Path | None = None) -> BlockMesh:
     bm.patches = _patches(text, fd, bm)
     bm.reason = "; ".join(reasons)
     return bm
+
+
+def _simple_grading(seq: list[Tok], k: int) -> tuple[list[GradeSpec], int] | None:
+    """simpleGrading ( e e e ) at seq[k] == '(', each e a number or a
+    sections list: (specs, index after the closing parenthesis)."""
+    if k >= len(seq) or seq[k].text != "(":
+        return None
+    specs: list[GradeSpec] = []
+    j = k + 1
+    while j < len(seq) and seq[j].text != ")":
+        if seq[j].kind == "n":
+            specs.append(GradeSpec(seq[j].start, seq[j].end, seq[j].value))
+            j += 1
+            continue
+        got = _sections(seq, j)
+        if got is None:
+            return None
+        specs.append(GradeSpec(seq[j].start, seq[got[1] - 1].end, got[0]))
+        j = got[1]
+    if j >= len(seq) or len(specs) != 3:
+        return None
+    try:
+        for s in specs:
+            validate_grading(s.value)
+    except GeometryError:
+        return None
+    return specs, j + 1
 
 
 def _patches(text: str, fd: FoamDict, bm: BlockMesh) -> list[Patch]:
@@ -535,24 +841,13 @@ def unbounded_axes(lo_m: list[float], hi_m: list[float], dom_lo_m: list[float], 
 
 # -- cell sizes and estimates ----------------------------------------------------------
 
-def axis_edges(lo: float, hi: float, n: int, grading: float = 1.0) -> np.ndarray:
-    """Cell edges of a simpleGrading axis (grading = last/first cell size)."""
-    n = max(1, int(n))
-    if n == 1 or _close(grading, 1.0, 1e-12):
-        return np.linspace(lo, hi, n + 1)
-    q = grading ** (1.0 / (n - 1))
-    sizes = q ** np.arange(n)
-    sizes = sizes / sizes.sum() * (hi - lo)
-    return np.concatenate([[lo], lo + np.cumsum(sizes)])
-
-
-def axis_sizes(lo: float, hi: float, n: int, grading: float = 1.0) -> tuple[float, float]:
+def axis_sizes(lo: float, hi: float, n: int, grading: Grading = 1.0) -> tuple[float, float]:
     """(smallest, largest) cell size along an axis."""
     d = np.diff(axis_edges(lo, hi, n, grading))
     return float(d.min()), float(d.max())
 
 
-def cells_in_box(lo: list[float], hi: list[float], n: list[int], grading: list[float],
+def cells_in_box(lo: list[float], hi: list[float], n: list[int], grading: list[Grading],
                  blo: list[float], bhi: list[float]) -> int:
     """Number of cells whose centre is inside a box (what boxToCell selects)."""
     count = 1
@@ -620,7 +915,7 @@ class Estimate:
     gpu_level: str                 # "", "warn", "crit"
 
 
-def estimate(lo_m: list[float], hi_m: list[float], n: list[int], grading: list[float], *, src_cells: int,
+def estimate(lo_m: list[float], hi_m: list[float], n: list[int], grading: list[Grading], *, src_cells: int,
              src_h: float, dtm: DtModel, bytes_per_cell: float, gpu_total_bytes: float, warn_cells: int,
              src_s_per_step: float | None = None) -> Estimate:
     smin, smax = [], []
@@ -705,7 +1000,7 @@ def plate_span(lo_m: list[float], hi_m: list[float], boxes: list[tuple[list[floa
     return min(s[0] for s in spans), max(s[1] for s in spans)
 
 
-def beam_checks(lo_m: list[float], hi_m: list[float], n: list[int], grading: list[float],
+def beam_checks(lo_m: list[float], hi_m: list[float], n: list[int], grading: list[Grading],
                 boxes: list[tuple[list[float], list[float]]], beam: Beam, end_time: float | None, *,
                 src_lo_m: list[float] | None = None, src_hi_m: list[float] | None = None) -> list[Check]:
     """Does the beam path, its focus and the plate still fit the domain?"""

@@ -14,11 +14,19 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
+
+#include <dlfcn.h>
+#include <unistd.h>
 
 #include "fieldAdapter.H"
 #include "meshAdapter.H"
+#include "solverLog.H"
 #include "gpufv/Error.hpp"
+
+extern char** environ;
 
 #ifndef GPUFV_GIT_SHA
 #define GPUFV_GIT_SHA "unknown"
@@ -109,6 +117,80 @@ json compareBitwise(const std::vector<double>& a, const std::vector<double>& b)
     r["max_abs_diff"] = maxAbs;
     r["max_rel_diff"] = maxRel;
     return r;
+}
+
+std::string hostName()
+{
+    char buf[256] = {};
+    if (gethostname(buf, sizeof(buf) - 1) != 0)
+    {
+        return "";
+    }
+    return buf;
+}
+
+//- The process running the session (run.json "process", case_loaded):
+//  frontends find and identify the run without scanning /proc
+json processJson()
+{
+    json cmd = json::array();
+    std::ifstream in("/proc/self/cmdline", std::ios::binary);
+    for (std::string arg; std::getline(in, arg, '\0');)
+    {
+        cmd.push_back(arg);
+    }
+    char cwd[4096] = {};
+    const char* user = std::getenv("USER");
+    return
+    {
+        {"pid", long(getpid())},
+        {"host", hostName()},
+        {"user", user ? user : ""},
+        {"cwd", getcwd(cwd, sizeof(cwd) - 1) ? cwd : ""},
+        {"command_line", cmd}
+    };
+}
+
+//- The shared object (or executable) holding an address
+std::string objectPath(const void* address)
+{
+    Dl_info info;
+    if (dladdr(address, &info) && info.dli_fname)
+    {
+        std::error_code ec;
+        const auto p = std::filesystem::canonical(info.dli_fname, ec);
+        return ec ? std::string(info.dli_fname) : p.string();
+    }
+    return "";
+}
+
+//- The binaries of this run (run.json "binaries")
+json binariesJson()
+{
+    std::error_code ec;
+    const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    return
+    {
+        {"executable", ec ? std::string() : exe.string()},
+        {"session_library", objectPath(reinterpret_cast<const void*>(&stateName))},
+        {"core_library", objectPath(reinterpret_cast<const void*>(&gpufv::coreVersion))},
+        {"git", GPUFV_GIT_SHA}
+    };
+}
+
+//- Every GPUFV_* environment variable of the process, as set
+json gpufvEnvJson()
+{
+    json env = json::object();
+    for (char** e = environ; e && *e; e++)
+    {
+        const char* eq = std::strchr(*e, '=');
+        if (eq && std::strncmp(*e, "GPUFV_", 6) == 0)
+        {
+            env[std::string(*e, std::size_t(eq - *e))] = std::string(eq + 1);
+        }
+    }
+    return env;
 }
 
 } // namespace
@@ -229,6 +311,10 @@ void Session::setOption(const std::string& key, const std::string& value)
     else if (key == "function_objects")
     {
         options_.functionObjects = parseBool(key, value);
+    }
+    else if (key == "status_interval")
+    {
+        options_.statusInterval = std::stod(value);
     }
     else if (key == "check")
     {
@@ -379,6 +465,25 @@ void Session::loadCase(const std::string& caseDir)
               + std::to_string(GPUFV_API_VERSION_MINOR)},
         {"git", GPUFV_GIT_SHA}
     };
+    m["process"] = processJson();
+    m["binaries"] = binariesJson();
+    // Effective options: the session's, every GPUFV_* variable as set, and
+    // (at initialize) the values the engine resolved from them
+    m["options"] =
+    {
+        {"session",
+            {
+                {"device", options_.device},
+                {"max_steps", options_.maxSteps},
+                {"write_at_end", options_.writeAtEnd},
+                {"events_file", options_.eventsFile},
+                {"command_file", options_.commandFile},
+                {"function_objects", options_.functionObjects},
+                {"status_interval", options_.statusInterval}
+            }
+        },
+        {"env", gpufvEnvJson()}
+    };
     m["timing"] = {{"loaded", isoTime()}};
     manifest_.write();
 
@@ -391,9 +496,11 @@ void Session::loadCase(const std::string& caseDir)
             {"case", caseJson()},
             {"run_id", manifest_.id()},
             {"run_dir", manifest_.dir()},
-            {"command_file", commandChannel_.path()}
+            {"command_file", commandChannel_.path()},
+            {"process", m["process"]}
         }
     );
+    writeStatus(true);
 
     // Settings that run but where gpuFV differs from OpenFOAM
     std::vector<std::pair<std::string, std::string>> warnings;
@@ -714,6 +821,18 @@ void Session::initialize()
         {
             Info<< "gpuFV: FP64 arithmetic in every kernel" << endl;
         }
+
+        json resolved =
+        {
+            {"mesh_backend", s.structured ? "structured" : "unstructured"},
+            {"fp32_kernels", fp32}
+        };
+        if (s.structured)
+        {
+            resolved["structured_block"] =
+                {s.blockSize[0], s.blockSize[1], s.blockSize[2]};
+        }
+        manifest_.doc()["options"]["resolved"] = resolved;
     }
 
     auto add = [&](FieldEntry e, const gpufv::FieldView& view)
@@ -764,6 +883,7 @@ void Session::initialize()
 
     updateSnapshot();
     setState(GPUFV_STATE_READY);
+    writeStatus(true);
 
     events_.emit
     (
@@ -1369,6 +1489,7 @@ void Session::runLoop(const long long nSteps)
         }
 
         setState(GPUFV_STATE_RUNNING);
+        writeStatus(true);
         stepLock.unlock();
 
         long long done = 0;
@@ -1410,6 +1531,7 @@ void Session::runLoop(const long long nSteps)
             if (nSteps >= 0 && done >= nSteps)
             {
                 setState(GPUFV_STATE_READY);
+                writeStatus(true);
                 return;
             }
 
@@ -1449,6 +1571,9 @@ void Session::timeStep()
     const auto t0 = clock::now();
 
     Time& runTime = *runTime_;
+
+    // This step's record of the logged solves and values starts empty
+    takeStepRecord();
 
     solver_->preSolve();
     adjustDeltaT();
@@ -1516,7 +1641,15 @@ void Session::timeStep()
         {"seconds_per_step", secondsPerStep_},
         {"eta_seconds", status().eta_seconds}
     };
-    const json info = solver_->stepInfo();
+    // The module's values plus what the step logged: the solves per field
+    // (number, first and last residuals, iterations), epsilon loop, phase-1
+    // volume, Courant numbers, continuity errors
+    json info = solver_->stepInfo();
+    const json record = takeStepRecord();
+    for (const auto& [key, value] : record.items())
+    {
+        info[key] = value;
+    }
     if (!info.empty())
     {
         stepEvent["solver"] = info;
@@ -1543,6 +1676,8 @@ void Session::timeStep()
     Info<< "ExecutionTime = " << runTime.elapsedCpuTime() << " s"
         << "  ClockTime = " << runTime.elapsedClockTime() << " s"
         << nl << endl;
+
+    writeStatus(writing);
 }
 
 
@@ -1610,6 +1745,7 @@ void Session::finishRun(const std::string& reason)
 
     updateSnapshot();
     setState(GPUFV_STATE_FINISHED);
+    writeStatus(true);
 
     events_.emit
     (
@@ -1644,6 +1780,7 @@ void Session::failRun(const int code, const std::string& message)
     }
 
     setState(GPUFV_STATE_FAILED);
+    writeStatus(true);
     events_.emit("error", {{"code", code}, {"message", message}});
 }
 
@@ -1682,6 +1819,74 @@ void Session::updateSnapshot()
     s.state = state_;
     s.last_error = snapshot_.last_error;
     snapshot_ = s;
+}
+
+
+void Session::writeStatus(const bool force)
+{
+    if (options_.statusInterval < 0 || caseDir_.empty() || !manifest_.created())
+    {
+        return;
+    }
+    using clock = std::chrono::steady_clock;
+    const clock::time_point now = clock::now();
+    if
+    (
+        !force
+     && lastStatusWrite_ != clock::time_point{}
+     && std::chrono::duration<double>(now - lastStatusWrite_).count()
+      < options_.statusInterval
+    )
+    {
+        return;
+    }
+    lastStatusWrite_ = now;
+
+    try
+    {
+        json j = statusJson();
+        j["schema"] = "gpufv.status/1";
+        j["state"] = stateName(state());
+        j["updated"] = isoTime();
+        j["interval_seconds"] = options_.statusInterval;
+        j["pid"] = long(getpid());
+        j["host"] = hostName();
+        j["run_id"] = manifest_.id();
+        j["run_dir"] = manifest_.dir();
+        j["case"] = caseDir_;
+        j["solver"] = std::string(solverName_);
+        // seconds_per_step is the recent rate (0.9/0.1 moving average of
+        // the step wall times), as in the API status; also the true average
+        j["seconds_per_step_average"] =
+            stepsDone_ > 0 ? wallSeconds_/double(stepsDone_) : -1.0;
+        const json& timing = manifest_.doc()["timing"];
+        if (timing.contains("last_write"))
+        {
+            j["last_write"] = timing["last_write"];
+        }
+
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::path(caseDir_)/"gpuFV";
+        const fs::path tmp = dir/("status.json.tmp" + std::to_string(getpid()));
+        {
+            std::ofstream out(tmp);
+            out << j.dump(2) << '\n';
+            if (!out)
+            {
+                return;
+            }
+        }
+        std::error_code ec;
+        fs::rename(tmp, dir/"status.json", ec);
+        if (ec)
+        {
+            fs::remove(tmp, ec);
+        }
+    }
+    catch (const std::exception&)
+    {
+        // A monitor's convenience: never fail the run for it
+    }
 }
 
 
@@ -1920,6 +2125,7 @@ void Session::waitWhilePaused()
     }
 
     setState(GPUFV_STATE_PAUSED);
+    writeStatus(true);
     Info<< "Paused" << endl;
 
     for (;;)
@@ -1948,6 +2154,7 @@ void Session::waitWhilePaused()
     }
 
     setState(GPUFV_STATE_RUNNING);
+    writeStatus(true);
     Info<< "Resumed" << endl;
 }
 

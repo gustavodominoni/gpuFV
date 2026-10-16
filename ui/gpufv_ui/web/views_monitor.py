@@ -131,6 +131,25 @@ def residual_series(ctx: Ctx, mon: RunMonitor, steps: list[StepRecord]) -> tuple
     return out, slots
 
 
+def overview_residual_series(mon: RunMonitor) -> tuple[Series, list[int]]:
+    """Residuals over the whole run, against simulated time [ms]: gpuFV's
+    step events sampled over events.jsonl (gpuFV from 2026-10-16), then the
+    recent steps of the log."""
+    pts = mon.overview_points()
+    out: Series = []
+    slots: list[int] = []
+    for field, which, label, slot in RES_KNOWN:
+        data = [[p.time * 1e3, charts.clean((p.initial if which == "first" else p.final_initial).get(field), log=True)]
+                for p in pts]
+        if any(v[1] is not None for v in data):
+            out.append((label, data))
+            slots.append(slot)
+    if any(p.eps_max is not None for p in pts):
+        out.append(("epsilon1 (max residual)", [[p.time * 1e3, charts.clean(p.eps_max, log=True)] for p in pts]))
+        slots.append(4)
+    return out, slots
+
+
 def kpi(label: str, value: str, sub: str = "", tip: str = "") -> str:
     t = f' title="{esc(tip)}"' if tip else ""
     return (f'<div class="gf-kpi"{t}><div class="k">{esc(label)}</div><div class="v">{esc(value)}</div>'
@@ -248,14 +267,20 @@ def residuals(ctx: Ctx) -> None:
             chart = LiveChart(ctx, lambda: residual_series(ctx, mon, mon.snapshot())[0], x_name=_x_name(ctx, mon),
                               y_name="Initial residual", y_log=True,
                               slots_fn=lambda: residual_series(ctx, mon, mon.snapshot())[1])
+        with chart_box("Residuals over the whole run (sampled from gpuFV's step events; the log's recent steps at the "
+                       "end). Runs from gpuFV before 2026-10-16 have no residuals in their events: only the recent "
+                       "steps are shown.", style="flex:1"):
+            whole = LiveChart(ctx, lambda: overview_residual_series(mon)[0], x_name="Simulated time [ms]",
+                              y_name="Initial residual", y_log=True, slots_fn=lambda: overview_residual_series(mon)[1])
     last = {"t": None}
 
     def update() -> None:
         snap = mon.snapshot()
-        t = snap[-1].time if snap else None
+        t = (snap[-1].time if snap else None, len(mon.overview))
         if t != last["t"]:
             last["t"] = t
             chart.refresh()
+            whole.refresh()
     first_poll(mon, update)
     ctx.on_tick(update)
     x_controls(ctx, lambda: ctx.shell.show("residuals") if ctx.shell else None)

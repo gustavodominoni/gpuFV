@@ -18,7 +18,10 @@
   "allOf": [
     {
       "if": {"properties": {"type": {"const": "case_loaded"}}},
-      "then": {"required": ["case", "run_id", "run_dir", "command_file"]}
+      "then": {
+        "required": ["case", "run_id", "run_dir", "command_file"],
+        "properties": {"process": {"$ref": "gpufv.run/1#/$defs/process"}}
+      }
     },
     {
       "if": {"properties": {"type": {"const": "initialized"}}},
@@ -51,7 +54,48 @@
         "required": ["time_index", "time", "delta_t", "steps_done", "wall_step",
                      "seconds_per_step", "eta_seconds"],
         "properties": {
-          "solver": {"type": "object", "description": "Solver-specific data: Courant numbers, residuals, ..."}
+          "solver": {
+            "type": "object",
+            "description": "Solver-specific data of the step (keys present when the solver logs them): courant_max, alpha_courant_max, cumulative_continuity_error (module values) and the values of the step's log lines.",
+            "properties": {
+              "solves": {
+                "type": "object",
+                "description": "Per solved field (component name, e.g. p_rgh, Temperature, alpha.phase1, Ux): every 'Solving for' line of the step",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": ["solver", "n", "iterations", "first", "last"],
+                  "properties": {
+                    "solver": {"type": "string"},
+                    "n": {"type": "integer", "description": "Solves of the field in the step (e.g. 3 p_rgh correctors, one Temperature solve per epsilon iteration)"},
+                    "iterations": {"type": "integer", "description": "Total linear-solver iterations of those solves"},
+                    "first": {"$ref": "#/$defs/solve"},
+                    "last": {"$ref": "#/$defs/solve", "description": "The final solve (e.g. p_rghFinal)"}
+                  }
+                }
+              },
+              "epsilon1": {
+                "type": "object",
+                "description": "beamWeldFoam's epsilon-corrector loop ('Correcting epsilon1' line)",
+                "properties": {
+                  "iterations": {"type": "integer"},
+                  "mean_residual": {"type": "number"},
+                  "max_residual": {"type": "number"}
+                }
+              },
+              "phase1": {
+                "type": "object",
+                "description": "VoF 'Phase-1 volume fraction' line (the last of the step)",
+                "properties": {"volume_fraction": {"type": "number"}, "min": {"type": "number"}, "max": {"type": "number"}}
+              },
+              "courant": {"$ref": "#/$defs/meanMax"},
+              "interface_courant": {"$ref": "#/$defs/meanMax"},
+              "continuity": {
+                "type": "object",
+                "description": "The last corrector's 'time step continuity errors' line",
+                "properties": {"sum_local": {"type": "number"}, "global": {"type": "number"}, "cumulative": {"type": "number"}}
+              }
+            }
+          }
         }
       }
     },
@@ -92,6 +136,17 @@
     }
   ],
   "$defs": {
+    "solve": {
+      "type": "object",
+      "required": ["initial", "final", "iterations"],
+      "properties": {
+        "initial": {"type": "number"},
+        "final": {"type": "number"},
+        "iterations": {"type": "integer"},
+        "singular": {"type": "boolean"}
+      }
+    },
+    "meanMax": {"type": "object", "properties": {"mean": {"type": "number"}, "max": {"type": "number"}}},
     "state": {"enum": ["created", "loaded", "ready", "running", "paused", "finished", "failed"]},
     "errorCode": {
       "description": "gpufv_code: 1 cuda, 2 invalid argument, 3 unsupported, 4 not found, 5 invalid state, 6 internal, 7 OpenFOAM, 8 timeout",

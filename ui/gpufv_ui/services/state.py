@@ -22,7 +22,7 @@ from ..adapter import cases as cs
 from ..adapter.gpu import GpuSample, query_gpu
 from ..adapter.launcher import ActionResult
 from ..adapter.logparse import LogPatterns
-from ..adapter.processes import SolverProcess, processes_by_case
+from ..adapter.processes import SolverProcess, process_from_record, processes_by_case
 from ..config import Config
 from .monitor import MonitorRegistry
 from .runqueue import RunQueue
@@ -107,6 +107,17 @@ class AppState:
             info = cs.case_info(path, self.cfg, procs, self.patterns, root)
             self._info_cache[str(path)] = (sig, info, time.time())
             infos.append(info)
+            # a process found through gpuFV's status.json (not by the executable's name): Stop, the
+            # queue and the one-GPU check see it too
+            if info.status.state == "running" and info.status.pid:
+                try:
+                    key = path.resolve()
+                except OSError:
+                    key = path
+                if key not in procs:
+                    rec = process_from_record(path, info.status.pid, None)
+                    if rec is not None:
+                        procs[key] = rec
         with self.cases_lock:
             self.cases = infos
             self.cases_at = time.time()

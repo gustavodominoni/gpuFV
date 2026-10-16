@@ -3,10 +3,13 @@
 Two views of the single block, depth (y) drawn downwards because the beam
 enters from the y-min side:
 
-  side     z (travel) horizontal: gas and plate, mesh lines, the beam path
-           from t = 0 to endTime, the focal plane
-  section  x horizontal: the beam axis (and oscillation band) and its spot
-           width at the plate surface
+  side     z (travel) horizontal: gas and plate, mesh lines, the beam at
+           t = 0 and its path to endTime, the focal plane
+  section  x horizontal: the beam (and oscillation band) and its spot width
+           at the plate surface
+
+The beam is its Gaussian 1/e^2 envelope (an hourglass with its waist at the
+focus), as beamWeldFoam's beamIntensity computes the radius.
 
 Colours come from the theme's CSS variables, so the drawings follow the
 light/dark theme. Pure functions (strings in, string out): tested.
@@ -33,7 +36,25 @@ def _mm(v: float) -> str:
     return f"{round(v, 6) + 0.0:g}"
 
 
-def domain_svg(*, view: str, lo_mm: list[float], hi_mm: list[float], n: list[int], grading: list[float],
+def beam_envelope(beam: geo.Beam, c_lo: float, c_hi: float, y0: float, y1: float,
+                  samples: int = 48) -> list[tuple[float, float, float]]:
+    """(y, left, right) in mm of the beam's 1/e^2 envelope from y0 to y1:
+    w(y) = HS_a*sqrt(1 + ((y - focY)/Y_R)^2) (as in beamWeldFoam), around
+    the centre band c_lo..c_hi (the oscillation band; one point without)."""
+    if not (y1 > y0):
+        return []
+    ys = [y0 + (y1 - y0) * i / samples for i in range(samples + 1)]
+    f = beam.focus(0.0) / geo.MM
+    if y0 < f < y1:
+        ys = sorted(ys + [f])                       # the waist itself
+    out = []
+    for y in ys:
+        w = beam.radius(y * geo.MM) / geo.MM
+        out.append((y, c_lo - w, c_hi + w))
+    return out
+
+
+def domain_svg(*, view: str, lo_mm: list[float], hi_mm: list[float], n: list[int], grading: list[geo.Grading],
                plates_mm: list[tuple[list[float], list[float]]], beam: geo.Beam | None = None,
                end_time: float | None = None, side_names: dict[str, str] | None = None,
                width: float = W, max_height: float = H_MAX) -> str:
@@ -87,7 +108,7 @@ def domain_svg(*, view: str, lo_mm: list[float], hi_mm: list[float], n: list[int
                    f'height="{_f((y1 - y0) * sy)}" style="fill:var(--gf-metal)"/>')
     # mesh lines (at most ~40 per axis; every k-th when finer)
     for ax, horizontal in ((h_ax, True), (v_ax, False)):
-        e = geo.axis_edges(lo_mm[ax], hi_mm[ax], int(n[ax]), float(grading[ax]))
+        e = geo.axis_edges(lo_mm[ax], hi_mm[ax], int(n[ax]), grading[ax])
         k = max(1, math.ceil(int(n[ax]) / 40))
         for v in e[k:-1:k]:
             if horizontal:
@@ -101,37 +122,77 @@ def domain_svg(*, view: str, lo_mm: list[float], hi_mm: list[float], n: list[int
 
     surf = top_metal if top_metal is not None else lo_mm[v_ax]
     if beam is not None and not beam.missing:
-        if view == "side" and (beam.velocity or beam.lg):
-            z0 = beam.zc(0.0) / geo.MM
+        ys = Y(surf)
+        # the beam's centre band along the horizontal axis at t = 0
+        if view == "side":
+            c = beam.zc(0.0) / geo.MM
+            c_lo = c_hi = c
+            drawn = bool(beam.velocity or beam.lg)
+        else:
+            xa, xb = beam.x_range()
+            c_lo, c_hi = xa / geo.MM, xb / geo.MM
+            drawn = True
+        # labels go right of the widest drawn part (the top or the surface)
+        w_lab = (max(beam.radius((lo_mm[v_ax] - 20 / sy) * geo.MM), beam.radius(surf * geo.MM)) / geo.MM
+                 if beam.a else 0.0)
+
+        def label(text: str) -> str:
+            """Right of the beam, or left of it when the text would leave the drawing (~5.6 px/char)."""
+            right = X(c_hi + w_lab) + 4
+            if right + 5.6 * len(text) <= width - 2:
+                return f'<text x="{_f(right)}" y="{_f(M_T - 10)}" style="fill:var(--gf-beam)">{escape(text)}</text>'
+            left = max(2.0, X(c_lo - w_lab) - 4)
+            return (f'<text x="{_f(left)}" y="{_f(M_T - 10)}" text-anchor="end" style="fill:var(--gf-beam)">'
+                    f'{escape(text)}</text>')
+        if drawn and beam.a and lo_mm[h_ax] <= (c_lo + c_hi) / 2 <= hi_mm[h_ax]:
+            # Gaussian envelope (hourglass): solid from above the domain down
+            # to the plate surface, where the solver deposits the energy; when
+            # the focus lies in the plate, a faint outline down to focY + Y_R
+            # shows the waist. Clipped to the box's width.
+            f = beam.focus(0.0) / geo.MM
+            y_top = lo_mm[v_ax] - 20 / sy
+            y_low = min(hi_mm[v_ax], f + abs(beam.Y_R) / geo.MM)
+            clip = f"gfBeamClip-{view}"
+            out.append(f'<clipPath id="{clip}"><rect x="{_f(M_L)}" y="0" width="{_f(bw)}" '
+                       f'height="{_f(M_T + bh)}"/></clipPath>')
+
+            def outline(env: list[tuple[float, float, float]]) -> str:
+                pts = [(X(lft), Y(y)) for y, lft, _ in env] + [(X(rgt), Y(y)) for y, _, rgt in reversed(env)]
+                return "M" + " L".join(f"{_f(px)},{_f(py)}" for px, py in pts) + " z"
+
+            tip = (f"Gaussian beam w(y) = HS_a·√(1 + ((y − focY)/Y_R)²): waist 2·HS_a = "
+                   f"{2 * beam.a / geo.MM:.3g} mm at y = {_mm(f)} mm, Y_R = {_mm(beam.Y_R / geo.MM)} mm; "
+                   f"deposited at the plate surface")
+            out.append(f'<g clip-path="url(#{clip})"><title>{escape(tip)}</title>')
+            if y_low > surf and f <= hi_mm[v_ax]:          # only when the waist itself is in the domain
+                out.append(f'<path d="{outline(beam_envelope(beam, c_lo, c_hi, surf, y_low))}" '
+                           f'style="fill:var(--gf-beam);fill-opacity:.08;stroke:var(--gf-beam);stroke-width:.8;'
+                           f'stroke-dasharray:3 2"/>')
+            out.append(f'<path d="{outline(beam_envelope(beam, c_lo, c_hi, y_top, surf))}" '
+                       f'style="fill:var(--gf-beam);fill-opacity:.28;stroke:var(--gf-beam);stroke-width:1"/>')
+            out.append(f'<line x1="{_f(X((c_lo + c_hi) / 2))}" y1="{_f(Y(y_top))}" x2="{_f(X((c_lo + c_hi) / 2))}" '
+                       f'y2="{_f(ys)}" style="stroke:var(--gf-beam);stroke-width:1.2;stroke-dasharray:3 2"/>')
+            out.append("</g>")
+        if view == "side" and drawn:
+            z0 = c_lo
             z1 = beam.zc(end_time) / geo.MM if end_time else z0
             a, b = clip_h(z0), clip_h(z1)
-            ys = Y(surf)
             if b != a:
                 out.append(f'<line x1="{_f(X(a))}" y1="{_f(ys - 4)}" x2="{_f(X(b))}" y2="{_f(ys - 4)}" '
                            f'style="stroke:var(--gf-beam);stroke-width:2" marker-end="url(#gfArrow)"/>')
             if lo_mm[h_ax] <= z0 <= hi_mm[h_ax]:
-                out.append(f'<line x1="{_f(X(z0))}" y1="{_f(M_T - 18)}" x2="{_f(X(z0))}" y2="{_f(ys)}" '
-                           f'style="stroke:var(--gf-beam);stroke-width:1.4;stroke-dasharray:3 2"/>')
-                out.append(f'<text x="{_f(X(z0) + 3)}" y="{_f(M_T - 10)}" style="fill:var(--gf-beam)">beam, t = 0'
-                           f'</text>')
+                if not beam.a:
+                    out.append(f'<line x1="{_f(X(z0))}" y1="{_f(M_T - 18)}" x2="{_f(X(z0))}" y2="{_f(ys)}" '
+                               f'style="stroke:var(--gf-beam);stroke-width:1.4;stroke-dasharray:3 2"/>')
+                out.append(label("beam, t = 0"))
             if end_time and lo_mm[h_ax] <= z1 <= hi_mm[h_ax] and abs(z1 - z0) > 1e-9:
                 out.append(f'<text x="{_f(X(z1))}" y="{_f(ys - 9)}" text-anchor="end" style="fill:var(--gf-beam)">'
                            f't = {end_time * 1e3:.4g} ms</text>')
         if view == "section":
-            xa, xb = beam.x_range()
-            xa, xb = xa / geo.MM, xb / geo.MM
             w = beam.radius(surf * geo.MM) / geo.MM if beam.a else 0.0
-            ys = Y(surf)
-            xc = (xa + xb) / 2
+            xc = (c_lo + c_hi) / 2
             if lo_mm[h_ax] <= xc <= hi_mm[h_ax]:
-                left, right = clip_h(xa - w), clip_h(xb + w)
-                out.append(f'<path d="M{_f(X(xc) - 3)},{_f(M_T - 20)} L{_f(X(xc) + 3)},{_f(M_T - 20)} '
-                           f'L{_f(X(right))},{_f(ys)} L{_f(X(left))},{_f(ys)} z" '
-                           f'style="fill:var(--gf-beam);fill-opacity:.28;stroke:var(--gf-beam);stroke-width:1"/>')
-                out.append(f'<line x1="{_f(X(xc))}" y1="{_f(M_T - 20)}" x2="{_f(X(xc))}" y2="{_f(ys)}" '
-                           f'style="stroke:var(--gf-beam);stroke-width:1.2;stroke-dasharray:3 2"/>')
-                out.append(f'<text x="{_f(X(xc) + 6)}" y="{_f(M_T - 10)}" style="fill:var(--gf-beam)">'
-                           f'beam, spot {2 * w:.3g} mm</text>')
+                out.append(label(f"beam, spot {2 * w:.3g} mm"))
         fy = beam.focY / geo.MM
         if lo_mm[v_ax] <= fy <= hi_mm[v_ax]:
             out.append(f'<line x1="{_f(M_L)}" y1="{_f(Y(fy))}" x2="{_f(M_L + bw)}" y2="{_f(Y(fy))}" '

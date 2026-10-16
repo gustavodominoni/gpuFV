@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gpufv.status/1",
+  "title": "gpuFV run status",
+  "description": "<case>/gpuFV/status.json: the latest status of the case's current (or last) run, rewritten atomically (temporary file + rename) at every state change, at write steps and otherwise at most every interval_seconds (session option status_interval, default 5 s; negative: not written). A monitor reads it in one call. A file whose 'updated' is much older than interval_seconds while 'state' is running belongs to a process that ended without finishing (check pid on host).",
+  "type": "object",
+  "required": ["schema", "updated", "state", "pid", "host", "run_id", "case", "time", "steps_done"],
+  "properties": {
+    "schema": {"const": "gpufv.status/1"},
+    "updated": {"type": "string", "format": "date-time"},
+    "interval_seconds": {"type": "number"},
+    "state": {"enum": ["created", "loaded", "ready", "running", "paused", "finished", "failed"]},
+    "pid": {"type": "integer"},
+    "host": {"type": "string"},
+    "run_id": {"type": "string"},
+    "run_dir": {"type": "string"},
+    "case": {"type": "string"},
+    "solver": {"type": "string"},
+    "time_index": {"type": "integer"},
+    "steps_done": {"type": "integer", "description": "Steps of this run (since its start time)"},
+    "time": {"type": "number"},
+    "delta_t": {"type": "number"},
+    "end_time": {"type": "number"},
+    "wall_seconds": {"type": "number", "description": "Wall time in steps"},
+    "seconds_per_step": {"type": "number", "description": "Recent rate: 0.9/0.1 moving average of the step wall times (-1 before the first step)"},
+    "seconds_per_step_average": {"type": "number", "description": "wall_seconds / steps_done (-1 before the first step)"},
+    "eta_seconds": {"type": "number", "description": "Remaining simulated time / delta_t x seconds_per_step (-1 unknown)"},
+    "last_write": {"type": "number", "description": "Simulated time of the last write"},
+    "device_bytes_used": {"type": "integer"},
+    "device_bytes_free": {"type": "integer"},
+    "last_error": {"type": "integer"}
+  }
+}

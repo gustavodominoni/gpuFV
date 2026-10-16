@@ -112,7 +112,11 @@ const char* gpufv_last_error(const gpufv_session* session);
  *   "command_file"      "yes"/"no": poll gpuFV/commands.jsonl (default "yes")
  *   "log"               "yes"/"no": OpenFOAM-style log on stdout (default "yes")
  *   "function_objects"  "yes"/"no": run controlDict functions (default "no")
- *   "check"             comma-separated self-checks run by
+ *   "status_interval"   seconds between rewrites of <case>/gpuFV/status.json
+ *                       (schemas/status.json; also at every state change and
+ *                       write step); "0": every step; negative: not written
+ *                       (default "5")
+ *   "check"            comma-separated self-checks run by
  *                       gpufv_session_initialize: "roundtrip" (GPU <->
  *                       OpenFOAM values, incl. the write path), "boundaries"
  *                       (boundary conditions vs OpenFOAM; perturbs the

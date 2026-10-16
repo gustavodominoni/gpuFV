@@ -56,11 +56,12 @@ class Draft:
     lo: list[float]                       # mm
     hi: list[float]
     n: list[int]
-    g: list[float]
+    g: list[geo.Grading]
     boxes: dict[int, tuple[list[float], list[float]]]        # metres, as written in setFieldsDict
     sig: tuple
     keep_size: bool = True
     plate_to_wall: bool = False
+    bands: dict[int, geo.Band] = field(default_factory=dict)   # axes with a fine band (n, g derived)
     errors: dict[str, str] = field(default_factory=dict)
 
 
@@ -104,6 +105,10 @@ def _draft(ctx: Ctx, src: Source) -> Draft:
         d = Draft(list(bm.lo_mm), list(bm.hi_mm), list(bm.n), list(bm.grades), boxes, src.sig)
         span = bm.hi_m[1] - bm.lo_m[1]
         d.plate_to_wall = bool(sf and sf.boxes) and all(abs(b.hi_m[1] - bm.hi_m[1]) <= TOL * span for b in sf.boxes)
+        for a in range(3):          # a band grading in the file is shown as a band (and kept as written)
+            band = geo.band_from(d.lo[a], d.hi[a], d.n[a], d.g[a])
+            if band is not None:
+                d.bands[a] = band
         drafts[str(ctx.case)] = d
     return d
 
@@ -141,7 +146,8 @@ def _changed(d: Draft, src: Source) -> bool:
 
     def diff(a: list[float], b: list[float]) -> bool:
         return any(abs(x - y) > TOL * max(1.0, abs(x), abs(y)) for x, y in zip(a, b))
-    if diff(d.lo, bm.lo_mm) or diff(d.hi, bm.hi_mm) or d.n != bm.n or diff(d.g, bm.grades):
+    if diff(d.lo, bm.lo_mm) or diff(d.hi, bm.hi_mm) or d.n != bm.n \
+            or not all(geo.grading_close(x, y) for x, y in zip(d.g, bm.grades)):
         return True
     for b in sf.boxes if sf else []:
         lo, hi = d.boxes.get(b.index, (b.lo_m, b.hi_m))
@@ -179,6 +185,8 @@ class Page:
         self.inputs: dict[str, ui.input] = {}
         self.size_labels: list[ui.label] = []
         self.len_labels: list[ui.label] = []
+        self.band_labels: list[ui.label] = []
+        self.band_boxes: list[ui.checkbox] = []
         self.cfg = ctx.cfg
 
     # -------------------------------------------------------------- layout
@@ -237,12 +245,16 @@ class Page:
                                     enabled=self.editable)
                     self._num_input(f"hi{a}", geo.fmt_num(d.hi[a]), lambda e, a=a: self.on_axis(e, "hi", a),
                                     enabled=self.editable)
+                    banded = a in d.bands
                     self._num_input(f"n{a}", str(d.n[a]), lambda e, a=a: self.on_axis(e, "n", a),
-                                    enabled=self.editable)
-                    self._num_input(f"g{a}", geo.fmt_num(d.g[a]), lambda e, a=a: self.on_axis(e, "g", a),
-                                    enabled=self.editable).tooltip("simpleGrading: last cell size / first cell size")
+                                    enabled=self.editable and not banded)
+                    self._num_input(f"g{a}", geo.grading_text(d.g[a]), lambda e, a=a: self.on_axis(e, "g", a),
+                                    enabled=self.editable and not banded).tooltip(
+                        "simpleGrading: last cell size / first cell size, or blockMesh sections "
+                        "((length cells ratio) ...) — set by 'Fine band' below when it is on")
                     self.size_labels.append(ui.label("").classes("d"))
                     self.len_labels.append(ui.label("").classes("d"))
+            self._band_table()
             with ui.row().classes("items-center q-mt-sm").style("gap:6px"):
                 cb = ui.checkbox("Keep the cell size when changing extents", value=d.keep_size).props("dense")
                 cb.on_value_change(lambda e: setattr(d, "keep_size", bool(e.value)))
@@ -260,6 +272,164 @@ class Page:
                     for b in (b1, b2, b3):
                         b.disable()
                     size_in.disable()
+
+    def _band_table(self) -> None:
+        """Fine band per axis: uniform cells of a chosen size in a band (e.g.
+        around the beam track), growing geometrically towards both walls."""
+        d = self.d
+        ui.label("Fine band: uniform cells in a band, growing towards both walls (blockMesh multi-section "
+                 "grading; sets the axis's cells and grading)").classes("gf-muted q-mt-sm").style("font-size:11px")
+        with ui.element("div").classes("gf-grid").style(
+                "grid-template-columns:64px 34px repeat(4,minmax(62px,1fr)) minmax(150px,2fr)"):
+            for h in ("Axis", "On", "Centre [mm]", "Width [mm]", "Cell [µm]", "Max growth", "Result"):
+                if "µ" in h:     # the headers are upper-cased, and an upper-case µ is a Greek M ("MM")
+                    name, unit = h.split(" ", 1)
+                    ui.html(f'{esc(name)} <span style="text-transform:none">{esc(unit)}</span>', sanitize=False)\
+                        .classes("h")
+                else:
+                    ui.label(h).classes("h")
+            for a in range(3):
+                band = d.bands.get(a) or self._band_default(a)
+                with ui.element("div").classes("ax"):
+                    ui.label(AXES[a])
+                    ui.icon("help_outline").tooltip(
+                        {0: "x: a band around the beam track (centre HS_bg); keep the melt pool inside it",
+                         1: "y: a band around the plate surface (fine at the surface, coarser in the gas and deep "
+                            "in the plate)",
+                         2: "z: a band along the beam path"}[a])
+                cb = ui.checkbox("", value=a in d.bands).props("dense")
+                cb.on_value_change(lambda e, a=a: self.on_band_toggle(a, bool(e.value)))
+                if not self.editable:
+                    cb.disable()
+                self.band_boxes.append(cb)
+                on = self.editable and a in d.bands
+                for kind, val, tip in (("c", band.centre, "centre of the band"),
+                                       ("w", band.width, "band width (clipped to the domain)"),
+                                       ("h", band.cell_um, "cell size in the band (rounded to whole cells)"),
+                                       ("r", band.growth, "largest size ratio of neighbouring cells outside the "
+                                                          "band (1.05 .. 1.15 is typical; above 1.2 costs accuracy)")):
+                    self._num_input(f"band{kind}{a}", self._fmt(val), lambda e, a=a, k=kind: self.on_band(e, a, k),
+                                    enabled=on).tooltip(tip)
+                self.band_labels.append(ui.label("").classes("u").style(
+                    "white-space:normal;overflow-wrap:anywhere;line-height:1.25;font-size:11px"))
+
+    def _band_default(self, a: int) -> geo.Band:
+        """A starting band: x around the beam, y around the plate surface, z
+        the middle; cell size = this axis's smallest cell; growth 1.1."""
+        d = self.d
+        lo, hi = d.lo[a], d.hi[a]
+        length = hi - lo
+        centre, width = (lo + hi) / 2, 0.3 * length
+        try:
+            if a == 0:
+                beam = self._beam({})
+                if beam.a and not beam.missing:
+                    xa, xb = (v / geo.MM for v in beam.x_range())
+                    if lo < (xa + xb) / 2 < hi:
+                        centre = (xa + xb) / 2
+                    width = max(width, (xb - xa) + 8 * beam.a / geo.MM)
+            elif a == 1 and d.boxes:
+                top = min(lo_m[1] for lo_m, _ in d.boxes.values()) / geo.MM
+                if lo < top < hi:
+                    centre = top
+            elif a == 2:
+                width = 0.6 * length
+        except (ValueError, OSError):
+            pass
+        width = min(width, length)
+        smin = self._sizes()[0][a]
+        cell = smin * 1e3 if math.isfinite(smin) and smin > 0 else length / max(1, d.n[a]) * 1e3
+        return geo.Band(round(centre, 6), round(width, 6), float(f"{cell:.4g}"), 1.1)
+
+    def _apply_band(self, a: int) -> None:
+        """Recompute this axis's cells and grading from its band."""
+        d = self.d
+        band = d.bands.get(a)
+        if band is None:
+            return
+        try:
+            bg = geo.band_grading(d.lo[a], d.hi[a], band)
+        except geo.GeometryError as e:
+            self._mark(f"bandw{a}", str(e).removeprefix("band: "))
+            return
+        self._mark(f"bandw{a}", None)
+        d.n[a], d.g[a] = bg.n, bg.grading
+        self._set_input(f"n{a}", str(bg.n))
+        self._set_input(f"g{a}", geo.grading_text(bg.grading))
+        d.errors.pop(f"n{a}", None)
+        d.errors.pop(f"g{a}", None)
+
+    def _band_text(self, a: int) -> str:
+        """What the axis's grading gives: cells per section, band and wall cell sizes."""
+        d = self.d
+        if f"bandw{a}" in d.errors:
+            return d.errors[f"bandw{a}"]
+        try:
+            e = geo.axis_edges(d.lo[a], d.hi[a], d.n[a], d.g[a])
+        except (ValueError, ZeroDivisionError, OverflowError):
+            return ""
+        sizes = np.diff(e) * 1e3
+        counts = geo.section_cells(d.n[a], d.g[a]) if geo.is_sections(d.g[a]) else [d.n[a]]
+        r = geo.max_neighbour_ratio(e)
+        return (f"{' + '.join(str(c) for c in counts)} = {d.n[a]} cells; band {self._fmt(sizes.min())} µm, "
+                f"walls {self._fmt(sizes[0])} / {self._fmt(sizes[-1])} µm; neighbours ×{r:.3g}")
+
+    def on_band_toggle(self, a: int, on: bool) -> None:
+        if self.busy:
+            return
+        d, bm = self.d, self.bm
+        if on:
+            band = self._band_default(a)
+            vals = {}
+            for kind in "cwhr":
+                try:
+                    vals[kind] = float((self.inputs[f"band{kind}{a}"].value or "").strip())
+                except (KeyError, ValueError):
+                    pass
+            d.bands[a] = geo.Band(vals.get("c", band.centre), vals.get("w", band.width), vals.get("h", band.cell_um),
+                                  vals.get("r", band.growth))
+            self._apply_band(a)
+        else:
+            d.bands.pop(a, None)
+            # back to this case's cells and grading on that axis
+            d.n[a], d.g[a] = bm.n[a], bm.grades[a]
+            self._set_input(f"n{a}", str(d.n[a]))
+            self._set_input(f"g{a}", geo.grading_text(d.g[a]))
+            self.band_labels[a].text = ""
+            for kind in "cwhr":
+                self._mark(f"band{kind}{a}", None)
+        for key in (f"n{a}", f"g{a}"):
+            inp = self.inputs.get(key)
+            if inp is not None:
+                inp.disable() if on else inp.enable()
+        for kind in "cwhr":
+            inp = self.inputs.get(f"band{kind}{a}")
+            if inp is not None:
+                inp.enable() if on else inp.disable()
+        self.refresh()
+
+    def on_band(self, e, a: int, kind: str) -> None:
+        if self.busy or a not in self.d.bands:
+            return
+        key = f"band{kind}{a}"
+        try:
+            v = float((e.value or "").strip())
+            if not math.isfinite(v):
+                raise ValueError
+        except ValueError:
+            self._mark(key, "not a number")
+            return self.refresh()
+        if kind in "wh" and v <= 0:
+            self._mark(key, "must be > 0")
+            return self.refresh()
+        if kind == "r" and v < 1:
+            self._mark(key, "must be >= 1")
+            return self.refresh()
+        self._mark(key, None)
+        b = self.d.bands[a]
+        setattr(b, {"c": "centre", "w": "width", "h": "cell_um", "r": "growth"}[kind], v)
+        self._apply_band(a)
+        self.refresh()
 
     def _plate_group(self) -> None:
         d, sf, bm = self.d, self.sf, self.bm
@@ -363,6 +533,15 @@ class Page:
         d = self.d
         key = f"{kind}{a}"
         txt = (e.value or "").strip()
+        if kind == "g":
+            try:
+                d.g[a] = geo.parse_grading_text(txt)
+            except geo.GeometryError as err:
+                self._mark(key, "a number > 0, or ((length cells ratio) ...)" if "section" not in str(err)
+                           else str(err).removeprefix("grading "))
+                return self.refresh()
+            self._mark(key, None)
+            return self.refresh()
         try:
             v = float(txt)
             if not math.isfinite(v):
@@ -372,9 +551,6 @@ class Page:
                     self._mark(key, "whole number >= 1")
                     return self.refresh()
                 v = int(v)
-            if kind == "g" and v <= 0:
-                self._mark(key, "must be > 0")
-                return self.refresh()
         except ValueError:
             self._mark(key, "not a number")
             return self.refresh()
@@ -386,17 +562,19 @@ class Page:
             else:
                 d.hi[a] = v
             new_len = d.hi[a] - d.lo[a]
-            if d.keep_size and old_len > 0 and new_len > 0 and abs(d.g[a] - 1.0) < 1e-12 and "n" + str(a) not in d.errors:
+            if a in d.bands:
+                if new_len > 0:
+                    self._apply_band(a)          # the band keeps its cell size; the sides follow
+            elif d.keep_size and old_len > 0 and new_len > 0 and geo.is_uniform(d.g[a]) \
+                    and not geo.is_sections(d.g[a]) and "n" + str(a) not in d.errors:
                 n_new = max(1, round(new_len / (old_len / d.n[a])))
                 if n_new != d.n[a]:
                     d.n[a] = n_new
                     self._set_input(f"n{a}", str(n_new))
             if kind == "hi" and a == 1 and d.plate_to_wall:
                 self._plate_follow()
-        elif kind == "n":
-            d.n[a] = int(v)
         else:
-            d.g[a] = v
+            d.n[a] = int(v)
         self.refresh()
 
     def _plate_follow(self) -> None:
@@ -437,6 +615,11 @@ class Page:
     def scale_cells(self, f: float) -> None:
         d = self.d
         for a in range(3):
+            if a in d.bands:                     # a band: f times finer band cells
+                d.bands[a].cell_um = float(f"{d.bands[a].cell_um / f:.4g}")
+                self._set_input(f"bandh{a}", self._fmt(d.bands[a].cell_um))
+                self._apply_band(a)
+                continue
             d.n[a] = max(1, int(round(d.n[a] * f)))
             self._set_input(f"n{a}", str(d.n[a]))
             self.d.errors.pop(f"n{a}", None)
@@ -454,6 +637,8 @@ class Page:
         for a in range(3):
             length = d.hi[a] - d.lo[a]
             if length > 0:
+                if a in d.bands:                 # uniform: the band goes
+                    self.band_boxes[a].value = False      # (on_band_toggle restores the case's n, g)
                 d.n[a] = max(1, int(round(length / (um / 1e3))))
                 d.g[a] = 1.0
                 self._set_input(f"n{a}", str(d.n[a]))
@@ -497,14 +682,20 @@ class Page:
             else:
                 self.size_labels[a].text = f"{self._fmt(smin[a] * 1e3)}..{self._fmt(smax[a] * 1e3)} µm"
             self.len_labels[a].text = f"{self._fmt(d.hi[a] - d.lo[a])} mm"
+            if a < len(self.band_labels):
+                self.band_labels[a].text = self._band_text(a) if a in d.bands else ""
         for key, src_v, cur in ([(f"lo{a}", bm.lo_mm[a], d.lo[a]) for a in range(3)]
                                 + [(f"hi{a}", bm.hi_mm[a], d.hi[a]) for a in range(3)]
-                                + [(f"n{a}", bm.n[a], d.n[a]) for a in range(3)]
-                                + [(f"g{a}", bm.grades[a], d.g[a]) for a in range(3)]):
+                                + [(f"n{a}", bm.n[a], d.n[a]) for a in range(3)]):
             inp = self.inputs.get(key)
             if inp is not None:
                 same = abs(src_v - cur) <= TOL * max(1.0, abs(src_v))
                 inp.classes(remove="changed") if same else inp.classes(add="changed")
+        for a in range(3):
+            inp = self.inputs.get(f"g{a}")
+            if inp is not None:
+                inp.classes(remove="changed") if geo.grading_close(bm.grades[a], d.g[a]) \
+                    else inp.classes(add="changed")
         errs = list(dict.fromkeys([f"{k}: {v}" for k, v in d.errors.items()] + self._box_errors()))
         self.err_box.clear()
         if errs:
@@ -636,13 +827,50 @@ class Page:
         if aspect > 5:
             out.append(geo.Check("warn", f"Cell aspect ratio up to {aspect:.3g}: interface capturing and the "
                                          f"Courant limit prefer near-cubic cells."))
+        lo_m, hi_m = _metres(d)
+        edges = [geo.axis_edges(lo_m[a], hi_m[a], d.n[a], d.g[a]) for a in range(3)]
+        for a in range(3):
+            r = geo.max_neighbour_ratio(edges[a])
+            if r > 1.2 + 1e-9:
+                out.append(geo.Check("warn", f"Neighbouring cells along {AXES[a]} differ in size by up to ×{r:.3g}: "
+                                             f"keep it under about 1.2 (sharper jumps cost accuracy)."))
         if beam.a and not beam.missing:
-            nx = 2 * beam.a / est.size_max[0] if est.size_max[0] else math.nan
-            nz = 2 * beam.a / est.size_max[2] if est.size_max[2] else math.nan
+            # resolution where the beam is: the largest cell under the spot (x) and along the path (z)
+            xa, xb = beam.x_range()
+            hx = geo.max_size_in(edges[0], xa - beam.a, xb + beam.a)
+            z0 = beam.zc(0.0)
+            end_time = _pending_float(self.ctx, {}, "system/controlDict", "endTime")
+            z1 = beam.zc(end_time) if end_time else z0
+            hz = geo.max_size_in(edges[2], max(lo_m[2], min(z0, z1)), min(hi_m[2], max(z0, z1)))
+            nx = 2 * beam.a / hx if hx else math.nan
+            nz = 2 * beam.a / hz if hz else math.nan
             lvl = "warn" if min(nx, nz) < 3 else "ok"
             out.append(geo.Check(lvl, f"The beam diameter 2·HS_a = {2 * beam.a / geo.MM:.3g} mm spans "
-                                      f"{nx:.3g} cells in x and {nz:.3g} in z"
-                                      + (" (fewer than 3: the spot is under-resolved)." if lvl == "warn" else ".")))
+                                      f"{nx:.3g} cells in x and {nz:.3g} in z (largest cells under the spot and "
+                                      f"along the path)"
+                                      + (": fewer than 3, the spot is under-resolved." if lvl == "warn" else ".")))
+            band = d.bands.get(0)
+            yband = d.bands.get(1)
+            if yband is not None and d.boxes and "bandw1" not in d.errors:
+                top = min(lo[1] for lo, _ in d.boxes.values()) / geo.MM
+                y0, y1 = yband.centre - yband.width / 2, yband.centre + yband.width / 2
+                if not y0 - 1e-9 <= top <= y1 + 1e-9:
+                    out.append(geo.Check("warn", f"The plate surface y = {top:.4g} mm is outside the fine y band "
+                                                 f"({max(d.lo[1], y0):.4g} … {min(d.hi[1], y1):.4g} mm)."))
+            if band is not None and "bandw0" not in d.errors:
+                a0 = max(d.lo[0], band.centre - band.width / 2)
+                a1 = min(d.hi[0], band.centre + band.width / 2)
+                surf = min((lo[1] for lo, _ in d.boxes.values()), default=lo_m[1])
+                w = beam.radius(surf) / geo.MM
+                s0, s1 = xa / geo.MM - w, xb / geo.MM + w
+                if s0 < a0 - 1e-9 or s1 > a1 + 1e-9:
+                    out.append(geo.Check("warn", f"The beam spot at the surface (x {s0:.4g} … {s1:.4g} mm) reaches "
+                                                 f"outside the fine x band ({a0:.4g} … {a1:.4g} mm)."))
+                else:
+                    out.append(geo.Check("info", f"The beam spot at the surface (x {s0:.4g} … {s1:.4g} mm) is inside "
+                                                 f"the fine x band ({a0:.4g} … {a1:.4g} mm). The melt pool is wider "
+                                                 f"than the spot: keep it inside the band too (check the fusion zone "
+                                                 f"of a run)."))
         return out
 
     # -------------------------------------------------------------- outputs

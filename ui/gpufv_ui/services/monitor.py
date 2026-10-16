@@ -35,6 +35,12 @@ class OverviewPoint:
     s_per_step: float | None
     co_max: float | None
     ico_max: float | None
+    # initial residuals per field: first and final solve of the step (from
+    # gpuFV's step events when they carry them, else from the log's recent
+    # steps); empty for older runs' event samples
+    initial: dict[str, float] = field(default_factory=dict)
+    final_initial: dict[str, float] = field(default_factory=dict)
+    eps_max: float | None = None
 
 
 @dataclass
@@ -81,6 +87,7 @@ class RunMonitor:
         self.overview_at = 0.0
         self.events: ev.EventsSummary | None = None
         self.events_at = 0.0
+        self.status: ev.StatusFile | None = None        # gpuFV/status.json (gpuFV from 2026-10-16)
         self.recent_events: list[ev.StepEvent] = []
         self.seg_first_exec: float | None = None   # first ExecutionTime of the current process
         self.seg_first_abs: int | None = None
@@ -135,6 +142,7 @@ class RunMonitor:
             threading.Thread(target=self._background_history, name=f"scan-{self.case.name}", daemon=True).start()
         if now - self.events_at > 10:
             self.events_at = now
+            self.status = ev.read_status(self.case, self.cfg)
             sess = ev.latest_session(self.case, self.cfg)
             self.events = ev.summarize(sess, self.cfg) if sess else None
             if self.events and not self.recent:
@@ -199,7 +207,7 @@ class RunMonitor:
                         dn = s.steps_done - prev.steps_done
                         sps = (s.wall_time - prev.wall_time) / dn if dn > 0 else None
                     pts.append(OverviewPoint(s.time, s.time_index, s.delta_t, sps, s.courant_max,
-                                             s.alpha_courant_max))
+                                             s.alpha_courant_max, dict(s.initial), dict(s.final_initial), s.eps_max))
                     prev = s
             else:
                 end = self.tail.start_offset or self.tail.size()
@@ -261,6 +269,14 @@ class RunMonitor:
             if first_abs is not None and last_abs is not None and last_abs > first_abs:
                 st.avg_s_per_step = (last.exec_time - seg_exec) / (last_abs - first_abs)
                 st.avg_source = "log ExecutionTime / step count"
+        stf = self.status
+        if st.avg_s_per_step is None and stf is not None:
+            v = stf.get("seconds_per_step_average")
+            if isinstance(v, (int, float)) and v > 0:
+                st.avg_s_per_step, st.avg_source = float(v), "gpuFV status.json (wall time / steps of this run)"
+        if stf is not None and stf.stale:
+            st.notes.append(f"gpuFV's status.json says '{stf.state}' but was last written {stf.age / 60:.0f} min ago "
+                            f"(PID {stf.pid}): the solver may have ended without finishing.")
         # recent window
         timed = [s for s in recent if s.exec_time is not None]
         if len(timed) >= 3:
@@ -304,8 +320,16 @@ class RunMonitor:
         if recent:
             stride = max(1, len(recent) // 400)
             for s in recent[::stride]:
-                out.append(OverviewPoint(s.time, self.abs_index(s), s.delta_t, s.wall_step, s.co_max, s.ico_max))
+                out.append(OverviewPoint(s.time, self.abs_index(s), s.delta_t, s.wall_step, s.co_max, s.ico_max,
+                                         {f: v[0].initial for f, v in s.solves.items() if v and v[0].initial is not None},
+                                         {f: v[-1].initial for f, v in s.solves.items()
+                                          if v and v[-1].initial is not None}, s.eps_max))
         return out
+
+    def has_overview_residuals(self) -> bool:
+        """The whole-run samples carry residuals (gpuFV's step events)."""
+        with self.lock:
+            return any(p.initial for p in self.overview)
 
 
 class MonitorRegistry:
