@@ -251,9 +251,12 @@ def launch_commands(case: Path, cfg: Config) -> tuple[list[str], list[str]]:
     mode = str(cfg.get("launch.mode", "windows_hidden"))
     wsl_detached = f"setsid nohup bash {q} > /dev/null 2>&1 < /dev/null &"
     distro = cfg.distro
-    inner = f"bash {q}"
-    ps_inner = inner.replace("'", "''")
-    ps = (f"Start-Process -FilePath wsl.exe -ArgumentList '-d','{distro}','--','bash','-lc','{ps_inner}' "
+    # Start-Process joins -ArgumentList with spaces without quoting, and
+    # wsl.exe hands the rest of the line after -- to the Linux shell: the
+    # script goes in as one shell-quoted element ('-lc','bash <q>' became
+    # "bash -lc bash <q>", an idle shell that never ran the script)
+    ps_q = q.replace("'", "''")
+    ps = (f"Start-Process -FilePath wsl.exe -ArgumentList '-d','{distro}','--','bash','-l','{ps_q}' "
           f"-WindowStyle Hidden")
     human = [f"# WSL terminal (foreground):  bash {q}", f"# WSL terminal (detached):    {wsl_detached}",
              f"# Windows PowerShell (detached, keeps WSL alive): {ps}"]
