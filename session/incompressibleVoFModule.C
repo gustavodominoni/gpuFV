@@ -137,6 +137,10 @@ protected:
         //- The field added to p_rgh to give p in this step (pressureGh)
         const char* pressureGh_ = "rho*gh";
 
+        //- Scheme entries a derived solver hard-wires, uploaded with the
+        //  case's by initialize() (beamWeldFoam's metal-B upwind)
+        std::vector<gpufv::SchemeEntry> extraSchemes_;
+
     // Engine fields
 
         int U_ = -1;
@@ -389,6 +393,12 @@ protected:
         {
             return "rho*gh";
         }
+
+        //- Corrections of rho, nu and rhoPhi after the mixture's, in
+        //  prePredictor (beamWeldFoam's metal B); rho's old time of the
+        //  first step is stored after them
+        virtual void mixtureCorrections()
+        {}
 
 
 public:
@@ -706,15 +716,17 @@ void incompressibleVoFSolver::initialize()
     const volScalarField& alpha1 =
         mesh_.lookupObject<volScalarField>(alpha1Name_);
 
-    // Schemes: the case's, plus the alpha predictor's hard-wired upwind
-    uploadSchemes
-    (
-        engine_, mesh_,
+    // Schemes: the case's, plus the alpha predictor's hard-wired upwind and
+    // a derived solver's entries
+    {
+        std::vector<gpufv::SchemeEntry> extra
         {
             gpufv::SchemeEntry
             {"divSchemes", "gpuFV:alphaUpwind", "Gauss upwind", false}
-        }
-    );
+        };
+        extra.insert(extra.end(), extraSchemes_.begin(), extraSchemes_.end());
+        uploadSchemes(engine_, mesh_, extra);
+    }
     uploadSolvers(engine_, mesh_);
     engine_.setFluxRequired("p_rgh");
     engine_.setFluxRequired(alpha1Name_.c_str());
@@ -983,11 +995,6 @@ void incompressibleVoFSolver::prePredictor()
     alphaPredictor();
     mark("alpha predictor");
     correctMixture();
-    if (!rho0Set_)
-    {
-        engine_.assignField(rho0_, rho_);
-        rho0Set_ = true;
-    }
 
     // rhoPhi = alphaPhi1*rho1 + alphaPhi2*rho2
     op(FieldOp::scale, "alphaPhi1*rho1", "alphaPhi1", nullptr, nullptr,
@@ -995,6 +1002,15 @@ void incompressibleVoFSolver::prePredictor()
     op(FieldOp::scale, "alphaPhi2*rho2", "alphaPhi2", nullptr, nullptr,
         phase2_.rho);
     op(FieldOp::add, "rhoPhi", "alphaPhi1*rho1", "alphaPhi2*rho2");
+
+    // A derived solver's corrections; then the first step's old rho is the
+    // corrected one (its first oldTime() is in the momentum equation)
+    mixtureCorrections();
+    if (!rho0Set_)
+    {
+        engine_.assignField(rho0_, rho_);
+        rho0Set_ = true;
+    }
     mark("mixture, rhoPhi");
 }
 

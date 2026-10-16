@@ -71,6 +71,32 @@ class beamWeldFoamSolver
     //  initialisation, the interface's after an alpha step
     const char* gradAlpha1_ = "gradAlpha1";
 
+    // Metal B (beamWeldFoam PR #4, beamWeldFoamMetalB.H): on when
+    // constant/physicalProperties.metalB exists
+
+        bool metalB_ = false;
+        thermalProps thB_;
+        scalar rhoB_ = 0, nuB_ = 0, TvapB_ = 0, MmB_ = 0, LHVB_ = 0;
+        scalar sigmaA_ = 0, sigmaB_ = 0, dsigmadTB_ = 0;
+        bool metalBVapour_ = false, metalBSigma_ = false;
+        bool metalBdSigmadT_ = false;
+        int aB_ = -1, aB0_ = -1, cS_ = -1;
+
+        //- An interface value of metal B differs from metal A's: the
+        //  surface fraction is needed
+        bool metalBSurface() const
+        {
+            return metalBVapour_ || metalBSigma_ || metalBdSigmadT_;
+        }
+
+        void readMetalB(const IOdictionary& phaseProperties);
+        void initializeMetalB();
+        //- r = a + metalBFraction*(b - a)
+        void metalProperty(const char* r, scalar a, scalar b);
+        void transportMetalB();
+        void correctMetalBFraction();
+        void correctMetalBDensity(bool flux);
+
 
     static thermalProps readThermal(const fvMesh& mesh, const word& phase)
     {
@@ -109,6 +135,26 @@ class beamWeldFoamSolver
         op(FieldOp::add, r, a.c_str(), b.c_str());
     }
 
+    //- r = alpha1*metalProperty(v1, vB) + alpha2*v2, as (alpha1*M) +
+    //  (alpha2*v2) (updateProperties.C); without metal B mix(r, alpha1,
+    //  alpha2, v1, v2)
+    void mixMetal(const char* r, const scalar v1, const scalar vB, const scalar v2)
+    {
+        using gpufv::FieldOp;
+        const char* a1 = alpha1Name_.c_str();
+        const char* a2 = alpha2Name_.c_str();
+        if (!metalB_)
+        {
+            mix(r, a1, a2, v1, v2);
+            return;
+        }
+        const std::string n(r);
+        metalProperty((n + ".M").c_str(), v1, vB);
+        op(FieldOp::multiply, (n + ".1").c_str(), a1, (n + ".M").c_str());
+        op(FieldOp::scale, (n + ".2").c_str(), a2, nullptr, nullptr, v2);
+        op(FieldOp::add, r, (n + ".1").c_str(), (n + ".2").c_str());
+    }
+
     //- updateProperties.C: properties from alpha^{n+1}, epsilon1^n and
     //  T^n; the epsilon1 mask and the masked gh, ghf. Then momentumPredictor's
     //  pointwise fields (DC, Marangoni, pVap: from the same epsilon1^n, T^n
@@ -117,30 +163,37 @@ class beamWeldFoamSolver
     {
         using gpufv::FieldOp;
         using gpufv::Fvc;
-        const char* a1 = alpha1Name_.c_str();
-        const char* a2 = alpha2Name_.c_str();
-
-        // cp = (eps*(a1 cp1 + a2 cp2)) + ((1 - eps)*(a1 cp1s + a2 cp2s))
+        // cp = (eps*(a1 M(cp1, cpB) + a2 cp2))
+        //    + ((1 - eps)*(a1 M(cp1s, cpBs) + a2 cp2s)), M = metalProperty
         auto blend = [&]
         (
             const char* r,
-            const scalar l1, const scalar l2, const scalar s1, const scalar s2
+            const scalar l1, const scalar lB, const scalar l2,
+            const scalar s1, const scalar sB, const scalar s2
         )
         {
             const std::string n(r);
-            mix((n + ".l").c_str(), a1, a2, l1, l2);
+            mixMetal((n + ".l").c_str(), l1, lB, l2);
             op(FieldOp::multiply, (n + ".el").c_str(), "epsilon1", (n + ".l").c_str());
             op(FieldOp::oneMinus, (n + ".1-eps").c_str(), "epsilon1");
-            mix((n + ".s").c_str(), a1, a2, s1, s2);
+            mixMetal((n + ".s").c_str(), s1, sB, s2);
             op(FieldOp::multiply, (n + ".es").c_str(), (n + ".1-eps").c_str(), (n + ".s").c_str());
             op(FieldOp::add, r, (n + ".el").c_str(), (n + ".es").c_str());
         };
-        blend("cp", th1_.cp, th2_.cp, th1_.cpSolid, th2_.cpSolid);
-        blend("kappa", th1_.kappa, th2_.kappa, th1_.kappaSolid, th2_.kappaSolid);
-        mix("TSolidus", a1, a2, th1_.Tsolidus, th2_.Tsolidus);
-        mix("TLiquidus", a1, a2, th1_.Tliquidus, th2_.Tliquidus);
-        mix("LatentHeat", a1, a2, th1_.LatentHeat, th2_.LatentHeat);
-        mix("beta", a1, a2, th1_.beta, th2_.beta);
+        blend
+        (
+            "cp", th1_.cp, thB_.cp, th2_.cp,
+            th1_.cpSolid, thB_.cpSolid, th2_.cpSolid
+        );
+        blend
+        (
+            "kappa", th1_.kappa, thB_.kappa, th2_.kappa,
+            th1_.kappaSolid, thB_.kappaSolid, th2_.kappaSolid
+        );
+        mixMetal("TSolidus", th1_.Tsolidus, thB_.Tsolidus, th2_.Tsolidus);
+        mixMetal("TLiquidus", th1_.Tliquidus, thB_.Tliquidus, th2_.Tliquidus);
+        mixMetal("LatentHeat", th1_.LatentHeat, thB_.LatentHeat, th2_.LatentHeat);
+        mixMetal("beta", th1_.beta, thB_.beta, th2_.beta);
 
         // rhok = 1.0 - max(((eps*beta)*(T - TSolidus)), 0)
         op(FieldOp::multiply, "rhok.eb", "epsilon1", "beta");
@@ -177,6 +230,18 @@ class beamWeldFoamSolver
         m.R = R_;
         m.LM = LHV_*Mm_;
         m.p0 = p0_;
+        // Metal B (momentumPredictor.C:47-96)
+        m.blendedMarangoni = metalBSigma_ || metalBdSigmadT_;
+        m.solutal = metalBSigma_;
+        m.metalBVapour = metalBVapour_;
+        m.surfaceFraction = "metalBSurfaceFraction";
+        m.gradSurfaceFraction = "gradMetalBSurfaceFraction";
+        m.moleFraction = "metalBMoleFraction";
+        m.dsigmadTDiff = dsigmadTB_ - dsigmadT_;
+        m.sigmaDiff = sigmaB_ - sigmaA_;
+        m.TvapLowB = TvapB_ - (TSmooth_/2.0);
+        m.TvapB = TvapB_;
+        m.LMB = LHVB_*MmB_;
         engine_.beamMomentumSources(m);
 
         // gh = mask*(g & C); ghf = interpolate(mask)*(g & Cf)
@@ -251,8 +316,29 @@ class beamWeldFoamSolver
         {
             // (stf + interpolate(pVap)*snGrad(alpha1))*interpolate(damper),
             // damper 1
-            incompressibleVoFSolver::surfaceTensionForce();
             using gpufv::FieldOp;
+            if (metalBSigma_)
+            {
+                // Metal B's surface tension (beamWeldFoam.C:685-699):
+                // stf = interpolate((sigma*K)*(1 + cS*((sigmaB/sigmaA) - 1)))
+                //      *snGrad(alpha1)
+                op(FieldOp::scale, "sigmaK", "interfaceProperties:K",
+                    nullptr, nullptr, sigma_);
+                op(FieldOp::scale, "mB:cS*r", "metalBSurfaceFraction",
+                    nullptr, nullptr, (sigmaB_/sigmaA_) - 1);
+                op(FieldOp::add, "mB:sigmaRatio", "gpuFV:one", "mB:cS*r");
+                op(FieldOp::multiply, "mB:sigmaK*sigmaRatio", "sigmaK",
+                    "mB:sigmaRatio");
+                fvc(gpufv::Fvc::interpolate, "mB:interpolate(sigmaK*sigmaRatio)",
+                    "mB:sigmaK*sigmaRatio");
+                fvc(gpufv::Fvc::snGrad, "snGrad(alpha1)", alpha1Name_.c_str());
+                op(FieldOp::multiply, "surfaceTensionForce",
+                    "mB:interpolate(sigmaK*sigmaRatio)", "snGrad(alpha1)");
+            }
+            else
+            {
+                incompressibleVoFSolver::surfaceTensionForce();
+            }
             fvc(gpufv::Fvc::interpolate, "interpolate(pVap)", "pVap");
             op(FieldOp::multiply, "interpolate(pVap)*snGrad(alpha1)",
                 "interpolate(pVap)", "snGrad(alpha1)");
@@ -287,6 +373,18 @@ class beamWeldFoamSolver
             // (rho*gh)*rhok
             op(gpufv::FieldOp::multiply, "rho*gh*rhok", "rho*gh", "rhok");
             return "rho*gh*rhok";
+        }
+
+        void mixtureCorrections() override
+        {
+            // Metal B: transport, then rho, rhoPhi and nu
+            // (beamWeldFoam.C:664-668)
+            if (metalB_)
+            {
+                transportMetalB();
+                correctMetalBDensity(true);
+                mark("metal B: transport, fractions, density");
+            }
         }
 
 
@@ -349,6 +447,9 @@ public:
         Tvap_ = pp.lookup<scalar>("Tvap");
         Mm_ = pp.lookup<scalar>("Mm");
         LHV_ = pp.lookup<scalar>("LatentHeatVap");
+
+        // The optional second metal (its defaults are metal A's)
+        readMetalB(pp);
 
         if (engine_.findField("Temperature") < 0)
         {
@@ -464,12 +565,17 @@ public:
             engine_.addField(fieldUpload(yDim).view());
         }
 
+        // Metal B: readMetalB's fractions, rho and nu (beamWeldFoam.C:581)
+        if (metalB_)
+        {
+            initializeMetalB();
+        }
+
         // The constructor's epsilon1 = max(min((T - TSolidus)/(TLiquidus -
         // TSolidus), 1), 0) with the starting alpha (H48)
         const char* a1 = alpha1Name_.c_str();
-        const char* a2 = alpha2Name_.c_str();
-        mix("TSolidus", a1, a2, th1_.Tsolidus, th2_.Tsolidus);
-        mix("TLiquidus", a1, a2, th1_.Tliquidus, th2_.Tliquidus);
+        mixMetal("TSolidus", th1_.Tsolidus, thB_.Tsolidus, th2_.Tsolidus);
+        mixMetal("TLiquidus", th1_.Tliquidus, thB_.Tliquidus, th2_.Tliquidus);
         op(FieldOp::subtract, "eps.num", "Temperature", "TSolidus");
         op(FieldOp::subtract, "eps.den", "TLiquidus", "TSolidus");
         op(FieldOp::divide, "eps.q", "eps.num", "eps.den");
@@ -497,8 +603,14 @@ public:
             beamTimeIndex_ = runTime_.timeIndex();
             engine_.assignField(T0_, T_);
             engine_.assignField(eps0_, eps_);
+            if (metalB_)
+            {
+                engine_.assignField(aB0_, aB_);
+            }
         }
 
+        // The alpha step, the mixture, rhoPhi and (mixtureCorrections)
+        // metal B's transport and corrections
         incompressibleVoFSolver::prePredictor();
 
         // gradAlpha1 = fvc::grad(alpha1): the last correctInterface of the
@@ -605,6 +717,14 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     tc.small = small;
     tc.latentLinearisation = latentLin_;
     tc.evaporationLinearisation = evapLin_;
+    // Metal B's evaporation (thermophysicalPredictor.C:142-171)
+    tc.metalBVapour = metalBVapour_;
+    tc.moleFraction = "metalBMoleFraction";
+    tc.TvapLowB = TvapB_ - (TSmooth_/2.0);
+    tc.TvapB = TvapB_;
+    tc.LMB = LHVB_*MmB_;
+    tc.AB = ((0.82*LHVB_)*MmB_)*p0_;
+    tc.KB = ((2.0*pi)*MmB_)*R_;
 
     gpufv::BeamEpsilonCall ec;
     ec.epsilon = "epsilon1";
@@ -719,3 +839,6 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     fvc(Fvc::grad, "gradT", "Temperature");
     mark("thermal: mean residual, maxima, ddte1, gradT");
 }
+
+
+#include "beamWeldFoamMetalB.H"
