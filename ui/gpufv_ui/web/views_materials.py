@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from nicegui import ui
 
 from ..adapter import materials as mat
+from ..adapter.cases import unsupported_files
 from ..adapter.foamdict import Entry, FoamDict, entry_comments
 from ..config import MaterialSpec
 from .common import DASH, banner, esc, group, set_error, text_input
@@ -104,6 +105,8 @@ class MaterialsPage:
         ctx = self.ctx
         with ui.element("div").classes("gf-ws"):
             pending_bar(ctx)
+            for w in unsupported_files(ctx.case, ctx.cfg):
+                banner(w, "warning", "warn")
             banner("Only the numbers change: a dimension prefix such as [0 2 -1 0 0 0 0] stays as written, and so "
                    "does every other byte of the files. Review & save shows the line-level diff first and keeps a "
                    "backup; a read-only or running case takes the changes into a new run.", "info")

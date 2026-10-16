@@ -418,6 +418,25 @@ void Session::loadCase(const std::string& caseDir)
             " against OpenFOAM"
         });
     }
+    // beamWeldFoam's optional second metal (metal B, enabled by
+    // constant/physicalProperties.metalB): not ported yet, so the case runs
+    // as it would without that file
+    if
+    (
+        solverName_ == "beamWeldFoam"
+     && isFile(runTime_->path()/runTime_->constant()/"physicalProperties.metalB")
+    )
+    {
+        warnings.push_back
+        ({
+            "second_metal_ignored",
+            "constant/physicalProperties.metalB is present, but gpuFV does not"
+            " support beamWeldFoam's second metal (metal B) yet: this run"
+            " treats all the metal as metal A (physicalProperties of phase 1)"
+            " and ignores alpha.metalB, so its results differ from"
+            " beamWeldFoam's with metal B"
+        });
+    }
     for (const auto& w : warnings)
     {
         Info<< "gpuFV warning (" << w.first.c_str() << "): "

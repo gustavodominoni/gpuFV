@@ -206,6 +206,17 @@ def started_reason(case: Path, cfg: Config) -> str:
     return ""
 
 
+def unsupported_files(case: Path, cfg: Config) -> list[str]:
+    """Messages for files in the case that gpuFV does not support yet
+    (config [[unsupported_files]]): gpuFV prints a warning and runs the case
+    as if they were not there."""
+    out = []
+    for u in cfg.get("unsupported_files", []) or []:
+        if isinstance(u, dict) and u.get("path") and (case / str(u["path"])).exists():
+            out.append(str(u.get("message") or f"{u['path']} is not supported by gpuFV"))
+    return out
+
+
 def controldict_summary(case: Path) -> dict[str, str | None]:
     try:
         fd = FoamDict.from_file(case / "system" / "controlDict")

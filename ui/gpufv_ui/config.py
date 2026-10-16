@@ -125,6 +125,7 @@ DEFAULTS: dict[str, Any] = {
     "materials": {"phase_files": ["constant/physicalProperties.phase1", "constant/physicalProperties.phase2"],
                   "phase_labels": ["Phase 1", "Phase 2"], "interface_file": "constant/phaseProperties",
                   "phase": [], "interface": []},
+    "unsupported_files": [],
     "settings": [],
     "presets": [],
     "env_options": [],

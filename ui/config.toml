@@ -241,6 +241,14 @@ constraint = true
 help = "Symmetry (mesh patch type symmetry)."
 
 # ---------------------------------------------------------------------------
+# Case files gpuFV does not support yet. gpuFV prints a warning
+# (session/gpuFVSession.C) and runs the case as if the file were not there;
+# the UI shows the message on Start/Resume and in Setup > Materials.
+[[unsupported_files]]
+path = "constant/physicalProperties.metalB"
+message = "This case has a second metal (constant/physicalProperties.metalB, beamWeldFoam's metal B). gpuFV does not support it yet: it runs the case with one metal (metal A everywhere, alpha.metalB ignored), so the results differ from beamWeldFoam's."
+
+# ---------------------------------------------------------------------------
 # Setup > Materials: the entries beamWeldFoam and gpuFV read
 # (beamWeldFoam.C constructor; gpuFV session/beamWeldFoamModule.H and
 # incompressibleVoFModule.C). MELTING in fvSolution has no material

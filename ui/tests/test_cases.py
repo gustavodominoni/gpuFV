@@ -89,3 +89,11 @@ def test_monitor_on_a_growing_log(tmp_path, cfg, fix):
     # average over the process: (last - first ExecutionTime) / steps between
     want = (steps[-1].exec_time - steps[0].exec_time) / 30
     assert abs(st.avg_s_per_step - want) < 1e-9 and "ExecutionTime" in st.avg_source
+
+
+def test_unsupported_files(tmp_path, cfg):
+    c = make_case(tmp_path / "runs", "two_metals")
+    assert cs.unsupported_files(c, cfg) == []
+    (c / "constant" / "physicalProperties.metalB").write_text("rho 7800;\n")
+    (msg,) = cs.unsupported_files(c, cfg)
+    assert "physicalProperties.metalB" in msg and "one metal" in msg

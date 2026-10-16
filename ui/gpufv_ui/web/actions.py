@@ -13,6 +13,7 @@ from pathlib import Path
 from nicegui import run, ui
 
 from ..adapter import launcher as la
+from ..adapter.cases import unsupported_files
 from ..adapter.fields import time_dirs
 from ..adapter.foamdict import DictEditError
 from .common import button, code_block, confirm, dialog_frame, diff_html, text_input, win_path
@@ -38,8 +39,9 @@ async def start(ctx: Ctx, resume: bool = False) -> None:
         ui.notify(f"Cannot {'resume' if resume else 'start'}: {why}", type="warning", multi_line=True)
         return
     verb = "Resume" if resume else "Start"
+    warn = "".join(f"\n\nWarning: {w}" for w in unsupported_files(ctx.case, ctx.cfg))
     if not await confirm(f"{verb} run", f"{verb} {ctx.case.name} on the GPU, detached (it keeps running when the UI "
-                         f"closes). It continues from the latest written time.{_dry_tag(ctx)}",
+                         f"closes). It continues from the latest written time.{warn}{_dry_tag(ctx)}",
                          ok_label=verb, details=human):
         return
     res = await run.io_bound(la.start, ctx.case, ctx.cfg, dry_run=ctx.cfg.dry_run, resume=resume)
