@@ -459,17 +459,11 @@ public:
         // The fields beamWeldFoam registers and writes (beamWeldFoam.C),
         // created when the start time does not have them (t = 0): values
         // 0, calculated patches; epsilon1 is then set by initialize() and
-        // gradT stays 0 for the first step, as in beamWeldFoam
-        for
-        (
-            const char* f :
-            {
-                "epsilon1", "cp", "kappa", "TSolidus", "TLiquidus",
-                "LatentHeat", "beta", "rhok", "DC", "pVap", "Qv", "TRHS",
-                "ViscousDissipation", "sourceTerm", "ddte1", "Num_divU",
-                "BeamProfile", "fusionZone", "Tmax"
-            }
-        )
+        // gradT stays 0 for the first step, as in beamWeldFoam. They carry
+        // beamWeldFoam's dimensions: foamRun reads DC, gradT, Marangoni,
+        // sourceTerm, TRHS, ... back (READ_IF_PRESENT) from a time gpuFV
+        // wrote, and aborts on a dimension mismatch.
+        auto scalarOut = [&](const char* f, const dimensionSet& dims)
         {
             if (engine_.findField(f) < 0)
             {
@@ -483,12 +477,12 @@ public:
                             IOobject::NO_READ, IOobject::AUTO_WRITE
                         ),
                         mesh_,
-                        dimensionedScalar(dimless, 0)
+                        dimensionedScalar(dims, 0)
                     )
                 );
             }
-        }
-        for (const char* f : {"gradT", "Marangoni", "nneps1"})
+        };
+        auto vectorOut = [&](const char* f, const dimensionSet& dims)
         {
             if (engine_.findField(f) < 0)
             {
@@ -502,11 +496,34 @@ public:
                             IOobject::NO_READ, IOobject::AUTO_WRITE
                         ),
                         mesh_,
-                        dimensionedVector(dimless, Zero)
+                        dimensionedVector(dims, Zero)
                     )
                 );
             }
-        }
+        };
+        const dimensionSet dimPowerDensity(dimPower/dimVolume);
+        scalarOut("epsilon1", dimless);
+        scalarOut("cp", dimEnergy/dimMass/dimTemperature);
+        scalarOut("kappa", dimPower/dimLength/dimTemperature);
+        scalarOut("TSolidus", dimTemperature);
+        scalarOut("TLiquidus", dimTemperature);
+        scalarOut("LatentHeat", dimEnergy/dimMass);
+        scalarOut("beta", dimless/dimTemperature);
+        scalarOut("rhok", dimless);
+        scalarOut("DC", dimDensity/dimTime);
+        scalarOut("pVap", dimPressure);
+        scalarOut("Qv", dimPower/dimArea);
+        scalarOut("TRHS", dimPowerDensity);
+        scalarOut("ViscousDissipation", dimPowerDensity);
+        scalarOut("sourceTerm", dimPowerDensity);
+        scalarOut("ddte1", dimless/dimTime);
+        scalarOut("Num_divU", dimless/dimTime);
+        scalarOut("BeamProfile", dimPowerDensity);
+        scalarOut("fusionZone", dimless);
+        scalarOut("Tmax", dimTemperature);
+        vectorOut("gradT", dimTemperature/dimLength);
+        vectorOut("Marangoni", dimPressure/dimLength);
+        vectorOut("nneps1", dimless);
     }
 
     word name() const override

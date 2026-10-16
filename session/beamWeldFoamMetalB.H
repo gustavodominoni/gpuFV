@@ -108,6 +108,66 @@ void beamWeldFoamSolver::readMetalB(const IOdictionary& pp)
         );
     }
 
+    // GPUFV_METALB_WRITE=1: also write the intermediate fields the CPU
+    // reference writes with its writeObjects function object
+    // (tools/metalB_reference), for stage comparisons. No number changes.
+    // A field already in the start time is used (and written) as it is.
+    if (std::getenv("GPUFV_METALB_WRITE"))
+    {
+        auto scalarOut = [&]
+        (
+            const char* name,
+            const dimensionSet& dims,
+            const word& patchType
+        )
+        {
+            if (engine_.findField(name) < 0)
+            {
+                session_.addOutputField
+                (
+                    new volScalarField
+                    (
+                        IOobject
+                        (
+                            name, runTime_.name(), mesh_,
+                            IOobject::NO_READ, IOobject::AUTO_WRITE
+                        ),
+                        mesh_,
+                        dimensionedScalar(dims, 0),
+                        patchType
+                    )
+                );
+            }
+        };
+        if (metalBSurface())
+        {
+            scalarOut("metalBSurfaceFraction", dimless, "zeroGradient");
+        }
+        if (metalBVapour_)
+        {
+            scalarOut("metalBMoleFraction", dimless, "calculated");
+        }
+        scalarOut("nu", dimKinematicViscosity, "calculated");
+        if (metalBSigma_ && engine_.findField("gradMetalBSurfaceFraction") < 0)
+        {
+            session_.addOutputField
+            (
+                new volVectorField
+                (
+                    IOobject
+                    (
+                        "gradMetalBSurfaceFraction", runTime_.name(), mesh_,
+                        IOobject::NO_READ, IOobject::AUTO_WRITE
+                    ),
+                    mesh_,
+                    dimensionedVector(dimless/dimLength, Zero)
+                )
+            );
+        }
+        Info<< "    GPUFV_METALB_WRITE: writing the intermediate metal-B fields"
+            << endl;
+    }
+
     // transportMetalB's upwind interpolation with the flux alphaPhi1 (the
     // engine weighs by its sign given the flux)
     extraSchemes_.push_back
@@ -130,8 +190,11 @@ void beamWeldFoamSolver::initializeMetalB()
         aB0_ = engine_.addField(fieldUpload(aB0).view());
     }
 
-    // The surface fraction, zero-gradient patches (metalB.C:150-159)
-    if (metalBSurface())
+    // The surface fraction, zero-gradient patches (metalB.C:150-159): an
+    // output field (GPUFV_METALB_WRITE) or one of the start time, else an
+    // engine-only field
+    cS_ = engine_.findField("metalBSurfaceFraction");
+    if (metalBSurface() && cS_ < 0)
     {
         const volScalarField cS
         (
