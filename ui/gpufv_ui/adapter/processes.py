@@ -7,6 +7,7 @@ gpufv.executable; its case is `-case <dir>` resolved against its cwd.
 from __future__ import annotations
 
 import os
+import socket
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,3 +106,20 @@ def processes_by_case(cfg: Config) -> dict[Path, SolverProcess]:
 
 def pid_alive(pid: int) -> bool:
     return os.path.exists(f"/proc/{pid}")
+
+
+def process_from_record(case: Path, pid: int | None, host: str | None) -> SolverProcess | None:
+    """The solver process gpuFV recorded for a case (status.json or run.json
+    'pid' and 'host', gpuFV from 2026-10-16), when it still runs on this
+    machine and works on that case: found without matching the executable's
+    name (e.g. a renamed or snapshot binary)."""
+    if not pid or (host and host != socket.gethostname()) or not pid_alive(pid):
+        return None
+    p = _read(str(pid))
+    if p is None or p.case is None:
+        return None
+    try:
+        same = p.case.resolve() == case.resolve()
+    except OSError:
+        same = p.case == case
+    return p if same else None

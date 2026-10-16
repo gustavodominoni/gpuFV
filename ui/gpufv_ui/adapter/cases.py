@@ -18,7 +18,7 @@ from . import events as ev
 from .fields import is_time_name, time_dirs
 from .foamdict import FoamDict
 from .logparse import LogParser, LogPatterns, read_tail_lines
-from .processes import SolverProcess
+from .processes import SolverProcess, process_from_record
 
 SKIP_DIRS = {"constant", "system", "gpufv-binaries", "gpuFV", "third_party", "node_modules", "__pycache__",
              "amgx", "lnInclude", "Make", "platforms"}
@@ -252,6 +252,14 @@ def case_status(case: Path, cfg: Config, procs: dict[Path, SolverProcess], patte
     log_time = steps[-1].time if steps else (parser.cur.time if parser.cur else None)
     if proc is not None:
         return CaseStatus("running", f"PID {proc.pid}", proc.pid, log_time)
+    # gpuFV's own record of its process (status.json; gpuFV from 2026-10-16)
+    status = ev.read_status(case, cfg)
+    if status is not None and status.state in ("running", "paused"):
+        rec = process_from_record(case, status.pid, status.get("host"))
+        if rec is not None:
+            t = status.get("time")
+            return CaseStatus("running", f"PID {rec.pid} ({status.state}, gpuFV status.json)", rec.pid,
+                              log_time if log_time is not None else (float(t) if isinstance(t, (int, float)) else None))
     marker = case / ".gpufv-ui-replay"
     if marker.exists():
         try:
@@ -287,7 +295,11 @@ def case_status(case: Path, cfg: Config, procs: dict[Path, SolverProcess], patte
     if parser.finished:
         return CaseStatus("stopped", "solver ended before endTime", None, log_time)
     if log.exists():
-        return CaseStatus("stopped", "no solver process and no end marker (killed or WSL stopped?)", None, log_time)
+        extra = ""
+        if status is not None and status.state in ("running", "paused"):
+            extra = f"; gpuFV status.json still says {status.state} (last updated {status.age / 60:.0f} min ago)"
+        return CaseStatus("stopped", f"no solver process and no end marker (killed or WSL stopped?){extra}", None,
+                          log_time)
     return CaseStatus("unknown", "", None, log_time)
 
 

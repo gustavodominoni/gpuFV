@@ -107,6 +107,8 @@ def _timing(case: Path, ctx: Ctx) -> dict[str, str]:
         dev = man.get("device") or {}
         out["Device"] = str(dev.get("name", DASH))
         out["run.json status"] = str(man.get("status", DASH))
+        # effective options, binaries and process (gpuFV from 2026-10-16)
+        out.update(ev.effective_options(man))
     snap = case / str(ctx.cfg.get("gpufv.snapshot_dir")) / "commit.txt"
     try:
         out["Binaries snapshot"] = snap.read_text().strip()[:70]
@@ -204,7 +206,9 @@ def history(ctx: Ctx) -> None:
                 ui.html(f"<table class='gf-plain'><tr><th>Item</th><th class='num'>A</th><th class='num'>B</th></tr>"
                         f"{trow}</table>", sanitize=False)
                 ui.label("Timing from gpuFV's events.jsonl step timestamps when present, else from the log's "
-                         "ExecutionTime; never gpuFV's moving-average s/step.").classes("gf-muted")
+                         "ExecutionTime; never gpuFV's moving-average s/step. 'env', 'resolved', 'session' and "
+                         "'binary' rows are the effective options gpuFV recorded in the latest run.json (runs from "
+                         "2026-10-16 on).").classes("gf-muted")
             for f in ("system/controlDict", "system/fvSolution"):
                 try:
                     la_ = (A / f).read_text(errors="replace").splitlines(keepends=True)

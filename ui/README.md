@@ -236,7 +236,7 @@ the config is reported under Health and in the Messages console.
 ## Testing
 
 ```bash
-bash ~/gpuFV/ui/scripts/check.sh          # byte-compile, import every module, pytest (87 tests)
+bash ~/gpuFV/ui/scripts/check.sh          # byte-compile, import every module, pytest (94 tests)
 bash ~/gpuFV/ui/run_ui.sh --replay        # also plays tests/fixtures/log_excerpt.log into
                                           # ui/.runtime/replay/ as a live, growing run
 ```
@@ -288,12 +288,27 @@ ui/.venv/, ui/.runtime/ (pid, port, logs, caches, queue, replay case), ui/.cache
 - Case-schema-driven forms once `schemas/case.json` exists (plan.md, UI-readiness seam).
 - Authentication only if the server ever has to listen beyond localhost (it does not now).
 
-## Proposed gpuFV hooks (not implemented; the UI works without them)
+## gpuFV hooks
 
-1. **Residuals in events**: per step, the initial/final residual and iterations of each solve (p_rgh per corrector, Temperature, alpha), the ε-loop count and residuals, and the phase-1 volume / α bounds in the `step` event's `solver` object. The UI would then not need the text log at all.
-2. **A small `status.json`** in the session dir, rewritten atomically every few seconds: state, PID, time, step, wall time, true average and recent s/step, ETA. Any monitor could read it in one call, without tailing multi-GB logs.
-3. **PID, host and command line in `run.json`** (and `case_loaded`), so frontends need no `/proc` scan (and a Windows-native one could work).
+Done in gpuFV on 2026-10-16 (session only, no change to results; schemas/ describe them). The UI uses them when a run has them
+and falls back to the log, `/proc` and run.sh for older runs:
+
+1. **Residuals in events**: the `step` event's `solver` object has `solves` (per field: solver, number of solves, total
+   iterations, first and last solve's residuals and iterations), `epsilon1` (loop iterations, mean/max residual),
+   `phase1` (volume fraction, α bounds), `courant`, `interface_courant`, `continuity`. The UI: Monitors > Residuals has
+   a whole-run chart sampled from events.jsonl (a few seeks, also for multi-GB runs).
+2. **`<case>/gpuFV/status.json`** (schemas/status.json), rewritten atomically at every state change, at write steps and
+   at most every 5 s (`gpuFVRun -statusInterval s`, option `status_interval`): state, PID, host, run id, time, step,
+   Δt, wall time, recent and average s/step, ETA, last write. The UI: run status and Stop find the process through its
+   PID (even under another executable name), the average rate falls back to it, and a 'running' file that is no longer
+   rewritten is reported (the process ended without finishing).
+3. **Process in `run.json`** (and in `case_loaded`): PID, host, user, cwd, command line.
+5. **Effective options in `run.json`**: `options.session`, `options.env` (every `GPUFV_*` variable as set),
+   `options.resolved` (mesh backend and block, FP32 kernel bits) and `binaries` (executable, session and core library
+   paths, git). The UI: Workspace > History & compare lists and compares them.
+
+Still proposed (not implemented; the UI works without them):
+
 4. **Log volume**: about 2.8 KB per step (about 2 GB per full EB_3D_coarse run). An option to print the OpenFOAM-style log every N steps, with the events carrying every step, would keep logs manageable.
-5. **Effective options in `run.json`**: resolved `GPUFV_*` options (FP32 kernel bits, thermal fusion, mesh backend), the binaries' path and commit, for run comparison without parsing log headers.
 6. **Melt-pool metrics in `run.json`/events** at each write (the `metrics` object in schemas/run.json), so Results need not read fields.
 7. A **GPU-free validate-only mode** (for example `gpuFVRun -validate`, reading the case without touching the device) returning structured `{dict path, severity, message}` diagnostics, so the UI can check a case or a whole sweep before queueing it while another run holds the GPU.
