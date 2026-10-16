@@ -146,7 +146,7 @@ __device__ inline scalar normalFluxFp32
 enum class Elementwise
 {
     negate, scale, reciprocal, add, subtract, multiply, subtractMultiply,
-    oneMinus, divide, clamp01, maxZero, maximum
+    oneMinus, divide, clamp01, maxZero, maximum, minimum, maxUniform
 };
 
 
@@ -211,9 +211,17 @@ __device__ inline scalar elementwiseValue
     {
         return ofMaxS(a[t], 0.0);
     }
-    else
+    else if constexpr (Op == Elementwise::maximum)
     {
         return ofMaxS(a[t], b[t]);
+    }
+    else if constexpr (Op == Elementwise::minimum)
+    {
+        return ofMinS(a[t], b[t]);
+    }
+    else
+    {
+        return ofMaxS(a[t], s);
     }
 }
 
@@ -315,6 +323,12 @@ void elementwise
             break;
         case Elementwise::maximum:
             elementwise<Elementwise::maximum>(p1, p2, nc, s, stream);
+            break;
+        case Elementwise::minimum:
+            elementwise<Elementwise::minimum>(p1, p2, nc, s, stream);
+            break;
+        case Elementwise::maxUniform:
+            elementwise<Elementwise::maxUniform>(p1, p2, nc, s, stream);
             break;
     }
 }
@@ -496,11 +510,17 @@ int EngineImpl::fieldOp(const FieldOpCall& call)
             break;
 
         case FieldOp::maximum:
+        case FieldOp::minimum:
             need(b, "b");
             scalarOperand(a);
             scalarOperand(*b);
             sameType(a, *b);
-            ew = Elementwise::maximum;
+            ew = call.op == FieldOp::maximum ? Elementwise::maximum : Elementwise::minimum;
+            break;
+
+        case FieldOp::maxUniform:
+            scalarOperand(a);
+            ew = Elementwise::maxUniform;
             break;
 
         case FieldOp::dev2Transpose:

@@ -4,7 +4,13 @@ add_executable(gpuFVUnitTests
     testMesh.cpp
     testBoundary.cpp
     testSolvers.cpp
+    testFieldOps.cpp
+    testBeamMetalB.cpp
 )
+
+# Host references of the beam kernels: every operation rounded on its own
+set_source_files_properties(testBeamMetalB.cpp PROPERTIES
+    COMPILE_OPTIONS -ffp-contract=off)
 
 target_link_libraries(gpuFVUnitTests PRIVATE gpuFVcore Catch2::Catch2WithMain)
 

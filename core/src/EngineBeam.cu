@@ -87,6 +87,7 @@ struct ThermoPtrs
     scalar* ec;
     scalar* ecT;
     scalar* sink;
+    const scalar* xB;   //!< metal B's mole fraction (metalB only)
 };
 
 struct ThermoConsts
@@ -101,7 +102,74 @@ struct ThermoConsts
     //- Cells without phase change and |rho| up to this skip lc's divisions
     //  (rho/deltaT can't overflow); -1 when deltaT or small don't allow it
     scalar rhoSkipMax;
+
+    //- Metal B's evaporation (BeamThermoCall::metalBVapour) and its
+    //  constants; coldSkipB as coldSkip for metal B. With metal B, each
+    //  cold skip also needs LM/R finite (metalBColdSkip)
+    bool metalB;
+    scalar TvapLowB, TvapB, LMB, AB, KB;
+    bool coldSkipB;
 };
+
+
+//- evaporativeHeatFlux (metalB.C:398-412), every operation rounded:
+//  (A*exp(LM*((T - Tvap)/((R*T)*Tvap))))/sqrt(K*T)
+__device__ inline scalar evaporativeHeatFlux
+(
+    const scalar T,
+    const scalar Tvap,
+    const scalar LM,
+    const scalar A,
+    const scalar K,
+    const scalar R
+)
+{
+    const scalar X =
+        __dmul_rn
+        (
+            LM,
+            __ddiv_rn(__dsub_rn(T, Tvap), __dmul_rn(__dmul_rn(R, T), Tvap))
+        );
+    return __ddiv_rn(__dmul_rn(A, ::exp(X)), __dsqrt_rn(__dmul_rn(K, T)));
+}
+
+
+//- d(evaporative flux)/dT of one metal (thermophysicalPredictor.C:167-170):
+//  (Qv*((LM/(R*(T*T))) - (0.5/T))) + ((((w*pos(r))*pos(1 - r))*QvFull)/TSmooth)
+//  as two terms, w the metal's mole fraction
+__device__ inline void evaporationDerivative
+(
+    const scalar Qv,
+    const scalar w,
+    const scalar r,
+    const scalar QvFull,
+    const scalar T,
+    const scalar LM,
+    const scalar R,
+    const scalar TSmooth,
+    scalar& a,
+    scalar& b
+)
+{
+    a = __dmul_rn
+        (
+            Qv,
+            __dsub_rn
+            (
+                __ddiv_rn(LM, __dmul_rn(R, __dmul_rn(T, T))),
+                __ddiv_rn(0.5, T)
+            )
+        );
+    b = __ddiv_rn
+        (
+            __dmul_rn
+            (
+                __dmul_rn(__dmul_rn(w, posf(r)), posf(__dsub_rn(1.0, r))),
+                QvFull
+            ),
+            TSmooth
+        );
+}
 
 
 //- Constants for which, at T >= 1 and T < Tvap, QvFull = A*exp(LM*((T -
@@ -121,6 +189,14 @@ inline bool coldSkippable
         A >= 0 && A < 1e150 && K >= 1e-100 && K < 1e100
      && R > 0 && Tvap > 0 && R*Tvap > 1e-200 && R < 1e100 && Tvap < 1e100
      && TSmooth > 0 && LM > 0 && LM < 1e100;
+}
+
+
+//- With metal B the cold skips also need LM/(R*(T*T)) finite for T >= 1,
+//  i.e. LM/R finite (R > 0)
+inline bool metalBColdSkip(const scalar LM, const scalar R)
+{
+    return R > 0 && LM/R < 1e300;
 }
 
 __device__ void thermoSources
@@ -167,7 +243,27 @@ __device__ void thermoSources
     }
 
     // Qv = min(max(evapRamp, 0), 1)*QvFull
-    const scalar Qv = __dmul_rn(mn(mx(r, 0.0), 1.0), QvFull);
+    scalar Qv = __dmul_rn(mn(mx(r, 0.0), 1.0), QvFull);
+
+    // Metal B (Raoult's law): Qv = ((1 - xB)*Qv) + ((xB*clamp(rB))*QvFullB).
+    // A cold metal B (rB <= 0, T >= 1) skips QvFullB: its finite value
+    // multiplies (xB*+0) = +0 (xB in [0, 1]), as 0 does
+    scalar xB = 0, QvA = 0, QvB = 0, rB = 0, QvFullB = 0;
+    bool coldB = true;
+    if (k.metalB)
+    {
+        xB = p.xB[i];
+        QvA = __dmul_rn(__dsub_rn(1.0, xB), Qv);
+        const scalar rNumB = __dsub_rn(T, k.TvapLowB);
+        coldB = k.coldSkipB && rNumB <= 0 && T >= 1;
+        rB = coldB ? 0.0 : __ddiv_rn(rNumB, k.TSmooth);
+        if (!coldB)
+        {
+            QvFullB = evaporativeHeatFlux(T, k.TvapB, k.LMB, k.AB, k.KB, k.R);
+        }
+        QvB = __dmul_rn(__dmul_rn(xB, mn(mx(rB, 0.0), 1.0)), QvFullB);
+        Qv = __dadd_rn(QvA, QvB);
+    }
     p.Qv[i] = Qv;
 
     // Tcorr = ((TLiquidus - TSolidus)*epsilon) + TSolidus
@@ -216,7 +312,33 @@ __device__ void thermoSources
         // first term is +-0 (or NaN), the second +0, and max(x, 0) of
         // their sum is +0
         scalar dQvdT = 0;
-        if (!cold)
+        if (k.metalB)
+        {
+            // max(((t1 + t2) + t3) + t4, 0). Cold metal A: t1 = QvA*(finite)
+            // = +-0 and t2 = +0, so t1 + t2 = +0 exactly (t2 is never -0).
+            // Cold metal B: t3 = +-0, t4 = +0, and with S = t1 + t2 (never
+            // -0) (S + t3) + t4 equals (S + 0) + 0 bit for bit
+            scalar t12 = 0, t3 = 0, t4 = 0;
+            if (!cold)
+            {
+                scalar t1, t2;
+                evaporationDerivative
+                (
+                    QvA, __dsub_rn(1.0, xB), r, QvFull, T, k.LM, k.R,
+                    k.TSmooth, t1, t2
+                );
+                t12 = __dadd_rn(t1, t2);
+            }
+            if (!coldB)
+            {
+                evaporationDerivative
+                (
+                    QvB, xB, rB, QvFullB, T, k.LMB, k.R, k.TSmooth, t3, t4
+                );
+            }
+            dQvdT = mx(__dadd_rn(__dadd_rn(t12, t3), t4), 0.0);
+        }
+        else if (!cold)
         {
             const scalar a =
                 __dmul_rn
@@ -455,6 +577,33 @@ void EngineImpl::beamThermoSources(const BeamThermoCall& call)
     k.rhoSkipMax =
         (k.deltaT > 0 && k.deltaT < 1e8 && k.small > 0) ? k.deltaT*1e300 : -1.0;
 
+    k.metalB = call.metalBVapour;
+    k.TvapLowB = call.TvapLowB;
+    k.TvapB = call.TvapB;
+    k.LMB = call.LMB;
+    k.AB = call.AB;
+    k.KB = call.KB;
+    k.coldSkipB = false;
+    const Field* xB = nullptr;
+    if (k.metalB)
+    {
+        xB = &namedField(call.moleFraction, what);
+        if (xB->kind != FieldKind::volScalar)
+        {
+            throw Error
+            (
+                ErrorCode::invalidArgument,
+                "beamThermoSources: " + xB->name + " is not a vol scalar"
+            );
+        }
+        // A cold metal's derivative term Qv*(LM/(R*(T*T)) - 0.5/T) must be
+        // +-0, not NaN: finite for T >= 1 when LM/R is
+        k.coldSkip = k.coldSkip && metalBColdSkip(k.LM, k.R);
+        k.coldSkipB =
+            coldSkippable(k.AB, k.KB, k.R, k.TvapB, k.TSmooth, k.LMB)
+         && metalBColdSkip(k.LMB, k.R);
+    }
+
     for (int loc = 0; loc < 2; loc++)
     {
         const bool internal = (loc == 0);
@@ -487,6 +636,7 @@ void EngineImpl::beamThermoSources(const BeamThermoCall& call)
         p.ec = out(ec);
         p.ecT = out(ecT);
         p.sink = out(sink);
+        p.xB = xB ? ptr(*xB) : nullptr;
         parallelFor
         (
             n,
@@ -676,6 +826,43 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
     const bool coldSkip =
         coldSkippable(0, 1, k.R, k.Tvap, k.TSmooth, k.LM);
 
+    // Metal B's inputs (each flag off by default)
+    if (k.solutal && !k.blendedMarangoni)
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            std::string(what) + ": solutal needs blendedMarangoni"
+        );
+    }
+    auto metalBField = [&](const bool on, const char* name, const FieldKind kind)
+        -> const Field*
+    {
+        if (!on)
+        {
+            return nullptr;
+        }
+        const Field& f = namedField(name, what);
+        if (f.kind != kind)
+        {
+            throw Error
+            (
+                ErrorCode::invalidArgument,
+                std::string(what) + ": " + f.name + " is not a vol "
+              + (kind == FieldKind::volScalar ? "scalar" : "vector")
+            );
+        }
+        return &f;
+    };
+    const Field* cS =
+        metalBField(k.blendedMarangoni, k.surfaceFraction, FieldKind::volScalar);
+    const Field* gcS =
+        metalBField(k.solutal, k.gradSurfaceFraction, FieldKind::volVector);
+    const Field* xBf =
+        metalBField(k.metalBVapour, k.moleFraction, FieldKind::volScalar);
+    const bool coldSkipB =
+        coldSkippable(0, 1, k.R, k.TvapB, k.TSmooth, k.LMB);
+
     for (int loc = 0; loc < 2; loc++)
     {
         const bool internal = (loc == 0);
@@ -702,6 +889,9 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
         scalar* mg = out(mga);
         scalar* ma = out(Ma);
         scalar* pv = out(pVap);
+        const scalar* cs = cS ? in1(*cS) : nullptr;
+        const scalar* gcs = gcS ? in1(*gcS) : nullptr;
+        const scalar* xb = xBf ? in1(*xBf) : nullptr;
         parallelFor
         (
             n,
@@ -742,18 +932,54 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
                     nh[j] = __ddiv_rn(a[j], den);
                 }
 
-                // Marangoni = (dsigmadT*(gradT - nHatM*(nHatM & gradT)))*mag
-                const scalar d =
-                    __dadd_rn
-                    (
-                        __dadd_rn(__dmul_rn(nh[0], g[0]), __dmul_rn(nh[1], g[1])),
-                        __dmul_rn(nh[2], g[2])
-                    );
-                for (int j = 0; j < 3; j++)
+                if (k.blendedMarangoni)
                 {
-                    const scalar tang = __dsub_rn(g[j], __dmul_rn(nh[j], d));
-                    ma[std::size_t(j)*n + i] =
-                        __dmul_rn(__dmul_rn(k.dsigmadT, tang), mag);
+                    // Metal B: gs = (dsigmadT + cS*dsigmadTDiff)*gradT
+                    // [+ sigmaDiff*grad(cS)], Marangoni = (gs - nHatM*(nHatM
+                    // & gs))*mag
+                    const scalar sm =
+                        __dadd_rn(k.dsigmadT, __dmul_rn(cs[i], k.dsigmadTDiff));
+                    scalar gs[3];
+                    for (int j = 0; j < 3; j++)
+                    {
+                        gs[j] = __dmul_rn(sm, g[j]);
+                        if (k.solutal)
+                        {
+                            gs[j] =
+                                __dadd_rn
+                                (
+                                    gs[j],
+                                    __dmul_rn(k.sigmaDiff, gcs[std::size_t(j)*n + i])
+                                );
+                        }
+                    }
+                    const scalar d =
+                        __dadd_rn
+                        (
+                            __dadd_rn(__dmul_rn(nh[0], gs[0]), __dmul_rn(nh[1], gs[1])),
+                            __dmul_rn(nh[2], gs[2])
+                        );
+                    for (int j = 0; j < 3; j++)
+                    {
+                        ma[std::size_t(j)*n + i] =
+                            __dmul_rn(__dsub_rn(gs[j], __dmul_rn(nh[j], d)), mag);
+                    }
+                }
+                else
+                {
+                    // Marangoni = (dsigmadT*(gradT - nHatM*(nHatM & gradT)))*mag
+                    const scalar d =
+                        __dadd_rn
+                        (
+                            __dadd_rn(__dmul_rn(nh[0], g[0]), __dmul_rn(nh[1], g[1])),
+                            __dmul_rn(nh[2], g[2])
+                        );
+                    for (int j = 0; j < 3; j++)
+                    {
+                        const scalar tang = __dsub_rn(g[j], __dmul_rn(nh[j], d));
+                        ma[std::size_t(j)*n + i] =
+                            __dmul_rn(__dmul_rn(k.dsigmadT, tang), mag);
+                    }
                 }
 
                 // pVap = ((clamp(r)*0.54)*p0)*exp(X). Cold cells (r <= 0,
@@ -776,12 +1002,53 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
                         );
                     expX = ::exp(X);
                 }
-                pv[i] =
-                    __dmul_rn
-                    (
-                        __dmul_rn(__dmul_rn(mn(mx(r, 0.0), 1.0), k.pVapFactor), k.p0),
-                        expX
-                    );
+                if (k.metalBVapour)
+                {
+                    // Raoult: pVapFactor*((((1 - xB)*clamp(r))*(p0*exp(X)))
+                    // + ((xB*clamp(rB))*(p0*exp(XB)))). A cold metal's
+                    // exp is finite and >= 0 and multiplies a +0 (xB in
+                    // [0, 1]), so 1 gives the same bits, as above
+                    const scalar x = xb[i];
+                    const scalar rB =
+                        __ddiv_rn(__dsub_rn(Ti, k.TvapLowB), k.TSmooth);
+                    scalar expXB = 1;
+                    if (!(coldSkipB && rB <= 0 && Ti >= 1))
+                    {
+                        const scalar XB =
+                            __dmul_rn
+                            (
+                                k.LMB,
+                                __ddiv_rn
+                                (
+                                    __dsub_rn(Ti, k.TvapB),
+                                    __dmul_rn(__dmul_rn(k.R, Ti), k.TvapB)
+                                )
+                            );
+                        expXB = ::exp(XB);
+                    }
+                    const scalar tA =
+                        __dmul_rn
+                        (
+                            __dmul_rn(__dsub_rn(1.0, x), mn(mx(r, 0.0), 1.0)),
+                            __dmul_rn(k.p0, expX)
+                        );
+                    const scalar tB =
+                        __dmul_rn
+                        (
+                            __dmul_rn(x, mn(mx(rB, 0.0), 1.0)),
+                            __dmul_rn(k.p0, expXB)
+                        );
+                    pv[i] = __dmul_rn(k.pVapFactor, __dadd_rn(tA, tB));
+                }
+                else
+                {
+                    pv[i] =
+                        __dmul_rn
+                        (
+                            __dmul_rn(__dmul_rn(mn(mx(r, 0.0), 1.0), k.pVapFactor), k.p0),
+                            expX
+                        );
+                }
             },
             stream_
         );

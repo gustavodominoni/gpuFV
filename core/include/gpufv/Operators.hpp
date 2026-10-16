@@ -46,7 +46,10 @@ enum class Fvc : std::int32_t
     average,          //!< average(ssf): surface -> vol
     averageVol,       //!< average(field) = average(linearInterpolate(field))
     ddt,              //!< ddt(field) or ddt(coeff, field)
-    ddtCorr           //!< ddtCorr(field = U, flux = phi): surface scalar
+    ddtCorr,          //!< ddtCorr(field = U, flux = phi): surface scalar
+    averageVolRounded //!< averageVol with every operation rounded on its
+                      //   own in both core builds (no contraction), as
+                      //   OpenFOAM's compiled fvc::average(vf): bitwise
 };
 
 struct FvcCall
@@ -117,7 +120,9 @@ enum class FieldOp : std::int32_t
     maxZero,           //!< max(a, 0), a scalar
     mag,               //!< mag(a) = sqrt((x*x + y*y) + z*z), a vector,
                        //   every operation rounded (no FMA)
-    maximum            //!< max(a, b), a and b scalars
+    maximum,           //!< max(a, b), a and b scalars
+    minimum,           //!< min(a, b), a and b scalars
+    maxUniform         //!< max(a, s), a scalar, s uniform
 };
 
 struct FieldOpCall
@@ -291,6 +296,25 @@ struct BeamThermoCall
     scalar small = 0;       //!< OpenFOAM's small (DBL_EPSILON)
     bool latentLinearisation = true;
     bool evaporationLinearisation = true;
+
+    //- Metal B's evaporation (beamWeldFoam PR #4, metalBVapour): Raoult's
+    //  law with the mole fraction xB, as thermophysicalPredictor.C:142-171.
+    //  With QvS = min(max(r, 0), 1)*QvFull (metal A, as above) and rB,
+    //  QvFullB from metal B's constants:
+    //    QvA = (1 - xB)*QvS,  QvB = (xB*min(max(rB, 0), 1))*QvFullB,
+    //    Qv = QvA + QvB
+    //    dQvdT = max(((t1 + t2) + t3) + t4, 0),
+    //      t1 = QvA*((LM/(R*(T*T))) - (0.5/T)),
+    //      t2 = ((((1 - xB)*pos(r))*pos(1 - r))*QvFull)/TSmooth,
+    //      t3, t4 likewise with QvB, LMB, xB, rB, QvFullB
+    //  Off: the single-metal expressions above, unchanged.
+    bool metalBVapour = false;
+    const char* moleFraction = nullptr;  //!< vol scalar xB
+    scalar TvapLowB = 0;    //!< TvapB - TSmooth/2.0
+    scalar TvapB = 0;
+    scalar LMB = 0;         //!< LatentHeatVapB*MmB
+    scalar AB = 0;          //!< ((0.82*LatentHeatVapB)*MmB)*p0
+    scalar KB = 0;          //!< ((2.0*pi)*MmB)*R
 };
 
 //- beamWeldFoam's pointwise momentum fields (updateProperties.C's mask,
@@ -336,6 +360,29 @@ struct BeamMomentumCall
     scalar LM = 0;            //!< LatentHeatVap*Mm
     scalar pVapFactor = 0.54;
     scalar p0 = 0;
+
+    //- Metal B (beamWeldFoam PR #4, momentumPredictor.C:47-96), each off by
+    //  default (then the expressions above, unchanged):
+    //  blendedMarangoni (metalBSigma or metalBdSigmadT): with the surface
+    //  fraction cS,
+    //    gs = (dsigmadT + (cS*dsigmadTDiff))*gradT [+ sigmaDiff*grad(cS),
+    //         solutal],
+    //    Marangoni = (gs - nHatM*(nHatM & gs))*magGradAlpha
+    //  metalBVapour: with the mole fraction xB and rB from metal B's
+    //  constants,
+    //    pVap = pVapFactor*((((1 - xB)*min(max(r, 0), 1))*(p0*exp(X)))
+    //         + ((xB*min(max(rB, 0), 1))*(p0*exp(XB))))
+    bool blendedMarangoni = false;
+    bool solutal = false;                       //!< needs blendedMarangoni
+    bool metalBVapour = false;
+    const char* surfaceFraction = nullptr;      //!< vol scalar cS
+    const char* gradSurfaceFraction = nullptr;  //!< vol vector grad(cS)
+    const char* moleFraction = nullptr;         //!< vol scalar xB
+    scalar dsigmadTDiff = 0;  //!< dsigmadT_B - dsigmadT_A
+    scalar sigmaDiff = 0;     //!< sigma_B - sigma_A
+    scalar TvapLowB = 0;      //!< TvapB - TSmooth/2.0
+    scalar TvapB = 0;
+    scalar LMB = 0;           //!< LatentHeatVapB*MmB
 };
 
 //- beamWeldFoam's epsilon update at the end of an epsilon-corrector

@@ -7,6 +7,7 @@
 #include "fv/Fv.hpp"
 #include "fv/FvMath.cuh"
 #include "mesh/CellFaces.cuh"
+#include "mesh/FaceLoops.cuh"
 
 namespace gpufv
 {
@@ -271,6 +272,85 @@ void average
         [=] __device__ (const label b)
         {
             out.bnd[b] = m.boundaryFaceEmpty[b] ? 0 : ssf.bnd[b];
+        },
+        stream
+    );
+    correctResultBoundary(m, 1, out.in, out.bnd, false, stream);
+}
+
+
+void averageVolRounded
+(
+    const MeshPtrs& meshRef,
+    const VolIn& vfIn,
+    SurfOut sf,
+    VolOut out,
+    cudaStream_t stream
+)
+{
+    const MeshPtrs m = meshRef;
+    const VolIn vf = vfIn;
+    if (vf.nCmpt != 1)
+    {
+        throw Error
+        (
+            ErrorCode::unsupported,
+            "averageVolRounded is implemented for scalar fields"
+        );
+    }
+
+    const label nI = m.nInternalFaces;
+    const label nC = m.nCells;
+    const label nB = m.nBoundaryFaces;
+    const scalar* w = m.weights;
+
+    // linearInterpolate: w*(vP - vN) + vN, each operation rounded
+    parallelForInternalFaces
+    (
+        m,
+        [=] __device__ (const label f, const label P, const label N)
+        {
+            const scalar vN = vf.in[N];
+            sf.in[f] = __dadd_rn(__dmul_rn(w[f], __dsub_rn(vf.in[P], vN)), vN);
+        },
+        stream
+    );
+    parallelFor
+    (
+        nB,
+        [=] __device__ (const label b)
+        {
+            sf.bnd[b] = m.boundaryFaceEmpty[b] ? 0 : vf.bnd[b];
+        },
+        stream
+    );
+
+    // surfaceSum(magSf*ssf)/surfaceSum(magSf): the products are a separate
+    // field in OpenFOAM, so each is rounded before it is added
+    parallelFor
+    (
+        nC,
+        [=] __device__ (const label c)
+        {
+            scalar num = 0;
+            scalar den = 0;
+            forEachCellFace(m, c, [&](const label f)
+            {
+                const scalar s = f < nI ? sf.in[f] : sf.bnd[f - nI];
+                num = __dadd_rn(num, __dmul_rn(m.magSf[f], s));
+                den = __dadd_rn(den, m.magSf[f]);
+            });
+            out.in[c] = __ddiv_rn(num, den);
+        },
+        stream
+    );
+
+    parallelFor
+    (
+        nB,
+        [=] __device__ (const label b)
+        {
+            out.bnd[b] = m.boundaryFaceEmpty[b] ? 0 : sf.bnd[b];
         },
         stream
     );

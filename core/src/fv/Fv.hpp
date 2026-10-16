@@ -328,6 +328,23 @@ void average
     cudaStream_t stream
 );
 
+//- fvc::average(vf) = average(linearInterpolate(vf)) with every product,
+//  sum and the division rounded on their own in both core builds, as
+//  OpenFOAM's compiled code evaluates them (docs/fma-contraction.md: neither
+//  linearInterpolate nor surfaceSum(magSf*ssf) is fused). interpolate(fused
+//  = false) and average may be contracted by the release build, which the
+//  epsilon1 mask tolerates (a threshold); metal B's surface fraction needs
+//  the exact values. sf: scratch for the face values (nInternalFaces +
+//  nBoundaryFaces).
+void averageVolRounded
+(
+    const MeshPtrs& mesh,
+    const VolIn& vf,
+    SurfOut sf,
+    VolOut out,
+    cudaStream_t stream
+);
+
 //- inv(surfaceSum(SfHat*Sf)) per cell (9 components), with OpenFOAM's
 //  treatment of empty directions, and SfHat = Sf/magSf of every face
 //  ([3*nFaces], component-major): mesh constants of fvc::reconstruct

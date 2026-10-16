@@ -812,6 +812,24 @@ int EngineImpl::fvc(const FvcCall& call)
             return r;
         }
 
+        case Fvc::averageVolRounded:
+        {
+            const char* what = "fvc::average(vf), rounded";
+            const Field& vf = namedField(call.field, what);
+            requireKind(vf, {FieldKind::volScalar}, what);
+            const int r = resultField(call.result, FieldKind::volScalar, {&vf});
+
+            fv::ScratchPool::Handle sH = scratch_.acquire(std::size_t(nI) + nB);
+            fv::SurfOut s;
+            s.in = sH.data();
+            s.bnd = sH.data() + nI;
+            fv::averageVolRounded
+            (
+                m, volIn(vf, false), s, volOut(field(r)), stream_
+            );
+            return r;
+        }
+
         case Fvc::ddt:
         {
             const char* what = "fvc::ddt";

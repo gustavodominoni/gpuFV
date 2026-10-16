@@ -1735,6 +1735,26 @@ int main(int argc, char* argv[])
         o.field("average(T)", gfvc(Fvc::averageVol, "average(T)", Tn),
             fvc::average(T)());
     });
+    // Metal B's surface fraction (Phase 9): rounded in both core builds,
+    // so 0 values differ in either; the double average also checks the
+    // boundary values the second pass interpolates
+    run(o, "averageRounded(T)", [&]
+    {
+        o.field("averageRounded(T)",
+            gfvc(Fvc::averageVolRounded, "averageRounded(T)", Tn),
+            fvc::average(T)());
+    });
+    run(o, "average(average(T))", [&]
+    {
+        gfvc(Fvc::averageVolRounded, "averageRounded(T)", Tn);
+        o.field("average(average(T))",
+            gfvc
+            (
+                Fvc::averageVolRounded, "average(average(T))",
+                word("gpu:averageRounded(T)")
+            ),
+            fvc::average(fvc::average(T))());
+    });
     run(o, "ddt(T)", [&]
     {
         o.field("ddt(T)", gfvc(Fvc::ddt, "ddt(T)", Tn), fvc::ddt(T)());
