@@ -32,6 +32,7 @@ Description
 #include "volFields.H"
 #include "surfaceFields.H"
 
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -70,6 +71,9 @@ public:
         bool checkRoundTrip = false;
         bool checkBoundaries = false;
         bool checkColumns = false;
+        //- <case>/gpuFV/status.json at most every this many seconds (and at
+        //  every state change); 0: every step; negative: not written
+        double statusInterval = 5;
     };
 
     struct FieldEntry
@@ -145,6 +149,8 @@ private:
     bool writingThisStep_ = false;
     // Time index whose write-time-only diagnostics are on the GPU
     label diagnosticsTimeIndex_ = -1;
+    // Last write of <case>/gpuFV/status.json
+    std::chrono::steady_clock::time_point lastStatusWrite_{};
 
 
     // Private member functions
@@ -177,6 +183,11 @@ private:
         void finishRun(const std::string& reason);
         void failRun(int code, const std::string& message);
         void updateSnapshot();
+
+        //- Rewrite <case>/gpuFV/status.json (atomically) when the status
+        //  interval has passed, or always when forced (state changes).
+        //  Never throws: a failed write only skips that update.
+        void writeStatus(bool force);
 
         nlohmann::json statusJson() const;
         nlohmann::json meshJson() const;

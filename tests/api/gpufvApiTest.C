@@ -83,16 +83,36 @@ bool waitForState(gpufv_session* s, gpufv_state target, double seconds)
     return stateOf(s) == target;
 }
 
+//- A JSON query. The text can grow between the size probe and the read
+//  while a run steps (e.g. "case" has the current time), so a too-small
+//  buffer is retried with the new size, as gpufv.h asks of clients.
 json query(gpufv_session* s, const char* what)
 {
     size_t needed = 0;
     gpufv_session_query(s, what, nullptr, 0, &needed);
-    std::string buf(needed, '\0');
-    if (gpufv_session_query(s, what, &buf[0], buf.size(), &needed) != GPUFV_OK)
+    for (int attempt = 0; attempt < 10; attempt++)
     {
-        return json();
+        const size_t probed = needed;
+        std::string buf(needed + 64, '\0');
+        const gpufv_code c = gpufv_session_query(s, what, &buf[0], buf.size(), &needed);
+        if (c == GPUFV_OK)
+        {
+            if (needed != probed)
+            {
+                std::fprintf(stderr, "gpufvApiTest: query %s changed size between calls (%zu -> %zu)\n",
+                             what, probed, needed);
+            }
+            return json::parse(buf.c_str());
+        }
+        if (c != GPUFV_ERR_INVALID_ARGUMENT || needed <= buf.size())
+        {
+            std::fprintf(stderr, "gpufvApiTest: query %s failed (code %d)\n", what, int(c));
+            return json();
+        }
+        std::fprintf(stderr, "gpufvApiTest: query %s grew to %zu bytes: retried\n", what, needed);
     }
-    return json::parse(buf.c_str());
+    std::fprintf(stderr, "gpufvApiTest: query %s kept growing\n", what);
+    return json();
 }
 
 void appendCommand(const std::string& file, const json& command)

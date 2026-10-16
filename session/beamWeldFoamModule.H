@@ -704,6 +704,15 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     Info<< "Correcting epsilon1: " << iter << " iterations"
         << ", mean residual = " << meanResidual
         << ", max residual = " << residual << endl;
+    recordStep
+    (
+        "epsilon1",
+        {
+            {"iterations", iter},
+            {"mean_residual", meanResidual},
+            {"max_residual", residual}
+        }
+    );
 
     updateRunningMaxima();
 

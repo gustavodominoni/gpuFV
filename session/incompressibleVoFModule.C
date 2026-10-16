@@ -945,6 +945,8 @@ void incompressibleVoFSolver::correctCoNum()
     alphaCoNum_ = aco.max;
     Info<< "Interface Courant Number mean: " << aco.mean
         << " max: " << aco.max << endl;
+    recordStep("courant", {{"mean", co.mean}, {"max", co.max}});
+    recordStep("interface_courant", {{"mean", aco.mean}, {"max", aco.max}});
 }
 
 
@@ -954,6 +956,11 @@ void incompressibleVoFSolver::printVolumeFraction()
     Info<< "Phase-1 volume fraction = " << s.weightedAverage
         << "  Min(" << alpha1Name_ << ") = " << s.min
         << "  Max(" << alpha1Name_ << ") = " << s.max << endl;
+    recordStep
+    (
+        "phase1",
+        {{"volume_fraction", s.weightedAverage}, {"min", s.min}, {"max", s.max}}
+    );
 }
 
 
@@ -1342,6 +1349,11 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
             Info<< ", cumulative = " << cumulativeContErr_;
         }
         Info<< endl;
+        recordStep
+        (
+            "continuity",
+            {{"sum_local", ce.sumLocal}, {"global", ce.global}, {"cumulative", cumulativeContErr_}}
+        );
     }
     mark("p_rgh: continuity errors");
 
