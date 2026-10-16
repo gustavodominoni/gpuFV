@@ -86,7 +86,7 @@ def test_mm_to_file_units():
                "simpleGrading (1 1 1)"}, "2 blocks"),
     ({"blocks": "hex (1 2 3 0 5 6 7 4) (4 4 8) simpleGrading (1 1 1)"}, "axis-aligned"),
     ({"blocks": "hex (0 1 2 3 4 5 6 7) (4 4 8) edgeGrading (1 1 1 1 1 1 1 1 1 1 1 1)"}, "grading"),
-    ({"blocks": "hex (0 1 2 3 4 5 6 7) (4 4 8) simpleGrading (1 ((0.5 0.5 2) (0.5 0.5 0.5)) 1)"}, "grading"),
+    ({"blocks": "hex (0 1 2 3 4 5 6 7) (4 4 8) simpleGrading (1 ((0.5 0.5) (0.5 0.5 0.5)) 1)"}, "grading"),
     ({"x": ("$xmin", 1)}, "variables"),
 ])
 def test_readonly_reasons(kw, why):

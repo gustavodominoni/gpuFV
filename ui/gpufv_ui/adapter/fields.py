@@ -234,7 +234,10 @@ def _block_dims(case: Path) -> tuple[int, int, int, list[int], bool] | None:
     if len(blocks) != 1:
         return None
     verts, nx, ny, nz, grading = blocks[0]
-    uniform = all(abs(float(g) - 1.0) < 1e-12 for g in grading.split() if g)
+    try:          # a multi-section grading ((...) ...) is not uniform (the cell centres come from the points)
+        uniform = all(abs(float(g) - 1.0) < 1e-12 for g in grading.split() if g)
+    except ValueError:
+        uniform = False
     return int(nx), int(ny), int(nz), [int(v) for v in verts.split()], uniform
 
 
