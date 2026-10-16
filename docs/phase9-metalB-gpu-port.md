@@ -1,7 +1,8 @@
 # Phase 9: how the metal-B GPU port will be built
 
-Status: **plan for approval, no code yet** (2026-10-16). It implements
-`docs/phase9-metalB-plan.md` (the what and why). This file is the how.
+Status: **approved by the user on 2026-10-16**, with D1 and D2 as proposed.
+The CPU validation run (1b) waits for the user's go. This file implements
+`docs/phase9-metalB-plan.md` (the what and why); it is the how.
 
 ## Where the work happens
 
@@ -19,13 +20,20 @@ Status: **plan for approval, no code yet** (2026-10-16). It implements
 
 ## 1. CPU reference (no GPU)
 
-- **Source and build.**
-  - Copy PR #4 at `f6c23dc` into `reference/beamWeldFoam-metalB-f6c23dc/`, which is git-ignored.
-  - Build it as `libbeamWeldFoamMetalB.so` with type name `beamWeldFoamMetalB`, in the worktree's `platforms/lib`. It runs as `foamRun -solver beamWeldFoamMetalB`; foamRun loads `lib<solver>.so`.
+- **Source and build** (`tools/metalB_reference/`):
+  - `make_source.sh <clone>` exports PR #4 at `f6c23dc` (the solver and the EB_3D_dissimilar tutorial) into `reference/beamWeldFoam-metalB-f6c23dc/`, which is git-ignored, and records `SOURCE.md5`.
+  - It renames the solver to `beamWeldFoamMetalB` (files, class, type name) and the library to `libbeamWeldFoamMetalB.so` in the worktree's `platforms/lib`. It runs as `foamRun -solver beamWeldFoamMetalB`; foamRun loads `lib<solver>.so`. **The rename is the only change to PR #4.**
+  - `build.sh` refuses to build if the sources differ from `SOURCE.md5`.
   - Your installed `beamWeldFoam` and `~/OpenFOAM` are not touched.
-- **Extra output.** `GPUFV_METALB_DUMP=1` makes the solver also write the intermediate metal-B fields: `metalBSurfaceFraction`, `gradMetalBSurfaceFraction`, `metalBMoleFraction` and `alphaPhi.metalB`. The stage checks compare against them. Writing changes no number.
+- **Extra output.** The intermediate metal-B fields (`metalBSurfaceFraction`, `gradMetalBSurfaceFraction`, `metalBMoleFraction`, `alphaPhi.metalB`) and the mixture's `nu` are written by OpenFOAM's `writeObjects` function object (`writeOption anyWrite`) in the reference cases' controlDict. The stage checks compare against them.
+  - No solver code is needed for this. It replaces the `GPUFV_METALB_DUMP` switch planned before, which would have changed PR #4's source and line numbers.
+  - Writing changes no number.
 - **Checks.**
-  - (a) The renamed build on EB_3D_coarse (no metal B) matches your installed beamWeldFoam bit for bit over 20 steps: a few CPU minutes.
+  - (a) `check_single_metal.sh`: with no metal B, the renamed build must match your installed beamWeldFoam bit for bit.
+    - It reruns the two existing serial references of the installed solver: 60 steps from t = 0 (`reference/EB_3D_coarse_dump`) and 5 melting steps from t = 0.059 (`reference/EB_3D_coarse_t0059`).
+    - It uses the same start fields and `system/`, compares every written file with `cmp`, and compares the solver lines of the logs.
+    - A few CPU minutes, serial.
+  - `smoke_metalB.sh`: 5 steps of EB_3D_dissimilar with metal B, checking that the intermediate fields are written.
   - (b) **Your go-ahead needed:** EB_3D_dissimilar to 3 ms, with restart states every 0.25 ms. This is about 1.5 h on 4 cores, run niced. It can run in the background while I write the GPU code.
 
 ## 2. Session (`session/beamWeldFoamModule.H`): PR #4 call by call
@@ -99,7 +107,23 @@ The step-time cost is measured, not assumed. My estimate is a few ms per 85 ms s
 7. The validation window and the speed measurement.
 8. UI: the Metal B column, plate regions per metal, "Add plate region", `metalBFraction` in Results.
 
+## 7. Agents (asked for by the user on 2026-10-16)
+
+| Work | Who | Why |
+|---|---|---|
+| 1. Spec | **2 openfoam-reader agents (Opus), in parallel, read-only.** Part A: bulk terms (readMetalB, fraction, transport, density, properties; T1–T4, T6). Part B: surface terms (surface fraction, Marangoni, surface tension, Raoult pVap/Qv; T5). | They trace the source into cited expression trees. I check the citations against the source and write `docs/phase9-metalB-spec.md` |
+| 2. CPU reference build, check (a), smoke run | Scripts by me; **gpufv-runner (Haiku)** runs them | A plain build-and-verify run |
+| 3–5. Engine and session code | **Main session** | Matching the CPU bit for bit needs the accumulated context. Short edit-build-compare debug loops also stay here |
+| Unit tests, stage checks, `run_all` regression (about 40 min) | **gpufv-runner (Haiku)**, in the background while the next part is written | Keeps logs out of the main context. One GPU job at a time |
+| Before merging to main | **1 review agent (Opus)**: reads the branch diff against the spec | Looks for changes to the single-metal path and for order mismatches |
+| 8. UI | **1 Opus agent in the background**, as for the Materials/BC pages. The main session verifies and commits | Self-contained, and runs alongside the numerics |
+| Pushes | **gpufv-github**, only when the user asks | As before |
+
+**Not used:**
+- Parallel coding agents on the numerics: there is one GPU and one build tree per branch.
+- gpufv-researcher: no open research question.
+
 ## Needed from you
 
-- **The go-ahead for (1b)**, the CPU run of EB_3D_dissimilar to 3 ms (about 1.5 h on 4 cores, niced), and **how many cores** to use.
-- D1 (pin PR #4 at `f6c23dc`) and D2 (a renamed reference solver inside `~/gpuFV`) as proposed, unless you say otherwise.
+- **The go-ahead for (1b)**, the CPU run of EB_3D_dissimilar to 3 ms (about 1.5 h on 4 cores, niced), and **how many cores** to use. On hold: the user said to wait a bit (2026-10-16).
+- D1 (pin PR #4 at `f6c23dc`) and D2 (a renamed reference solver inside `~/gpuFV`): approved with the plan.
