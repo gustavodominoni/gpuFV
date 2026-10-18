@@ -1,17 +1,146 @@
 # Propostas de melhoria de velocidade do solver gpuFV
 
-Análise feita em 2026-10-18 sobre o commit `39d5658` (branch `main`), apenas a
-partir do código-fonte (`core/`, `session/`, `apps/`, `benchmarks/`, `tests/`,
-fixtures de `ui/tests/fixtures/`) e do histórico de commits. **A pasta `docs/`
-não foi lida**, a pedido do usuário. Nenhuma linha de código foi alterada:
-este documento só contém propostas, para outro agente implementar.
+Análise feita em 2026-10-18 sobre o commit `39d5658` (branch `main`), em duas
+etapas: primeiro só a partir do código-fonte (`core/`, `session/`, `apps/`,
+`benchmarks/`, `tests/`, fixtures de `ui/tests/fixtures/`) e do histórico de
+commits, sem ler `docs/` (a pedido do usuário); depois a documentação foi
+lida e comparada com as propostas (**seção 0**). Nenhuma linha de código foi
+alterada: este documento só contém propostas, para outro agente implementar.
 
-> **Para o agente que vai implementar:** antes de começar, leia
-> `docs/phase7-plan.md`, `docs/phase8-plan.md` e `docs/status.md` e risque
-> daqui o que já foi tentado ou rejeitado lá (a análise foi feita "às
-> cegas" em relação a esses planos). As estimativas de ganho abaixo são de
-> ordem de grandeza, tiradas da leitura do código, e precisam ser confirmadas
-> com as ferramentas de medição do próprio projeto (seção 2).
+> **Para o agente que vai implementar:** comece pela **seção 0**. Ela diz,
+> para cada proposta, o que a documentação já mediu, testou ou descartou, e
+> traz os números medidos por estágio que corrigem as estimativas das seções
+> 1–4 (escritas antes da leitura dos docs). Onde as duas discordam, vale a
+> seção 0.
+
+---
+
+## 0. Comparação com a documentação (`docs/`, lida depois da análise)
+
+Arquivos lidos: `README.md`, `docs/plan.md`, `docs/status.md`,
+`docs/phase7-plan.md`, `docs/phase8-plan.md`, `docs/plan-2026-10-09.md`,
+`docs/baseline.md`, `docs/fma-contraction.md`; nas especificações das fases
+5–6 (`phase5-*.md`, `phase6-beamweld-spec.md`) só as partes que tocam as
+propostas.
+
+### 0.1 Fatos da documentação que mudam a análise
+
+1. **Orçamento medido** (`phase8-plan.md`, re-plan de 2026-10-13, tabela de
+   10 passos, tolerâncias do caso, 1e-12): 111,4 ms de GPU por passo antes do
+   padrão FP32 = 7 — p_rgh solve 31,7 (43,6 V-cycles/passo), alpha 31,7
+   (MULES 12,0; preditor MULESCorr 9,1), térmico 20,3, p_rgh resto 16,4,
+   momento 7,7, outros 3,7. Com FP32 = 7 (MULES ≈ 5) dá ≈ 104 ms, e as
+   fusões do laço ε (item 3 da fase 8) tiraram mais 3,3 ms → **≈ 100 ms de
+   GPU por passo** no caso base.
+2. **Métrica certa = segundos de parede por ms simulado** (tolerâncias
+   frouxas aumentam o número de passos): base 0,112 s/passo = 506 s/ms;
+   `r05t9` (p_rgh relTol 0,05 e tolerância 1e-9) 392 s/ms (−22,5 %). Na
+   janela de 3 ms (0,056 → 0,059), mais cara: base 551,6 s/ms, `r05t9`
+   444,5 s/ms (−19,4 %). O log que usei na análise (≈ 85 ms/passo) é o
+   `r05t9`. Meta 1 (12 h): ≤ 360 s/ms.
+3. **GPU ociosa ≈ 8 ms por passo** (tempo de parede ≈ soma dos estágios de
+   GPU, 2026-10-14). E o teste **v13** (convergência do preditor alpha checada
+   no dispositivo, host lendo a cada 4 iterações) foi bit a bit e **não deu
+   ganho** (0,151 vs 0,154 s/passo): a GPU fica ocupada o passo todo. Isso
+   limita P1 e P13.
+4. **A malha do EB_3D_coarse não é exatamente retilínea** (`GPUFV_MESH_REPORT`,
+   passo 0 da fase 8): Sf tem componente fora do eixo em 62–78 % das faces
+   internas; os vetores de correção não ortogonal são **não nulos em todas as
+   faces internas**; magSf, weights e deltaCoeffs têm 65–714 valores
+   distintos por direção; V tem 860. Por isso **P6 e P12 não podem ser bit a
+   bit neste caso** (tipo P, opt-in do usuário) e a fase 8 ("structured fast
+   path") foi suspensa.
+5. **Reuso entre correctores já foi medido e descartado** (`phase7-plan.md`
+   §11): matriz de p_rgh ~1 ms (metade da montagem é a correção não
+   ortogonal, que depende do p_rgh atual) e hierarquia do GMG ~0,5 ms/passo.
+6. **Limitados por banda, não por FP64** (§12): `gaussGrad` (~280 B/célula) e
+   `beamThermoSources` (~120 B/célula). FP32 ou menos divisões não ajudam
+   neles. A auditoria FP32 dos demais (reconstruct, H, divDevTau,
+   dotInterpolate) é o item 4 planejado da fase 8.
+7. **Varredura red-black fundida** (um kernel por varredura completa) já foi
+   feita e é **mais lenta** no EB_3D_coarse (o nível fino, ~9 MB em FP32,
+   cabe no L2); fica como opção (`GPUFV_GMG_FUSED`).
+8. **Cadeias elemento a elemento**: em v11 somavam ~420 lançamentos e
+   ~13 ms/passo (§10, item 2, ganho estimado 6–9 ms); só a junção
+   interno+contorno (v16, ~1 ms) foi feita. A maior parte desse custo ainda
+   existe — é o alvo de P2, P3, P7 e P8.
+9. **A GPU do notebook está limitada a 30 W** (nvidia-smi, `plan.md`), não
+   35–140 W da ficha genérica; execuções isoladas variam ±10 % com os clocks.
+
+### 0.2 Status de cada proposta e ganho revisado
+
+Ganhos em ms de GPU por passo no caso base (≈ 100 ms), ainda estimativas,
+agora ancoradas nos estágios medidos.
+
+| # | O que os docs dizem | Ganho revisado | Prioridade |
+|---|---|---|---|
+| P1 | Grafos de sequências fixas (subciclo α, momento) planejados, não feitos; só o V-cycle é grafo | ≤ 3–8 (teto = ociosidade medida) | Média; sobe quando o tempo de GPU cair abaixo do tempo de lançamento do host (~2 155 lançamentos × ~9 µs ≈ 19 ms + lógica de host) |
+| P2 | "Fundir cadeias" (§10) e "in place" (§11) não feitos; **remover o trabalho morto (`alphaPhi2`, `alpha2`, `alpha10`) é novo** — a spec da fase 5 confirma que `alphaPhi2` só vale a atribuição final (`phase5-alpha-spec.md`, passo 8) | 2–4 | **Alta** |
+| P3 | 3a medido e descartado (~1 ms); 3b–3f = item 5 da fase 8 (planejado, 3–5 ms); **3g (`p` só na escrita) é novo** — a spec diz "p == ... Output only" | 3–5 | **Alta** |
+| P4 | **Novo** (v11 tratou só o FCG). T solve = 7,5 ms/passo, ~1,25 ms por resolução de 1 iteração | 0,5–1 | **Alta** (barato) |
+| P5 | Atalhos de `beamThermoSources` feitos; **`beamMomentumSources` e update de ε são novos**. Estágio "ε update" = 2,56 ms/passo | 0,5–1 | **Alta** (barato) |
+| P6 | = passo 3 da fase 8; correções não nulas → tipo P | 3–6, tipo P | Decisão do usuário; medir antes a magnitude (ver P6) |
+| P7 | 7a = decisão 5 do `plan.md` (um kernel de propriedades), nunca implementada; 7c = §11; 7e = plano de 2026-10-09 (um kernel), implementado como 4 operações; **7d (`ddte1` só na escrita) é novo** — H65 da spec da fase 6 confirma que não realimenta | 1,5–3 | **Alta** |
+| P8 | `addArrays` aparece nas cadeias do §10; **negação embutida, `assignValues` em 1 kernel e H vetorial em 1 percurso são novos** | 0,5–1,5 | Média |
+| P9 | Leituras *pinned* e agrupadas feitas (128 → 92 sincronizações, sem ganho medido); "leituras só de log 1×/passo" listado (< 1 ms); **cache de `sum(V)` e Courant combinados são novos** (o `plan.md` previa uma redução fundida de Co/alphaCo) | < 1 | Baixa enquanto a GPU estiver ocupada |
+| P10 | Feito para `FieldOp` (v16, ~1 ms, dentro do ruído); para `fvc/fvm` é novo | ~1 | Baixa–média |
+| P11 | 11b descartado (~0,5 ms); varredura fundida feita e mais lenta; armazenamento separado por cor listado como alavanca na fase 3, não testado; **níveis grossos num só bloco é novo** | 1–3 (base); 0,5–1 (r05t9) | Média |
+| P12 | = passo 2 da fase 8, **suspenso** (geometria não exata) | 5–10, tipo P | Baixa / decisão do usuário |
+| P13 | Proposto (§3 P2b, §9); essência testada no v13 sem ganho | ≤ 2 | Baixa (habilita grafos do passo inteiro) |
+| P14 | **Novo** | < 1 hoje (escondido pela GPU ocupada) | Baixa; sobe junto com P1 |
+| P15 | Os autores registraram a ideia para `interfaceNormal` ("bitwise long shot", §11), que hoje roda em FP32; **a versão com duas correções é nova** | depende da auditoria FP32 | Baixa até a auditoria achar kernel FP64-bound com divisor repetido |
+| P16 | = item 4 da fase 8 (auditoria FP32), planejado; bits 1, 2 e 4 já são padrão (7) | 3–8, tipo A | Média (opt-in do usuário) |
+| P17 | Tolerâncias medidas (`r05t9`; tolerâncias de α/T rejeitadas: +12 % de passos); "optimum enthalpy" para o laço ε listado como tipo A; **semi-coarsening em z, BoxMG e Anderson são novos** | potencialmente grande | Decisão do usuário |
+| P18 | Limite de 30 W conhecido; HAGS e Linux nativo não discutidos (notebook corporativo) | incerto | Baixa |
+
+### 0.3 Itens dos docs que faltavam nas minhas propostas
+
+* **Armazenamento por direção das matrizes de T e do preditor α** (fase 8,
+  passo 4, bit a bit, 3–6 ms estimados, com a ressalva do L2). Observação: o
+  smoothSolver do preditor α **já** usa endereçamento por direção nas
+  varreduras em bloco estruturado (`BlockCoeffs`, `Solvers.cu`); um A/B com
+  `GPUFV_NO_BLOCK_SMOOTH=1` mede quanto esse layout rende antes de levá-lo ao
+  DILU-PBiCGStab do T.
+* **Matriz do preditor α uma vez por passo** (§11, ~0,5 ms): `phi` e o Δt do
+  subciclo não mudam entre os 3 subciclos; muda só a fonte da ddt.
+* **`grad(T)` do passo anterior** para a correção não ortogonal da TEqnConst
+  (§11; precisa de um contador de versão de campo que garanta T inalterado).
+* **BiCGStab com as atualizações de vetor fundidas nas reduções** (Rupp et
+  al., arXiv 1410.4054; §9) — complementa P4.
+* **Persistência no L2** (`cudaAccessPolicyWindow`) para o nível fino FP32 do
+  GMG (§9; evidência fraca).
+* **Segundo stream** para estágios independentes (§9, item 6).
+* **Laço ε com esquema "optimum enthalpy"** (1/7–1/9 das iterações, Energies
+  2019/2021; §9, item 7) — mudança de física, opt-in.
+* **Validação longa** t = 0 → 0,06 com os padrões acumulados contra a CPU
+  (item 2 da fase 8): é o aceite real das mudanças tipo A/P.
+
+### 0.4 Ordem revisada
+
+1. **Bit a bit, baratos, sobre estágios grandes:** P2, P3b–3g (= item 5 da
+   fase 8), P7, P4, P5 → ~8–14 ms/passo somados.
+2. **Bit a bit, médios:** P11a, P8, P10, matriz do preditor α 1×/passo,
+   `grad(T)` reaproveitado → ~2–5 ms.
+3. **P1** (grafos por segmento): até ~8 ms; reavaliar depois dos itens 1–2.
+4. **Decisões do usuário** (tipo A/P): `r05t9` (já medido), auditoria FP32
+   (P16 / item 4 da fase 8), P6 (com a magnitude medida), P12, P17.
+
+Conta de chegada (estimativa grosseira): os itens 1–3 somam ~13–27 ms por
+passo no caso base e ~11–24 ms no `r05t9` (P11 rende menos com menos
+V-cycles). "Hoje" = tempo de parede medido nas janelas de 1 ms
+(0,058 → 0,059) e de 3 ms (0,056 → 0,059) da fase 8, menos os 3,3 ms das
+fusões do laço ε, medidas depois dessas janelas.
+
+| Caso, janela | Hoje (ms/passo) | Passos por ms | Com itens 1–3 (ms/passo) | s/ms |
+|---|---|---|---|---|
+| base, 1 ms | ≈ 109 | 4 521 | ≈ 82–96 | ≈ 370–430 |
+| base, 3 ms | ≈ 104 | 5 140 | ≈ 77–91 | ≈ 395–470 |
+| `r05t9`, 1 ms | ≈ 81 | 4 630 | ≈ 57–70 | ≈ 265–325 |
+| `r05t9`, 3 ms | ≈ 81 | 5 276 | ≈ 57–70 | ≈ 300–370 |
+
+Com `r05t9`, os itens bit a bit põem a meta 1 (≤ 360 s/ms) ao alcance, mas
+na janela de 3 ms o topo da faixa ainda passa um pouco. No caso base, a
+meta 1 depende também dos itens tipo A/P (auditoria FP32, P6, P17).
 
 ---
 
@@ -25,6 +154,7 @@ este documento só contém propostas, para outro agente implementar.
 | Banda de memória | ~256 GB/s (GDDR6 128 bits) | ficha técnica (ref. [9]) |
 | L2 | 32 MB | ficha técnica (ref. [9]) |
 | FP64 | 1/64 da FP32: ~0,1–0,2 TFLOPS (≈ 70–100 G DFMA/s, depende do limite de potência do notebook) | arquitetura Ada de consumo (ref. [10]) |
+| Potência | **limite de 30 W** (nvidia-smi; 2175 MHz e 25 W medidos em execução) | `docs/plan.md`, `docs/phase7-plan.md` |
 | Sistema | WSL2 (Windows, driver 552.74, CUDA 12.4, o Nsight não traça kernels) | `KernelTiming.hpp`, `setup_toolchain.sh` |
 | Toolchain | CUDA 12.4, GCC 12, `sm_89`, release com `--fmad=true`, build oracle com `--fmad=false` | `CMakeLists.txt`, `core/CMakeLists.txt` |
 
@@ -51,6 +181,10 @@ Ordens de grandeza úteis nessa GPU (caso EB_3D_coarse):
   (smoothSolver, 2 iterações cada) e 9 iterações FCG+GMG de p_rgh por passo.
 * Commits indicam a meta: tutorial completo em ≤ ~12 h a 0,08 s/passo
   (~300 mil passos com `maxDeltaT 4e-7`).
+* *Dos docs (seção 0):* o log acima é do `r05t9` (392 s por ms simulado); com
+  as tolerâncias do caso (1e-12) o passo custa 0,112 s (506 s/ms), e o
+  tutorial completo tem ~525 mil passos (≈ 4 300 passos por ms na fusão), não
+  300 mil. A meta 1 é ≤ 360 s/ms.
 
 ### 1.3 Contagem estimada por passo (lida do código, caso r05t9)
 
@@ -69,6 +203,11 @@ que **o trabalho de GPU (FP64/banda) dominava** naquele momento — mas não diz
 nada sobre o custo de *lançamentos* (lacunas entre kernels sob WDDM/WSL2), que
 pode ser grande com milhares de kernels curtos. Por isso o passo 0 é medir.
 
+*Dos docs (seção 0):* a medição já foi feita — ~2 155 lançamentos por passo e
+**ociosidade de GPU de só ≈ 8 ms por passo** (parede ≈ soma dos estágios); o
+teste v13 de checagem de convergência no dispositivo não deu ganho. Ou seja,
+hoje o passo é limitado pelo trabalho da GPU, não pela latência.
+
 ### 1.4 O que já foi feito (não refazer)
 
 Do código e dos commits: escalares do FCG calculados uma vez por iteração
@@ -82,6 +221,14 @@ laço); constantes do corretor de pressão uma vez por passo; fusões do laço �
 (`beamLatentRhs`, relax dentro de `beamTemperatureMatrix`, máximos do ε num
 kernel); gradientes reaproveitados; `FieldOp` interno+contorno num lançamento;
 componentes do smoothSolver juntas e endereçamento estruturado nas varreduras.
+
+*Dos docs, também já testado:* varredura red-black fundida do GMG (mais lenta
+no EB_3D_coarse, opt-in); K-cycle (−7 % de iterações, custou mais, desligado);
+ajustes de pré/pós-varreduras e fator 1,5 (padrão 3/3/1,5 mantido); AmgX
+(clássico + Jacobi; FP32 não ajudou); reuso da matriz de p_rgh e da hierarquia
+entre correctores (descartados, ~1,5 ms); estudo de tolerâncias (`r05t9`
+−22,5 %/ms; tolerâncias 1e-9 para α e T rejeitadas, +12 % de passos); FP32 nos
+kernels de interface e no limitador MULES (padrão 7).
 
 ---
 
@@ -111,6 +258,12 @@ GPUFV_MESH_REPORT=1 gpuFVRun -case <caso> -steps 1
 3. Contar `cudaGraphInstantiate` do GMG (ver P11): se for instanciado mais de
    uma vez por execução, há chave de grafo instável.
 
+*Dos docs:* essa medição já existe e respondeu ao item 1: a soma dos estágios
+de GPU ≈ tempo de parede (ociosidade ≈ 8 ms/passo em 2026-10-14), logo o passo
+é limitado pelo trabalho da GPU. Ainda vale rodar a tabela de kernels na
+versão atual antes de começar, porque o último perfil publicado é anterior às
+fusões do laço ε e ao FP32 = 7.
+
 Política de validação (já usada no projeto):
 
 * **Categoria A — bit a bit**: mesma aritmética, mesma ordem. Validar com
@@ -131,6 +284,9 @@ depois de passar no A/B.
 ---
 
 ## 3. Resumo priorizado
+
+> Tabela original, escrita antes da leitura dos docs. **Status, ganhos
+> revisados e prioridades atuais estão na seção 0.2.**
 
 Ganhos em ms/passo no EB_3D_coarse (r05t9, ~84 ms/passo), **estimativas** a
 confirmar. "Esforço": B = baixo (horas), M = médio (1–3 dias), A = alto (semana+).
@@ -211,6 +367,13 @@ menos lacunas no GPU (um envio por segmento). Segmentos médios de ~40–60
 operações. Se a medição do passo 0 mostrar lacunas grandes, este é o item de
 maior retorno.
 
+*Revisão após os docs:* a ociosidade medida é ≈ 8 ms por passo, então o teto
+hoje é esse (estimativa 3–8 ms). O lançamento custa ~9 µs de host
+(~2 155 por passo ≈ 19 ms), escondido atrás de ~100 ms de GPU; quando as
+outras propostas derrubarem o tempo de GPU, o host passa a mandar e P1 (com
+P14) vira prioridade. O V-cycle em grafo já mostrou o efeito no caso de
+kernels curtos: solve do p_rgh 70,5 → 57 ms (`phase7-plan.md` §8).
+
 **Validação.** `ab_melt.sh` com `GPUFV_GRAPH_SEGMENTS=0/1` → `IDENTICAL`
 (mesmos kernels, mesma ordem, mesmos argumentos).
 
@@ -238,6 +401,11 @@ Arrays de face custam 8,6 MB cada; cada operação de face lê 2 e escreve 1
   do último subciclo (mesma regra acima).
 * `alpha10 = alpha1` (`:1109`) só é lido no ramo `aCorr ≥ 1` (`:1135`):
   não copiar quando `aCorr == 0`.
+* *Dos docs:* a spec do passo alpha confirma o que basta preservar:
+  "Final assignments: `alphaPhi1 = talphaPhi1(); alphaPhi2 = phi -
+  talphaPhi1();` ... alpha2 is not recomputed here; it stays the last
+  sub-cycle's `1 − α1`" (`docs/phase5-alpha-spec.md`, passo 8). Nada nos
+  docs lista essa remoção.
 
 **2b. Escrever direto no destino (sem ".new" + memcpy).**
 
@@ -296,6 +464,10 @@ parte corrigida).
   (`solve(id, name, operatorUnchanged=true)`) passado pela sessão, ou uma
   versão por matriz que o engine incrementa quando diag/upper mudam.
 * OpenFOAM recalcula tudo, mas os valores são os mesmos → bit a bit.
+* *Dos docs:* os autores mediram e **descartaram** esse reuso
+  (`phase7-plan.md` §11): sobra ~1 ms, porque metade da montagem é a correção
+  não ortogonal (que depende do p_rgh atual), e ~0,5 ms do GMG. Só vale junto
+  com as fusões 3b–3f, se sair quase de graça.
 * Condição: só ativar se nenhum patch de p_rgh tiver condição cujo
   `gradientInternalCoeffs` dependa de valores do passo (`mixed`,
   `inletOutlet`, tipos com `valueFraction` dependente de `phi`); o engine pode
@@ -327,7 +499,12 @@ kernel de células que escreve `U` + um de contorno com a máscara de patches.
 (`:1362–1363`) a cada corretor; `p` não é lido durante o passo (só no ramo
 `needReference_` e na escrita). Calcular só em passos de escrita,
 `prepareWrite` e `getField` (e manter o cálculo por corretor quando
-`needReference_`).
+`needReference_`). *Dos docs:* a spec da fase 6 descreve `p == p_rgh +
+((ρ·gh)·rhok)` como "Output only".
+
+*Dos docs, para 3b–3f:* é o item 5 da fase 8 ("p_rgh rest: fuse pEqn assembly
+and phi/U reconstruction kernels", bit a bit, 3–5 ms), planejado para depois
+do item 3 (já feito). O estágio "p_rgh rest" mede 16,4 ms/passo.
 
 **Ganho.** Cada corretor perde ~8–10 passes de face/célula (≈ 200–300 MB) e
 ~20 lançamentos; mais 2 atualizações do GMG e 2 montagens de laplaciano por
@@ -357,6 +534,11 @@ vetor só leem. Mesmos valores → bit a bit. O laço ε faz 6 resoluções de T
 passo (cada uma com 2–3 dessas divisões por elemento) e toda resolução paga a
 divisão do `normFactor`. No EB_3D_coarse o PCG só aparece no `pcorr` da
 inicialização; a correção vale para outros casos que usam PCG.
+
+*Dos docs:* não está listado (o v11 tratou só o FCG). O estágio "T solve" mede
+7,5 ms/passo, ~1,25 ms por resolução de 1 iteração ("start residual, DILU
+setup, syncs"). Complementa a ideia de BiCGStab com atualizações fundidas nas
+reduções (Rupp et al.), listada no §9 do `phase7-plan.md`.
 
 **Ganho.** ~0,5–1,5 ms/passo. **Validação:** `ab_melt.sh` → `IDENTICAL`;
 testes unitários de `tests/unit/testSolvers.cpp`.
@@ -393,6 +575,11 @@ passo:**
 **Ganho.** 5a ≈ 0,25 ms; 5b ≈ 0,5 ms por passo. **Validação:**
 `ab_melt.sh` → `IDENTICAL`; `run_beam_check.sh`, `run_beam_step.sh`.
 
+*Dos docs:* os atalhos de `beamThermoSources` (células frias, `lc` sem mudança
+de fase) já foram feitos no item 3 da fase 8 (3,04 → 1,24 ms/passo); os de
+`beamMomentumSources` e do update de ε não aparecem. O estágio "ε update" mede
+2,56 ms/passo (6 chamadas, incluindo a leitura do resíduo).
+
 ---
 
 ### P6 — Correção não ortogonal em malha ortogonal (categoria A ou B)
@@ -422,6 +609,16 @@ Num bloco hexaédrico uniforme alinhado aos eixos (EB_3D_coarse,
 
 **Ganho.** 2–5 ms/passo (gradientes de 9 componentes de U e 3 de p/T, passes
 de face com 3 arrays de vetores de correção). **Esforço** baixo.
+
+*Dos docs:* este é o passo 3 da fase 8 (estimativa dos autores 3–6 ms:
+`dotInterpolate` 3,7 ms mais os gradientes; metade da montagem do p_rgh). O
+relatório de malha já respondeu: os vetores de correção são **não nulos em
+todas as faces internas** do EB_3D_coarse (zero nas de contorno). Logo, aqui
+é **tipo P** e precisa do opt-in do usuário e da regra §7a. A magnitude nunca
+foi medida ("presumably blockMesh round-off"). Passo seguinte barato: medir
+`max|corr|` e a razão entre o fluxo de correção e o fluxo principal em cada
+laplaciano; se ficar no nível de 1e-15, o argumento para o usuário é o mesmo
+das contrações FMA já aceitas.
 
 ---
 
@@ -455,6 +652,12 @@ de escrita e em `prepareWrite` (como `Num_divU`, `nneps1`). O mesmo para `p`
 
 **Ganho.** 1,5–3 ms/passo e ~60 lançamentos a menos. **Validação:**
 `ab_melt.sh` → `IDENTICAL` (os arquivos escritos incluem esses campos).
+
+*Dos docs:* 7a era a decisão de projeto 5 do `plan.md` ("cp, κ, Ts, Tl, L, β e
+ρk num único kernel") e nunca foi implementada assim; 7e era "one fused max
+kernel per step" no plano de 2026-10-09; 7c está nos itens restantes do §11
+(~1 ms). 7d é novo: a hipótese H65 da spec da fase 6 diz que os diagnósticos
+de escrita (inclusive `ddte1`) não realimentam.
 
 ---
 
@@ -551,7 +754,8 @@ níveis com ≤ ~8 mil células (12×12×45 em diante) são limitados por latên
 solução densa substitui ~45 nós do grafo por 1. Mesma aritmética por célula
 e mesma ordem → bit a bit em relação ao V-cycle FP32 atual.
 
-**11b. Atualizar a hierarquia uma vez por passo.** Ver P3a.
+**11b. Atualizar a hierarquia uma vez por passo.** Ver P3a. *Dos docs:*
+medido em ~0,5 ms/passo e descartado.
 
 **11c. Estabilidade da chave do grafo.** `GraphKey` inclui os ponteiros `r`,
 `w`, `D`, `l` (`StructuredMg.hpp`, `StructuredMg.cu:1026–1084`), que vêm do
@@ -564,10 +768,14 @@ não (`sweep`, `StructuredMg.cu:241–276`), lendo todos os setores. Guardar cad
 nível separado por cor (permutação na conversão FP64→FP32 que já existe em
 `applyDirect`) faz cada meia-varredura ler só memória contígua da própria cor.
 A varredura fundida (`GPUFV_GMG_FUSED`) foi mais lenta quando o nível cabe no
-L2; o layout red-black é uma alternativa diferente.
+L2; o layout red-black é uma alternativa diferente. *Dos docs:* a fase 3 já
+listava "armazenamento dos coeficientes separado por cor" como alavanca (não
+testado); com o nível fino no L2 o ganho tende a ser pequeno no EB_3D_coarse
+e maior em malhas como LasSim_1 (1,35 M células).
 
-**Ganho.** 1–3 ms/passo no r05t9 (9 iterações FCG/passo); proporcionalmente
-mais com tolerância 1e-12.
+**Ganho.** 1–3 ms/passo no caso base (43,6 V-cycles/passo medidos);
+0,5–1 ms no `r05t9` (11,6 iterações/passo). 11a é o único item novo de GMG
+com ganho provável no EB_3D_coarse.
 
 ---
 
@@ -592,6 +800,13 @@ Mesmos valores → bit a bit. A tabela 2-D de magSf de x tem 45×180 entradas
 face (estimativa 3–10 ms/passo). **Esforço** alto (abstrair o acesso a
 `MeshPtrs` em todos os kernels). Provavelmente é o que o "Phase 8 step 0"
 (relatório de malha) preparava — conferir `docs/phase8-plan.md`.
+
+*Dos docs:* é o passo 2 da fase 8, **suspenso**. O relatório de malha mostrou
+que no EB_3D_coarse nenhuma grandeza é função exata de índice 1-D ou 2-D
+(65–714 valores distintos por direção; Sf com componentes fora do eixo), então
+tabelas exatas são impossíveis e geometria calculada seria tipo P. Faz sentido
+para malhas exatamente retilíneas ou maiores que o L2 (LasSim_1), ou se o
+usuário aceitar tipo P aqui.
 
 ---
 
@@ -622,6 +837,12 @@ aninhados (ref. [1], [3]). O toolchain do projeto é CUDA 12.4 → disponível.
 somem; 1–4 ms além de P1 (mais se a latência de sincronização no WSL2 for
 alta). **Risco.** Alto em esforço; CUB funciona dentro de captura com saída no
 dispositivo (evitar chamadas de biblioteca que sincronizam, cf. ref. [3]).
+
+*Dos docs:* a essência foi testada no v13 (convergência do preditor α checada
+no dispositivo, leitura a cada 4 iterações): bit a bit e **sem ganho**,
+porque a GPU está ocupada o passo todo; o mesmo item para o T foi abandonado.
+Rebaixado: só vale como habilitador de um grafo do passo inteiro, depois que
+o passo ficar limitado pelo host.
 
 ---
 
@@ -684,6 +905,13 @@ e `ab_melt.sh` → `IDENTICAL`.
 **Ganho.** 0,5–2 ms/passo nessa GPU. **Prioridade** média: fazer depois de
 P4/P5 (que eliminam divisões em vez de baratear).
 
+*Dos docs:* os autores anotaram a mesma ideia para `interfaceNormal` (um
+recíproco + correção FMA por componente, "bitwise long shot",
+`phase7-plan.md` §11), que depois passou a rodar em FP32. Como `gaussGrad` e
+`beamThermoSources` são limitados por banda (§12), as divisões por `V` neles
+não pesam. Aplicar P15 só aos kernels que a auditoria FP32 (item 4 da fase 8)
+apontar como limitados por FP64 e com divisor repetido.
+
 ---
 
 ### P16 — Mais FP32 onde é seguro (categoria B)
@@ -695,13 +923,19 @@ pelas métricas da poça de fusão:
   correção linearUpwind de U (gathers de 9 componentes por face): são termos
   explícitos de correção.
 * `beamViscousDissipation` (produtos de tensores por célula).
-* Divisões de `gaussGrad` (alternativa a P15).
+* ~~Divisões de `gaussGrad`~~ — *dos docs:* `gaussGrad` é limitado por banda
+  (~280 B/célula), FP32 não ajuda (§12 do `phase7-plan.md`).
 * **Precondicionador DILU do T em FP32** (armazenamento e aritmética),
   mantendo o PBiCGStab em FP64 (mesma ideia do V-cycle FP32; refs. [7], [8]).
   Pequeno ganho aqui porque o T converge em 0–1 iteração.
 
 Cada item atrás de um bit novo de `GPUFV_FP32_KERNELS`, validado com
 `run_gpu_1ms.sh` + `compare_1ms.sh`.
+
+*Dos docs:* isto é o item 4 da fase 8 ("FP32 audit", estimado em 3–8 ms):
+primeiro medir bytes/ms por kernel na tabela de kernels para achar os que
+ainda são limitados por FP64 (candidatos: reconstruct, H, divDevTau,
+dotInterpolate). Os bits 1, 2 e 4 já são padrão (7) e passaram na regra §7a.
 
 ---
 
@@ -729,13 +963,26 @@ Cada item atrás de um bit novo de `GPUFV_FP32_KERNELS`, validado com
 * **Tolerâncias** (`r05t9` contra `1e-12`): já estudadas no projeto
   (commit `f4cb5bb`); decisão do usuário.
 
+*Dos docs:* `r05t9` dá −22,5 % por ms simulado (−19,4 % numa janela de 3 ms),
+métricas da poça dentro de uma célula, mas α chega a 1 + 4,8e-8 (o `r05`, que
+mantém a tolerância 1e-12, evitou isso). Afrouxar α e T para 1e-9 foi
+**rejeitado** (+12 % de passos). Para o laço ε os autores listaram um esquema
+"optimum enthalpy" (1/7–1/9 das iterações do método por fonte, Energies 2019
+e 2021) como mudança de física opt-in. Semi-coarsening em z, BoxMG e Anderson
+não aparecem nos docs. Observação dos docs sobre os precondicionadores: o
+DILU multicolor faz 1,3–2× as iterações do OpenFOAM, e o symGS red-black se
+comporta como Gauss-Seidel direto.
+
 ---
 
 ### P18 — Ambiente (sem código)
 
 * Notebook na tomada, plano de energia "máximo desempenho", painel NVIDIA
   "preferir desempenho máximo"; conferir clocks com `nvidia-smi -q -d CLOCK`
-  durante a execução (o TGP do RTX 2000 Ada Laptop vai de 35 W a 140 W).
+  durante a execução. *Dos docs:* esta GPU está **limitada a 30 W**
+  (nvidia-smi), abaixo da faixa genérica de 35–140 W; o limite vem do
+  fabricante do notebook. Os docs apontam uma GPU de datacenter (FP64 a taxa
+  cheia, 2–3 TB/s) como a alavanca que sobra se as otimizações não bastarem.
 * Testar *Hardware-accelerated GPU scheduling* (HAGS) ligado e desligado no
   Windows com um microbenchmark de lançamento nulo: não há medição publicada
   para WSL2 (ref. [2], [11]).
@@ -750,19 +997,18 @@ Cada item atrás de um bit novo de `GPUFV_FP32_KERNELS`, validado com
 
 ## 5. Ordem sugerida de execução
 
-1. **Medir** (seção 2).
-2. **Rápidos, bit a bit (1–2 dias):** P4, P5, P2a/2b, P7c/7d, P8
-   (`assignValues`, negação embutida, `add`/`negate` em 1 lançamento),
-   P9 (`sum(V)`, Courant combinados, `patchFlags_`), P14 (regex, memoização),
-   P6 (se os vetores de correção forem zero).
-3. **Médios, bit a bit:** P1 (se o passo 0 apontar latência), P3, P2c–2e,
-   P7a/7b, P10, P11a–c.
-4. **Grandes:** P12, P13, P11d, P15.
-5. **Com validação física/decisão do usuário:** P16, P17.
+**Substituída pela seção 0.4** (que usa os estágios medidos dos docs). A
+ordem original, feita sem os docs, punha P1 e P6 cedo; os docs mostraram que
+a GPU quase não fica ociosa (P1 rende pouco por enquanto) e que P6 não é bit a
+bit nesta malha.
 
 Cada passo com A/B (`ab_melt.sh`), `run_gpu_melt.sh 200` para s/passo e
-`run_all.sh` antes de commitar. A validação em GPU precisa rodar na máquina do
-usuário (WSL2 com a RTX 2000 Ada), que tem `reference/EB_3D_coarse_melt`.
+`run_all.sh` antes de commitar; compare por estágio (tabela de 10 passos), não
+só por s/passo, porque os clocks variam ±10 % entre execuções. Para mudanças
+tipo A/P, o critério é segundos por ms simulado e a checagem de 1 ms
+(`run_gpu_1ms.sh` + `compare_1ms.sh`). A validação em GPU precisa rodar na
+máquina do usuário (WSL2 com a RTX 2000 Ada), que tem
+`reference/EB_3D_coarse_melt`.
 
 ---
 
@@ -806,6 +1052,21 @@ usuário (WSL2 com a RTX 2000 Ada), que tem `reference/EB_3D_coarse_melt`.
   estruturado**: no layout de faces do blockMesh as 3 faces "+" de uma célula
   são consecutivas, então as leituras de coeficientes já são quase contíguas;
   ganho pequeno (diferente do GMG, P11d, onde os níveis têm layout próprio).
+  *Dos docs:* os autores estimam 3–6 ms para **armazenamento por direção**
+  das matrizes de T e do preditor α (fase 8, passo 4), com a ressalva do L2.
+  Minha leitura sugere a ponta baixa dessa faixa; medir com
+  `GPUFV_NO_BLOCK_SMOOTH=1` contra o padrão (o smoothSolver já tem o caminho
+  por direção) antes de investir.
+* **Varredura red-black fundida no GMG** (um kernel por varredura completa):
+  *dos docs*, implementada e mais lenta no EB_3D_coarse (o nível fino cabe no
+  L2); fica como opção para malhas maiores.
+* **Reuso da matriz de p_rgh e da hierarquia do GMG entre correctores**:
+  *dos docs*, medidos em ~1 ms e ~0,5 ms por passo e descartados.
+* **Checar a convergência a cada k iterações / no dispositivo**: *dos docs*,
+  testado no preditor α (v13), bit a bit e sem ganho com a GPU ocupada.
+* **AmgX em FP32** (`dFFI`): *dos docs*, ~10 % mais rápido por ciclo e não
+  convergiu a 1e-12; `dDFI` é recusado pelo AmgX 2.5 com CUDA ≥ 10.1.
+* **Tolerâncias 1e-9 para α e T**: *dos docs*, rejeitadas (+12 % de passos).
 * **Vários streams para concorrência**: os kernels de 365 mil células já
   ocupam os 24 SMs; o ganho ficaria nos kernels de contorno, que P10 e P1
   resolvem melhor.
