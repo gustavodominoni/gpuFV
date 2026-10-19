@@ -96,6 +96,22 @@ The ε loop runs ≈ 6 iterations per step; each T solve does about one PBiCGSta
 
 beamThermoSources alone: 3.04 → 1.24 ms/step. A single 10-step table's total varies by ±2 ms (the p_rgh solve mostly), so the gain is read per stage. Left in the loop: the T solve, ≈ 1.25 ms per one-iteration solve (start residual, DILU setup, syncs).
 
+### Item 5 and the 2026-10-18 proposals P2, P3, P4, P5, P7 (2026-10-19, type S)
+
+From the cloud session's `propostas/2026-10-18-propostas-velocidade-solver.md` (branch `ccr-f309f768-h5ylud`), the user approved P2, P3, P4, P5 and P7. All are type S: every written field is bitwise identical (`ab_melt.sh 40`, each bit alone and all together, and the off path against the 2026-10-16 binaries). One switch, `GPUFV_SPEEDUP` (`core/include/gpufv/Speedup.hpp`), default 31, 0 = the earlier path:
+
+| Bit | Proposal | Change |
+|---|---|---|
+| 1 | P2 alpha | No dead `alphaPhi2`/`alpha2` updates inside the sub-cycles, no `alpha10` copy for the first corrector; the predictor's flux written straight into `alphaPhi1`; flux updates, the ½-relaxation and `talphaPhi1` in place; `alpha2`, `alphaPhi2` and `rhoPhi` once, at the end (`alphaPredictorEnd`) |
+| 2 | P3 pressure | HbyA with constrainHbyA, phiHbyA (no reference), phi + (phig+flux)/rAUf, and U with its assignable patches each in one pass; `assignValues` in one copy/kernel; `p` and its gh term only when read (writes, get_field: `solverModule::updateDeferredFields`), unless p_rgh needs a reference |
+| 4 | P4 solvers | PBiCGStab's β, α, ω, PCG's β, α and the singularity test, and normFactor's average: one division by a one-thread kernel per iteration instead of one per cell |
+| 8 | P5 beam | `beamEpsilonUpdate`: zero increments and clamped equilibrium fractions without division; `beamMomentumSources`: DC of a zero mask as a host constant, zero gradAlpha without sqrt/division, r ≤ 0 without division |
+| 16 | P7 properties | `updateProperties` (37 FieldOps), `correctMixture` (12) and the running maxima in one pass each; `ddte1` only when read |
+
+The fusions use one new engine call, `Engine::fieldProgram` (`EngineProgram.cu`): a chain of elementwise FieldOps in one kernel, each value with the operation and rounding of the separate call (`__dadd_rn`/`__dmul_rn`/`__ddiv_rn`, so nothing is contracted across steps), stores into existing fields in place, optional patch masks.
+
+Measured (EB_3D_coarse melt restart, 200 steps, off/on alternated twice): 0.1027/0.1042 → 0.0981/0.0987 s/step, **−4.9%** (≈ −5 ms/step). Stage table (steady 10-step blocks), before → after: alpha update/interface 4.72 → 3.45, mixture/rhoPhi 0.51 → 0.14, properties/heat source 1.81 → 1.27, ε update 2.17 → 1.39–1.49, T solve 6.67 → 6.11–6.19, phi/U 3.48 → 2.97, p 0.33 → 0.02. H/HbyA and phiHbyA did not change measurably (the H gather and the flux dominate them). On a copy of the user's LasSim_1(test) run (1.044M cells, its own fvSolution, from t = 0.06, 47 steps, twice): 0.3384/0.3325 → 0.3056/0.3106 s/step, **≈ −8%**, the 30 written fields identical. `tests/run_all.sh` with the default (31): ALL PASSED. The proposal estimated 8–14 ms for these items; the rest of its estimate was in fusions not done here: P2c (the alphaPhi1 update inside MULES' last face pass), the laplacian's negation and the div source in pEqn (P8, 3f).
+
 Goal: on single-block structured meshes (EB_3D_coarse, LasSim_1), read fewer bytes per step. After Phase 7 the step is bound by memory traffic, not FP64 arithmetic: the p_rgh V-cycle runs at ~75% of the bus bandwidth, and most of the remaining kernels move geometry and addressing data they could compute.
 
 Milestone 1 (0.08 s/step, the full EB_3D_coarse tutorial in ~12 h) is the target; the user decided on 2026-10-13 to close Phase 7 (v19: FP32 default 3, safer FP32 MULES) and move here.

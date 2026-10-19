@@ -76,6 +76,17 @@ def test_dry_run_prints_and_executes_nothing(tmp_path, cfg, monkeypatch):
     assert not called
 
 
+def test_windows_launch_passes_the_script_to_bash(tmp_path, cfg):
+    # Start-Process joins -ArgumentList unquoted and wsl.exe gives the line
+    # after -- to the shell: the shell-quoted script must be one element
+    # after bash -l ("-lc","bash <script>" started an idle shell instead)
+    case = tmp_path / "runs" / "LasSim_1(test) it's"
+    argv, _ = la.launch_commands(case, cfg)
+    ps = argv[-1]
+    q = la.shlex.quote(str(case / "run.sh")).replace("'", "''")
+    assert f"'--','bash','-l','{q}' -WindowStyle Hidden" in ps and "-lc" not in ps
+
+
 def test_start_refused_while_another_run_uses_the_gpu(tmp_path, cfg, monkeypatch):
     src = make_case(tmp_path / "src")
     dest = tmp_path / "runs" / "r"

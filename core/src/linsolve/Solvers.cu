@@ -21,6 +21,7 @@
 
 #include "device/Cuda.hpp"
 #include "fv/FvMath.cuh"
+#include "gpufv/Speedup.hpp"
 #include "mesh/CellFaces.cuh"
 
 namespace gpufv
@@ -824,7 +825,10 @@ Performance pcg
     scalar* wA = hw.data();
     scalar* rA = hr.data();
 
-    enum { sRes = 2, sW, sWOld, sWApA, nS };
+    // With GPUFV_SPEEDUP bit 4: beta, alpha and the singularity test once
+    // per iteration by a one-thread kernel (the same quotients), not per cell
+    enum { sRes = 2, sW, sWOld, sWApA, sBetaNow, sAlphaNow, sSingular, nS };
+    const bool once = speedup(speedupSolverScalars);
     scalar* s = red.slots(nS, stream);
 
     const scalar normFactor =
@@ -852,6 +856,18 @@ Performance pcg
             red.sumProdTo(wA, rA, n, s + sW, stream);
 
             const bool first = p.nIterations == 0;
+            if (once && !first)
+            {
+                parallelFor
+                (
+                    1,
+                    [=] __device__ (const label)
+                    {
+                        s[sBetaNow] = s[sW]/s[sWOld];
+                    },
+                    stream
+                );
+            }
             parallelFor
             (
                 n,
@@ -863,7 +879,7 @@ Performance pcg
                     }
                     else
                     {
-                        const scalar beta = s[sW]/s[sWOld];
+                        const scalar beta = once ? s[sBetaNow] : s[sW]/s[sWOld];
                         pA[i] = fv::fmaOF(beta, pA[i], wA[i]);
                     }
                 },
@@ -873,18 +889,46 @@ Performance pcg
             Amul(A, pA, wA, stream);
             red.sumProdTo(wA, pA, n, s + sWApA, stream);
 
+            if (once)
+            {
+                parallelFor
+                (
+                    1,
+                    [=] __device__ (const label)
+                    {
+                        const scalar wApA = s[sWApA];
+                        const bool singular = ::fabs(wApA)/normFactor < vsmall_;
+                        s[sSingular] = singular ? 1 : 0;
+                        s[sAlphaNow] = singular ? 0 : s[sW]/wApA;
+                    },
+                    stream
+                );
+            }
+
             // Singular: OpenFOAM breaks before the update, so skip it
             parallelFor
             (
                 n,
                 [=] __device__ (const label i)
                 {
-                    const scalar wApA = s[sWApA];
-                    if (::fabs(wApA)/normFactor < vsmall_)
+                    scalar alpha;
+                    if (once)
                     {
-                        return;
+                        if (s[sSingular] != 0)
+                        {
+                            return;
+                        }
+                        alpha = s[sAlphaNow];
                     }
-                    const scalar alpha = s[sW]/wApA;
+                    else
+                    {
+                        const scalar wApA = s[sWApA];
+                        if (::fabs(wApA)/normFactor < vsmall_)
+                        {
+                            return;
+                        }
+                        alpha = s[sW]/wApA;
+                    }
                     psi[i] = fv::fmaOF(alpha, pA[i], psi[i]);
                     rA[i] = fv::fmaOF(-alpha, wA[i], rA[i]);
                 },
@@ -932,8 +976,15 @@ Performance pbicgstab
     scalar* rA = h3.data();
 
     // rA0rA, its previous value, rA0AyA, tAtA, tA & sA, the previous
-    // iteration's alpha and omega, sumMag(sA)
-    enum { sRes = 2, sR, sRPrev, sQ, sT, sP, sAlpha, sOmega, sSRes, nS };
+    // iteration's alpha and omega, sumMag(sA); with GPUFV_SPEEDUP bit 4 the
+    // iteration's beta, alpha and omega, divided once by a one-thread kernel
+    // (the same quotients) instead of once per cell
+    enum
+    {
+        sRes = 2, sR, sRPrev, sQ, sT, sP, sAlpha, sOmega, sSRes,
+        sBetaNow, sAlphaNow, sOmegaNow, nS
+    };
+    const bool once = speedup(speedupSolverScalars);
     scalar* s = red.slots(nS, stream);
 
     // The first rA0rA = gSumProd(rA0, rA) with rA0 = rA
@@ -986,6 +1037,18 @@ Performance pbicgstab
             }
             p.singular = false;
 
+            if (once && !first)
+            {
+                parallelFor
+                (
+                    1,
+                    [=] __device__ (const label)
+                    {
+                        s[sBetaNow] = (s[sR]/s[sRPrev])*(s[sAlpha]/s[sOmega]);
+                    },
+                    stream
+                );
+            }
             parallelFor
             (
                 n,
@@ -999,7 +1062,9 @@ Performance pbicgstab
                     {
                         const scalar omega = s[sOmega];
                         const scalar beta =
-                            (s[sR]/s[sRPrev])*(s[sAlpha]/omega);
+                            once
+                          ? s[sBetaNow]
+                          : (s[sR]/s[sRPrev])*(s[sAlpha]/omega);
                         pA[i] = fv::fmaOF
                         (
                             beta, fv::fmaOF(-omega, AyA[i], pA[i]), rA[i]
@@ -1013,12 +1078,24 @@ Performance pbicgstab
             Amul(A, yA, AyA, stream);
             red.sumProdTo(rA0, AyA, n, s + sQ, stream);
 
+            if (once)
+            {
+                parallelFor
+                (
+                    1,
+                    [=] __device__ (const label)
+                    {
+                        s[sAlphaNow] = s[sR]/s[sQ];
+                    },
+                    stream
+                );
+            }
             parallelFor
             (
                 n,
                 [=] __device__ (const label i)
                 {
-                    const scalar alpha = s[sR]/s[sQ];
+                    const scalar alpha = once ? s[sAlphaNow] : s[sR]/s[sQ];
                     sA[i] = fv::fmaOF(-alpha, AyA[i], rA[i]);
                 },
                 stream
@@ -1039,7 +1116,7 @@ Performance pbicgstab
                     n,
                     [=] __device__ (const label i)
                     {
-                        const scalar alpha = s[sR]/s[sQ];
+                        const scalar alpha = once ? s[sAlphaNow] : s[sR]/s[sQ];
                         psi[i] = fv::fmaOF(alpha, yA[i], psi[i]);
                     },
                     stream
@@ -1052,13 +1129,30 @@ Performance pbicgstab
             red.sumSqrTo(tA, n, s + sT, stream);
             red.sumProdTo(tA, sA, n, s + sP, stream);
 
+            if (once)
+            {
+                // This iteration's omega, and the scalars kept for the next
+                // iteration (read by no kernel of this one)
+                parallelFor
+                (
+                    1,
+                    [=] __device__ (const label)
+                    {
+                        s[sOmegaNow] = s[sP]/s[sT];
+                        s[sRPrev] = s[sR];
+                        s[sAlpha] = s[sAlphaNow];
+                        s[sOmega] = s[sOmegaNow];
+                    },
+                    stream
+                );
+            }
             parallelFor
             (
                 n,
                 [=] __device__ (const label i)
                 {
-                    const scalar alpha = s[sR]/s[sQ];
-                    const scalar omega = s[sP]/s[sT];
+                    const scalar alpha = once ? s[sAlphaNow] : s[sR]/s[sQ];
+                    const scalar omega = once ? s[sOmegaNow] : s[sP]/s[sT];
                     psi[i] += fv::fmaOF(alpha, yA[i], __dmul_rn(omega, zA[i]));
                     rA[i] = fv::fmaOF(-omega, tA[i], sA[i]);
                 },
@@ -1067,17 +1161,20 @@ Performance pbicgstab
 
             // Keep this iteration's scalars; then the residual and the next
             // iteration's rA0rA
-            parallelFor
-            (
-                1,
-                [=] __device__ (const label)
-                {
-                    s[sRPrev] = s[sR];
-                    s[sAlpha] = s[sR]/s[sQ];
-                    s[sOmega] = s[sP]/s[sT];
-                },
-                stream
-            );
+            if (!once)
+            {
+                parallelFor
+                (
+                    1,
+                    [=] __device__ (const label)
+                    {
+                        s[sRPrev] = s[sR];
+                        s[sAlpha] = s[sR]/s[sQ];
+                        s[sOmega] = s[sP]/s[sT];
+                    },
+                    stream
+                );
+            }
             red.sumMagTo(rA, n, s + sRes, stream);
             red.sumProdTo(rA0, rA, n, s + sR, stream);
 

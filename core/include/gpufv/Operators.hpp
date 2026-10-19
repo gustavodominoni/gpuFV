@@ -122,7 +122,8 @@ enum class FieldOp : std::int32_t
                        //   every operation rounded (no FMA)
     maximum,           //!< max(a, b), a and b scalars
     minimum,           //!< min(a, b), a and b scalars
-    maxUniform         //!< max(a, s), a scalar, s uniform
+    maxUniform,        //!< max(a, s), a scalar, s uniform
+    copy               //!< a (the values unchanged, as an assignment)
 };
 
 struct FieldOpCall
@@ -133,6 +134,42 @@ struct FieldOpCall
     const char* b = nullptr;
     const char* c = nullptr;
     scalar s = 1;
+};
+
+
+//- One step of a field program (Engine::fieldProgram): value result =
+//  op(a, b, c; s) with fieldOp's arithmetic and operand rules, for the
+//  elementwise operations (all but dev2Transpose, dev2TransposeCompat,
+//  dotInterpolate and mag). An operand names the value
+//  of an earlier step or else an engine field (its values before the
+//  program). With store, the value is also written to the field store
+//  (created on first use, as fieldOp's result; it may be a field the
+//  program reads: each value is read before it is overwritten).
+struct FieldProgramStep
+{
+    FieldOp op = FieldOp::scale;
+    const char* result = nullptr;
+    const char* a = nullptr;
+    const char* b = nullptr;
+    const char* c = nullptr;
+    scalar s = 1;
+
+    const char* store = nullptr;     //!< field to write the value to, or null
+    bool storeInternal = true;       //!< write the internal values
+    //- Write the boundary values of the patches with patchMask[patch] != 0
+    //  only (assignValues' masks); null: all boundary values
+    const std::int8_t* patchMask = nullptr;
+};
+
+//- A chain of elementwise field operations evaluated in one pass, per
+//  value with the operations and roundings of the separate fieldOp calls
+//  (the same bits). All fields are of one location (vol or surface); the
+//  steps run per component of the widest value, scalar values broadcast
+//  as in fieldOp. Stores run in step order after the steps.
+struct FieldProgramCall
+{
+    const FieldProgramStep* steps = nullptr;
+    int nSteps = 0;
 };
 
 

@@ -43,6 +43,7 @@ Description
 #include "fvc.H"
 
 #include "gpufv/Error.hpp"
+#include "gpufv/Speedup.hpp"
 
 #include "fieldAdapter.H"
 #include "schemesAdapter.H"
@@ -53,6 +54,8 @@ Description
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -80,6 +83,71 @@ struct phaseProps
     word name;
     scalar rho = 0;
     scalar nu = 0;
+};
+
+
+//- A chain of FieldOps for Engine::fieldProgram (one pass, the same bits
+//  as the separate calls): op() adds a step, store() writes the last
+//  step's value to a field, run() evaluates
+class fieldProgram
+{
+    std::vector<gpufv::FieldProgramStep> steps_;
+    std::deque<std::string> names_;
+
+public:
+
+    //- A name owned by the program (for names built at run time)
+    const char* name(std::string s)
+    {
+        names_.push_back(std::move(s));
+        return names_.back().c_str();
+    }
+
+    fieldProgram& op
+    (
+        const gpufv::FieldOp o,
+        const char* result,
+        const char* a,
+        const char* b = nullptr,
+        const char* c = nullptr,
+        const scalar s = 1
+    )
+    {
+        gpufv::FieldProgramStep st;
+        st.op = o;
+        st.result = result;
+        st.a = a;
+        st.b = b;
+        st.c = c;
+        st.s = s;
+        steps_.push_back(st);
+        return *this;
+    }
+
+    //- Write the last step's value to field (null: the field named as the
+    //  value), its internal values if internal, the boundary values of the
+    //  patches in patchMask (null: all)
+    fieldProgram& store
+    (
+        const char* field = nullptr,
+        const bool internal = true,
+        const std::int8_t* patchMask = nullptr
+    )
+    {
+        gpufv::FieldProgramStep& st = steps_.back();
+        st.store = field ? field : st.result;
+        st.storeInternal = internal;
+        st.patchMask = patchMask;
+        return *this;
+    }
+
+    void run(gpufv::Engine& engine)
+    {
+        gpufv::FieldProgramCall c;
+        c.steps = steps_.data();
+        c.nSteps = int(steps_.size());
+        engine.fieldProgram(c);
+    }
 };
 
 
@@ -140,6 +208,20 @@ protected:
         //- Scheme entries a derived solver hard-wires, uploaded with the
         //  case's by initialize() (beamWeldFoam's metal-B upwind)
         std::vector<gpufv::SchemeEntry> extraSchemes_;
+
+    // GPUFV_SPEEDUP (gpufv/Speedup.hpp): the same results, fewer passes
+
+        //- Bit 1: the alpha step's dead updates skipped, its flux updates
+        //  in place, alphaPhi2 and rhoPhi at the end in one pass
+        const bool fusedAlpha_ = gpufv::speedup(gpufv::speedupAlpha);
+
+        //- Bit 2: the pressure corrector's chains in fused passes; p (and
+        //  its gh term) only when read (updateDeferredFields), unless
+        //  p_rgh needs a reference (p is read then)
+        const bool fusedPressure_ = gpufv::speedup(gpufv::speedupPressure);
+
+        //- p and its gh term are not computed for the current state
+        bool pStale_ = false;
 
     // Engine fields
 
@@ -351,6 +433,10 @@ protected:
         //- twoPhaseSolver::alphaSolve with time step deltaT
         void alphaSolve(scalar deltaT, bool lastSubCycle = true);
 
+        //- GPUFV_SPEEDUP bit 1: the end of the alpha step in one pass:
+        //  alpha2, alphaPhi1 = flux, alphaPhi2 = phi - flux and rhoPhi
+        void alphaPredictorEnd(const char* flux);
+
         //- The terms of correctPressure that are the same in every
         //  corrector of a step (phig, rhorAUf*ddtCorr, the gh term of p)
         void pressureStepConstants();
@@ -400,6 +486,14 @@ protected:
         virtual void mixtureCorrections()
         {}
 
+        //- mixtureCorrections reads correctMixture's intermediate fields
+        //  limitedAlpha1, (1-la)*rho2 and (1-la)*rho2*nu2 (metal B): the
+        //  fused correctMixture (GPUFV_SPEEDUP bit 16) stores them then
+        virtual bool mixtureIntermediates() const
+        {
+            return false;
+        }
+
 
 public:
 
@@ -436,6 +530,8 @@ public:
     void prePredictor() override;
 
     void momentumPredictor() override;
+
+    void updateDeferredFields() override;
 
     void pressureCorrector() override
     {
@@ -915,6 +1011,42 @@ void incompressibleVoFSolver::correctMixture()
     const scalar r1 = phase1_.rho;
     const scalar r2 = phase2_.rho;
 
+    // GPUFV_SPEEDUP bit 16: the operations below in one pass, rho, nu.num
+    // (read as mu) and nu stored, and the intermediates mixtureCorrections
+    // reads if it does
+    if (gpufv::speedup(gpufv::speedupProperties))
+    {
+        const bool inter = mixtureIntermediates();
+        fieldProgram p;
+        p.op(FieldOp::scale, "alpha1*rho1", a1, nullptr, nullptr, r1)
+         .op(FieldOp::scale, "alpha2*rho2", a2, nullptr, nullptr, r2)
+         .op(FieldOp::add, "rho", "alpha1*rho1", "alpha2*rho2").store()
+         .op(FieldOp::clamp01, "limitedAlpha1", a1);
+        if (inter)
+        {
+            p.store();
+        }
+        p.op(FieldOp::oneMinus, "1-limitedAlpha1", "limitedAlpha1")
+         .op(FieldOp::scale, "la*rho1", "limitedAlpha1", nullptr, nullptr, r1)
+         .op(FieldOp::scale, "la*rho1*nu1", "la*rho1", nullptr, nullptr, phase1_.nu)
+         .op(FieldOp::scale, "(1-la)*rho2", "1-limitedAlpha1", nullptr, nullptr, r2);
+        if (inter)
+        {
+            p.store();
+        }
+        p.op(FieldOp::scale, "(1-la)*rho2*nu2", "(1-la)*rho2", nullptr, nullptr,
+            phase2_.nu);
+        if (inter)
+        {
+            p.store();
+        }
+        p.op(FieldOp::add, "nu.num", "la*rho1*nu1", "(1-la)*rho2*nu2").store()
+         .op(FieldOp::add, "nu.den", "la*rho1", "(1-la)*rho2")
+         .op(FieldOp::divide, "nu", "nu.num", "nu.den").store()
+         .run(engine_);
+        return;
+    }
+
     // rho = alpha1*rho1 + alpha2*rho2
     op(FieldOp::scale, "alpha1*rho1", a1, nullptr, nullptr, r1);
     op(FieldOp::scale, "alpha2*rho2", a2, nullptr, nullptr, r2);
@@ -1003,12 +1135,16 @@ void incompressibleVoFSolver::prePredictor()
     mark("alpha predictor");
     correctMixture();
 
-    // rhoPhi = alphaPhi1*rho1 + alphaPhi2*rho2
-    op(FieldOp::scale, "alphaPhi1*rho1", "alphaPhi1", nullptr, nullptr,
-        phase1_.rho);
-    op(FieldOp::scale, "alphaPhi2*rho2", "alphaPhi2", nullptr, nullptr,
-        phase2_.rho);
-    op(FieldOp::add, "rhoPhi", "alphaPhi1*rho1", "alphaPhi2*rho2");
+    // rhoPhi = alphaPhi1*rho1 + alphaPhi2*rho2 (with GPUFV_SPEEDUP bit 1
+    // in alphaPredictor's last pass)
+    if (!fusedAlpha_)
+    {
+        op(FieldOp::scale, "alphaPhi1*rho1", "alphaPhi1", nullptr, nullptr,
+            phase1_.rho);
+        op(FieldOp::scale, "alphaPhi2*rho2", "alphaPhi2", nullptr, nullptr,
+            phase2_.rho);
+        op(FieldOp::add, "rhoPhi", "alphaPhi1*rho1", "alphaPhi2*rho2");
+    }
 
     // A derived solver's corrections; then the first step's old rho is the
     // corrected one (its first oldTime() is in the momentum equation)
@@ -1022,6 +1158,31 @@ void incompressibleVoFSolver::prePredictor()
 }
 
 
+void incompressibleVoFSolver::alphaPredictorEnd(const char* flux)
+{
+    using gpufv::FieldOp;
+
+    // alpha2 = 1 - alpha1 of the final alpha1 (the sub-cycles' updates of
+    // alpha2 are overwritten unread: alpha2 is read after the alpha step)
+    op(FieldOp::oneMinus, alpha2Name_.c_str(), alpha1Name_.c_str());
+
+    // alphaPhi1 = flux; alphaPhi2 = phi - flux; rhoPhi = alphaPhi1*rho1 +
+    // alphaPhi2*rho2 in one pass
+    fieldProgram p;
+    if (std::strcmp(flux, "alphaPhi1") != 0)
+    {
+        p.op(FieldOp::copy, "alphaPhi1", flux).store();
+    }
+    p.op(FieldOp::subtract, "alphaPhi2", "phi", flux).store()
+     .op(FieldOp::scale, "alphaPhi1*rho1", "alphaPhi1", nullptr, nullptr,
+        phase1_.rho)
+     .op(FieldOp::scale, "alphaPhi2*rho2", "alphaPhi2", nullptr, nullptr,
+        phase2_.rho)
+     .op(FieldOp::add, "rhoPhi", "alphaPhi1*rho1", "alphaPhi2*rho2").store()
+     .run(engine_);
+}
+
+
 void incompressibleVoFSolver::alphaPredictor()
 {
     using gpufv::FieldOp;
@@ -1029,6 +1190,10 @@ void incompressibleVoFSolver::alphaPredictor()
     if (nAlphaSubCycles_ == 1)
     {
         alphaSolve(runTime_.deltaTValue());
+        if (fusedAlpha_)
+        {
+            alphaPredictorEnd("alphaPhi1");
+        }
         return;
     }
 
@@ -1054,15 +1219,31 @@ void incompressibleVoFSolver::alphaPredictor()
         alphaSolve(subDeltaT, i == nAlphaSubCycles_ - 1);
 
         // talphaPhi1 += (runTime.deltaT()/totalDeltaT)*alphaPhi1
-        op(FieldOp::scale, "w*alphaPhi1", "alphaPhi1", nullptr, nullptr, w);
-        op(FieldOp::add, "talphaPhi1.new", "talphaPhi1", "w*alphaPhi1");
-        assign(id("talphaPhi1"), "talphaPhi1.new");
+        if (fusedAlpha_)
+        {
+            fieldProgram()
+                .op(FieldOp::scale, "w*alphaPhi1", "alphaPhi1", nullptr, nullptr, w)
+                .op(FieldOp::add, "talphaPhi1", "talphaPhi1", "w*alphaPhi1")
+                .store()
+                .run(engine_);
+        }
+        else
+        {
+            op(FieldOp::scale, "w*alphaPhi1", "alphaPhi1", nullptr, nullptr, w);
+            op(FieldOp::add, "talphaPhi1.new", "talphaPhi1", "w*alphaPhi1");
+            assign(id("talphaPhi1"), "talphaPhi1.new");
+        }
     }
 
     engine_.setDeltaT(totalDeltaT, runTime_.deltaT0Value());
     assign(alpha10_, "alpha1.n");
 
     // alphaPhi1 = talphaPhi1; alphaPhi2 = phi - talphaPhi1
+    if (fusedAlpha_)
+    {
+        alphaPredictorEnd("talphaPhi1");
+        return;
+    }
     assign(alphaPhi1_, "talphaPhi1");
     op(FieldOp::subtract, "alphaPhi2", "phi", "talphaPhi1");
 }
@@ -1089,13 +1270,29 @@ void incompressibleVoFSolver::alphaSolve
         const gpufv::SolveResult r = engine_.solve(eqn, alpha1Final_.c_str());
         printSolverPerformance(Info, r);
         printVolumeFraction();
-        engine_.matrixField(eqn, gpufv::MatrixField::flux, "alphaPhi1UD");
+        if (fusedAlpha_)
+        {
+            // The flux straight into alphaPhi1 (no operand of the flux)
+            engine_.matrixField(eqn, gpufv::MatrixField::flux, "alphaPhi1");
+        }
+        else
+        {
+            engine_.matrixField(eqn, gpufv::MatrixField::flux, "alphaPhi1UD");
+        }
         engine_.destroyMatrix(eqn);
-        assign(alphaPhi1_, "alphaPhi1UD");
+        if (!fusedAlpha_)
+        {
+            assign(alphaPhi1_, "alphaPhi1UD");
+        }
     }
     mark("alpha: MULESCorr predictor");
-    op(FieldOp::oneMinus, a2, a1);
-    op(FieldOp::subtract, "alphaPhi2", "phi", "alphaPhi1");
+    // GPUFV_SPEEDUP bit 1: alpha2 and alphaPhi2 are read only after the
+    // alpha step (alphaPredictorEnd computes them from the final values)
+    if (!fusedAlpha_)
+    {
+        op(FieldOp::oneMinus, a2, a1);
+        op(FieldOp::subtract, "alphaPhi2", "phi", "alphaPhi1");
+    }
 
     // interfaceProperties' K is read only after the sub-cycles (surface
     // tension), so only the last calculateK's K is computed; nHatf (and
@@ -1122,7 +1319,12 @@ void incompressibleVoFSolver::alphaSolve
         ic.corrBase = "alphaPhi1";
         engine_.interfaceCompression(ic);
 
-        op(FieldOp::scale, "alpha10", a1);
+        // alpha10 = alpha1, read only by the relaxation of correctors >= 1
+        // (with GPUFV_SPEEDUP bit 1 not copied for the first)
+        if (aCorr > 0 || !fusedAlpha_)
+        {
+            op(FieldOp::scale, "alpha10", a1);
+        }
 
         gpufv::MulesCall mc;
         mc.psi = a1;
@@ -1138,32 +1340,64 @@ void incompressibleVoFSolver::alphaSolve
         engine_.evaluateBoundaries(alpha1_);
         mark("alpha: MULES");
 
-        if (aCorr == 0)
+        if (fusedAlpha_)
         {
-            op(FieldOp::add, "alphaPhi1.new", "alphaPhi1", "alphaPhi1Corr");
+            // The same operations in one pass each, alpha1 and alphaPhi1
+            // written in place
+            if (aCorr == 0)
+            {
+                fieldProgram()
+                    .op(FieldOp::add, "alphaPhi1", "alphaPhi1", "alphaPhi1Corr")
+                    .store()
+                    .run(engine_);
+            }
+            else
+            {
+                fieldProgram()
+                    .op(FieldOp::scale, "0.5*alpha1", a1, nullptr, nullptr, 0.5)
+                    .op(FieldOp::scale, "0.5*alpha10", "alpha10", nullptr, nullptr, 0.5)
+                    .op(FieldOp::add, "alpha1.relaxed", "0.5*alpha1", "0.5*alpha10")
+                    .store(a1)
+                    .run(engine_);
+                engine_.evaluateBoundaries(alpha1_);
+
+                fieldProgram()
+                    .op(FieldOp::scale, "0.5*alphaPhi1Corr", "alphaPhi1Corr",
+                        nullptr, nullptr, 0.5)
+                    .op(FieldOp::add, "alphaPhi1", "alphaPhi1", "0.5*alphaPhi1Corr")
+                    .store()
+                    .run(engine_);
+            }
         }
         else
         {
-            // alpha1 = 0.5*alpha1 + 0.5*alpha10: the boundary values come
-            // out as the evaluated conditions (inletOutlet's assignment
-            // blends with refValue on inflow faces)
-            op(FieldOp::scale, "0.5*alpha1", a1, nullptr, nullptr, 0.5);
-            op(FieldOp::scale, "0.5*alpha10", "alpha10", nullptr, nullptr, 0.5);
-            op(FieldOp::add, "alpha1.relaxed", "0.5*alpha1", "0.5*alpha10");
-            engine_.assignValues
-            (
-                alpha1_, id("alpha1.relaxed"), true, nullptr
-            );
-            engine_.evaluateBoundaries(alpha1_);
+            if (aCorr == 0)
+            {
+                op(FieldOp::add, "alphaPhi1.new", "alphaPhi1", "alphaPhi1Corr");
+            }
+            else
+            {
+                // alpha1 = 0.5*alpha1 + 0.5*alpha10: the boundary values come
+                // out as the evaluated conditions (inletOutlet's assignment
+                // blends with refValue on inflow faces)
+                op(FieldOp::scale, "0.5*alpha1", a1, nullptr, nullptr, 0.5);
+                op(FieldOp::scale, "0.5*alpha10", "alpha10", nullptr, nullptr, 0.5);
+                op(FieldOp::add, "alpha1.relaxed", "0.5*alpha1", "0.5*alpha10");
+                engine_.assignValues
+                (
+                    alpha1_, id("alpha1.relaxed"), true, nullptr
+                );
+                engine_.evaluateBoundaries(alpha1_);
 
-            op(FieldOp::scale, "0.5*alphaPhi1Corr", "alphaPhi1Corr", nullptr,
-                nullptr, 0.5);
-            op(FieldOp::add, "alphaPhi1.new", "alphaPhi1", "0.5*alphaPhi1Corr");
+                op(FieldOp::scale, "0.5*alphaPhi1Corr", "alphaPhi1Corr", nullptr,
+                    nullptr, 0.5);
+                op(FieldOp::add, "alphaPhi1.new", "alphaPhi1", "0.5*alphaPhi1Corr");
+            }
+            assign(alphaPhi1_, "alphaPhi1.new");
+
+            op(FieldOp::oneMinus, a2, a1);
+            op(FieldOp::subtract, "alphaPhi2", "phi", "alphaPhi1");
         }
-        assign(alphaPhi1_, "alphaPhi1.new");
-
-        op(FieldOp::oneMinus, a2, a1);
-        op(FieldOp::subtract, "alphaPhi2", "phi", "alphaPhi1");
 
         // The last corrector's nHatf, gradAlpha and K are read only after
         // the last sub-cycle (the next sub-cycle recomputes them before any
@@ -1279,9 +1513,36 @@ void incompressibleVoFSolver::pressureStepConstants()
     op(FieldOp::multiply, "phig.2", "rAUf", "phig.1");
     op(FieldOp::multiply, "phig", "magSf", "phig.2");
 
-    // The gh term of p = p_rgh + rho*gh
+    // The gh term of p = p_rgh + rho*gh; with GPUFV_SPEEDUP bit 2 (and no
+    // reference) only when p is read: rho, gh (and rhok) do not change
+    // until the next step, so it is the same then
+    if (fusedPressure_ && !needReference_)
+    {
+        pStale_ = true;
+        return;
+    }
     op(FieldOp::multiply, "rho*gh", "rho", "gh");
     pressureGh_ = pressureGh();
+}
+
+
+void incompressibleVoFSolver::updateDeferredFields()
+{
+    using gpufv::FieldOp;
+
+    if (!pStale_)
+    {
+        return;
+    }
+    // p == p_rgh + rho*gh as the last corrector would have set it (p_rgh
+    // and the gh term are unchanged since)
+    op(FieldOp::multiply, "rho*gh", "rho", "gh");
+    pressureGh_ = pressureGh();
+    fieldProgram()
+        .op(FieldOp::add, "p", "p_rgh", pressureGh_)
+        .store(engine_.fieldName(p_))
+        .run(engine_);
+    pStale_ = false;
 }
 
 
@@ -1292,26 +1553,54 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     using gpufv::FieldOp;
     using gpufv::MatrixField;
 
+    // GPUFV_SPEEDUP bit 2: the chains below in fused passes (fieldProgram)
+    const bool fused = fusedPressure_;
+    const char* Uname = engine_.fieldName(U_);
+
     // HbyA = constrainHbyA(rAU*UEqn.H(), U, p_rgh)
     engine_.matrixField(UEqn_, MatrixField::H, "H(U)");
-    op(FieldOp::multiply, "HbyA", "rAU", "H(U)");
-    engine_.assignValues(id("HbyA"), U_, false, UNotAssignable_.data());
+    if (fused)
+    {
+        fieldProgram()
+            .op(FieldOp::multiply, "HbyA", "rAU", "H(U)").store()
+            .op(FieldOp::copy, "HbyA.U", Uname)
+            .store("HbyA", false, UNotAssignable_.data())
+            .run(engine_);
+    }
+    else
+    {
+        op(FieldOp::multiply, "HbyA", "rAU", "H(U)");
+        engine_.assignValues(id("HbyA"), U_, false, UNotAssignable_.data());
+    }
     mark("p_rgh: H, HbyA");
 
     // phiHbyA = flux(HbyA) + interpolate(rho*rAU)*ddtCorr(U, phi)
-    // (rhorAUf*ddtCorr from pressureStepConstants)
+    // (rhorAUf*ddtCorr from pressureStepConstants); phiHbyA += phig (phig
+    // from pressureStepConstants); adjustPhi in between
     fvc(Fvc::flux, "flux(HbyA)", "HbyA");
-    const int phiHbyA0 =
-        op(FieldOp::add, "phiHbyA.0", "flux(HbyA)", "rhorAUf*ddtCorr");
-
-    if (needReference_)
+    int phiHbyA = -1;
+    if (fused && !needReference_)
     {
-        engine_.adjustPhi(phiHbyA0, UFixedForAdjust_.data());
+        fieldProgram()
+            .op(FieldOp::add, "phiHbyA.0", "flux(HbyA)", "rhorAUf*ddtCorr")
+            .op(FieldOp::add, "phiHbyA", "phiHbyA.0", "phig").store()
+            .run(engine_);
+        phiHbyA = id("phiHbyA");
+        mark("p_rgh: phiHbyA, ddtCorr");
     }
-    mark("p_rgh: phiHbyA, ddtCorr");
+    else
+    {
+        const int phiHbyA0 =
+            op(FieldOp::add, "phiHbyA.0", "flux(HbyA)", "rhorAUf*ddtCorr");
 
-    // phiHbyA += phig (phig from pressureStepConstants)
-    const int phiHbyA = op(FieldOp::add, "phiHbyA", "phiHbyA.0", "phig");
+        if (needReference_)
+        {
+            engine_.adjustPhi(phiHbyA0, UFixedForAdjust_.data());
+        }
+        mark("p_rgh: phiHbyA, ddtCorr");
+
+        phiHbyA = op(FieldOp::add, "phiHbyA", "phiHbyA.0", "phig");
+    }
 
     // constrainPressure(p_rgh, U, phiHbyA, rAUf)
     engine_.constrainPressure(p_rgh_, U_, phiHbyA, id("rAUf"));
@@ -1338,18 +1627,39 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     printSolverPerformance(Info, r);
 
     // phi = phiHbyA + p_rghEqn.flux()
+    // U = HbyA + rAU*reconstruct((phig + p_rghEqn.flux())/rAUf)
     engine_.matrixField(pEqn, MatrixField::flux, "p_rghEqn.flux()");
     engine_.destroyMatrix(pEqn);
-    op(FieldOp::add, "phi.new", "phiHbyA", "p_rghEqn.flux()");
-    assign(phi_, "phi.new");
+    if (fused)
+    {
+        // phi written in place (it is no operand); U's internal values and
+        // assignable patches, as the assignment
+        fieldProgram()
+            .op(FieldOp::add, "phi", "phiHbyA", "p_rghEqn.flux()")
+            .store(engine_.fieldName(phi_))
+            .op(FieldOp::add, "phig+flux", "phig", "p_rghEqn.flux()")
+            .op(FieldOp::divide, "(phig+flux)/rAUf", "phig+flux", "rAUf")
+            .store()
+            .run(engine_);
+        fvc(Fvc::reconstruct, "reconstruct", "(phig+flux)/rAUf");
+        fieldProgram()
+            .op(FieldOp::multiply, "rAU*reconstruct", "rAU", "reconstruct")
+            .op(FieldOp::add, "U.new", "HbyA", "rAU*reconstruct")
+            .store(Uname, true, UAssignable_.data())
+            .run(engine_);
+    }
+    else
+    {
+        op(FieldOp::add, "phi.new", "phiHbyA", "p_rghEqn.flux()");
+        assign(phi_, "phi.new");
 
-    // U = HbyA + rAU*reconstruct((phig + p_rghEqn.flux())/rAUf)
-    op(FieldOp::add, "phig+flux", "phig", "p_rghEqn.flux()");
-    op(FieldOp::divide, "(phig+flux)/rAUf", "phig+flux", "rAUf");
-    fvc(Fvc::reconstruct, "reconstruct", "(phig+flux)/rAUf");
-    op(FieldOp::multiply, "rAU*reconstruct", "rAU", "reconstruct");
-    op(FieldOp::add, "U.new", "HbyA", "rAU*reconstruct");
-    engine_.assignValues(U_, id("U.new"), true, UAssignable_.data());
+        op(FieldOp::add, "phig+flux", "phig", "p_rghEqn.flux()");
+        op(FieldOp::divide, "(phig+flux)/rAUf", "phig+flux", "rAUf");
+        fvc(Fvc::reconstruct, "reconstruct", "(phig+flux)/rAUf");
+        op(FieldOp::multiply, "rAU*reconstruct", "rAU", "reconstruct");
+        op(FieldOp::add, "U.new", "HbyA", "rAU*reconstruct");
+        engine_.assignValues(U_, id("U.new"), true, UAssignable_.data());
+    }
     engine_.evaluateBoundaries(U_);
     mark("p_rgh: phi, U");
 
@@ -1373,7 +1683,14 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
     }
     mark("p_rgh: continuity errors");
 
-    // p == p_rgh + rho*gh (the gh term from pressureStepConstants)
+    // p == p_rgh + rho*gh (the gh term from pressureStepConstants); with
+    // GPUFV_SPEEDUP bit 2 when read (updateDeferredFields: p is no operand
+    // of the step without a reference)
+    if (pStale_)
+    {
+        mark("p_rgh: p");
+        return;
+    }
     const char* gh = pressureGh_;
     op(FieldOp::add, "p.new", "p_rgh", gh);
     assign(p_, "p.new");

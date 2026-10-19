@@ -1611,6 +1611,7 @@ void Session::timeStep()
     writingThisStep_ = false;
     if (writing)
     {
+        solver_->updateDeferredFields();
         syncFieldsToHost();
     }
     if (forceWrite && !runTime.writeTime())
@@ -1715,6 +1716,10 @@ void Session::writeNow()
         solver_->prepareWrite();
         engine_->synchronize();
         diagnosticsTimeIndex_ = runTime_->timeIndex();
+    }
+    if (solver_.valid())
+    {
+        solver_->updateDeferredFields();
     }
     syncFieldsToHost();
     runTime_->writeNow();
@@ -2413,6 +2418,12 @@ void Session::getField
                 "get_field " + name + ": expected " + std::to_string(expected)
               + " values, got " + std::to_string(n)
             );
+        }
+        // Fields the solver computes only when read (p, ddte1 with
+        // GPUFV_SPEEDUP)
+        if (solver_.valid())
+        {
+            solver_->updateDeferredFields();
         }
         gpufv::FieldOutView out;
         out.internal = values;
