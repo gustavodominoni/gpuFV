@@ -52,6 +52,9 @@ step "1-D Stefan problem, foamRun and GPU vs the exact solution (Phase 6)" \
     bash "$GPUFV_ROOT/tests/run_stefan.sh"
 step "Metal B: GPU from t = 0, 60 steps vs the CPU reference; speed-ups off vs on (Phase 9)" \
     bash "$GPUFV_ROOT/tools/metalB_reference/check_from0.sh" 60
+step "Metal B: GPU step vs the CPU reference from a 1 ms melting state, tight solvers (Phase 9)" \
+    env TIGHT=1 bash "$GPUFV_ROOT/tools/metalB_reference/check_restart.sh" \
+    "$GPUFV_ROOT/reference/EB_3D_coarse_dissimilar_0.001" 0.001 1
 step "Isolation" \
     "$GPUFV_ROOT/scripts/check_isolation.sh"
 

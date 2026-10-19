@@ -14,7 +14,8 @@
 //   8  P5 beam kernels: exact shortcuts that skip divisions, sqrt and exp
 //      where their result is known (signed zeros, clamps)
 //  16  P7 properties: updateProperties, correctMixture and the running
-//      maxima in one pass each, ddte1 only when read
+//      maxima in one pass each, ddte1 only when read; metal B's chains
+//      (transport, fractions, density, surface tension) likewise
 //
 // Read once per process.
 

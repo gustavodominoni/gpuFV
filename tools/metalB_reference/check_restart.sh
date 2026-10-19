@@ -6,8 +6,11 @@
 # (GPUFV_METALB_WRITE=1 writes the same fields), from the same files.
 # The runs stop at the next multiple of [steps] in the absolute time index
 # (stopAt nextWrite), the same step on both. Gate: 1e-6 of the field's
-# scale for the phase fractions, T, epsilon1 and p_rgh; every other field,
-# the intermediate ones included, is reported.
+# scale for the phase fractions, T, epsilon1 and p_rgh, and the same
+# epsilon-loop iteration counts; every other field, the intermediate ones
+# included, is reported. The CPU reference is built (build.sh) when this
+# tree has none. tests/run_all.sh runs it with TIGHT=1 for one step from
+# reference/EB_3D_coarse_dissimilar_0.001 (melting, evaporation, Marangoni).
 #
 #   tools/metalB_reference/check_restart.sh <case> <time> [steps]
 set -euo pipefail
@@ -22,6 +25,8 @@ start="${2:?start time}"
 steps="${3:-5}"
 w="$GPUFV_ROOT/build/metalB_restart"
 [ -d "$case/$start" ] || { echo "check_restart: $case/$start not found"; exit 1; }
+[ -f "$GPUFV_LIBBIN/libbeamWeldFoamMetalB.so" ] \
+    || bash "$GPUFV_ROOT/tools/metalB_reference/build.sh"
 
 rm -rf "$w"
 for d in cpu gpu; do
@@ -77,6 +82,14 @@ for d in cpu gpu; do
     log=$(ls "$w/$d"/log.* | head -1)
     echo "$d: $(grep -m1 -E 'Correcting epsilon1' "$log" || true)"
 done
+epsCounts()  # the epsilon-loop iteration count of every step of a log
+{
+    grep -E 'Correcting epsilon1' "$1" | awk '{printf "%s ", $3}'
+}
+ec=$(epsCounts "$w/cpu/log.foamRun"); eg=$(epsCounts "$w/gpu/log.gpuFVRun")
+echo "epsilon-loop iterations per step: CPU $ec| GPU $eg"
+[ -n "$ec" ] && [ "$ec" = "$eg" ] \
+    || { echo "check_restart: epsilon-loop iteration counts differ"; exit 1; }
 
 tc=$(cd "$w/cpu" && ls -d [0-9]* | sort -g | tail -1)
 tg=$(cd "$w/gpu" && ls -d [0-9]* | sort -g | tail -1)

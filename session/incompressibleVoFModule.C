@@ -1123,7 +1123,8 @@ void incompressibleVoFSolver::prePredictor()
         engine_.setDeltaT(runTime_.deltaTValue(), runTime_.deltaT0Value());
         // rho's old time exists from the second step on (the assignment
         // in mixture.correct() stores it); in the first step it is created
-        // after the alpha step, as a copy of the current rho
+        // after the alpha step and mixtureCorrections, as a copy of the
+        // current rho
         if (rho0Set_)
         {
             engine_.assignField(rho0_, rho_);
