@@ -94,6 +94,6 @@ def test_monitor_on_a_growing_log(tmp_path, cfg, fix):
 def test_unsupported_files(tmp_path, cfg):
     c = make_case(tmp_path / "runs", "two_metals")
     assert cs.unsupported_files(c, cfg) == []
+    # phase9-metalB: gpuFV supports the second metal, so no warning
     (c / "constant" / "physicalProperties.metalB").write_text("rho 7800;\n")
-    (msg,) = cs.unsupported_files(c, cfg)
-    assert "physicalProperties.metalB" in msg and "one metal" in msg
+    assert cs.unsupported_files(c, cfg) == []

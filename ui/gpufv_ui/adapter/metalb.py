@@ -1,5 +1,6 @@
 """beamWeldFoam's optional second metal, "metal B" (the user's fork,
-gustavodominoni/beamWeldFoam PR #4; gpuFV does not support it yet).
+gustavodominoni/beamWeldFoam PR #4; ported in gpuFV's phase9-metalB branch,
+session/beamWeldFoamMetalB.H, which reads the same entries).
 
 The solver enables it when constant/physicalProperties.metalB exists, and
 then reads the field alpha.metalB (metal B's volume fraction, MUST_READ) at
@@ -198,14 +199,23 @@ def options(b: dict[str, float | None], a_iface: dict[str, float | None], sigma_
 
 
 def checks(b: dict[str, float | None], a_iface: dict[str, float | None], *, sigma_a_number: bool,
-           sigma_given: bool, alpha_ok: bool, start: str) -> list[Derived]:
+           sigma_given: bool, alpha_ok: bool, start: str, rho_a: float | None = None) -> list[Derived]:
     """Metal B's checks and derived values; b holds metal B's values
-    (pending edits included, None when absent)."""
+    (pending edits included, None when absent), rho_a metal A's density."""
     out: list[Derived] = []
     missing = [k for k in REQUIRED if b.get(k) is None]
     if missing:
         out.append(Derived("Metal B", "missing " + ", ".join(missing), "crit",
                            "beamWeldFoam stops: these entries of physicalProperties.metalB have no default."))
+    # gpuFV stops unless both densities and molar masses are positive (the
+    # mole fraction of Raoult's law is then in [0, 1])
+    mm_b = b.get("Mm") if b.get("Mm") is not None else a_iface.get("Mm")
+    bad = [name for name, v in (("rho (metal B)", b.get("rho")), ("rho (metal A)", rho_a),
+                                ("Mm (metal B)", mm_b), ("Mm (metal A)", a_iface.get("Mm")))
+           if v is not None and not v > 0]
+    if bad:
+        out.append(Derived("Metal B", "not positive: " + ", ".join(bad), "crit",
+                           "gpuFV stops: metal B needs positive densities and molar masses."))
     if sigma_given and not sigma_a_number:
         out.append(Derived("Metal B surface tension", "not allowed here", "crit",
                            "sigma of metal B can only be given when metal A's sigma (phaseProperties) is a constant: "
