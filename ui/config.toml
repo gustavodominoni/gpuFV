@@ -17,9 +17,7 @@ gpu_poll_seconds = 5.0      # nvidia-smi period (only while a browser is connect
 
 [gpufv]
 root = "~/gpuFV"
-# phase9-metalB: the gpuFV build with metal B is the branch's worktree (runs
-# use and snapshot its binaries); back to ~/gpuFV/etc/env.sh when merged
-env_script = "~/gpuFV/worktrees/metalB/etc/env.sh"
+env_script = "~/gpuFV/etc/env.sh"
 solver = "beamWeldFoam"
 executable = "gpuFVRun"                     # process name used to detect runs
 # The binaries a new run snapshots (as build/full_r05t9.sh does); the
@@ -248,8 +246,8 @@ help = "Symmetry (mesh patch type symmetry)."
 # Case files gpuFV does not support yet ([[unsupported_files]] entries with
 # path and message). gpuFV prints a warning and runs the case as if the file
 # were not there; the UI shows the message on Start/Resume and in Setup >
-# Materials. None on phase9-metalB: this branch's gpuFV supports
-# constant/physicalProperties.metalB (main's build warns about it).
+# Materials. None at present (constant/physicalProperties.metalB is
+# supported since Phase 9).
 
 # ---------------------------------------------------------------------------
 # Setup > Materials: the entries beamWeldFoam and gpuFV read

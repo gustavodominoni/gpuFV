@@ -1,5 +1,5 @@
 """beamWeldFoam's optional second metal, "metal B" (the user's fork,
-gustavodominoni/beamWeldFoam PR #4; ported in gpuFV's phase9-metalB branch,
+gustavodominoni/beamWeldFoam PR #4; ported in gpuFV's Phase 9,
 session/beamWeldFoamMetalB.H, which reads the same entries).
 
 The solver enables it when constant/physicalProperties.metalB exists, and
