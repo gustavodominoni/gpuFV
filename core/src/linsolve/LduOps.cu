@@ -8,6 +8,7 @@
 
 #include "device/Cuda.hpp"
 #include "fv/FvMath.cuh"
+#include "gpufv/Speedup.hpp"
 #include "mesh/CellFaces.cuh"
 
 namespace gpufv
@@ -572,12 +573,28 @@ void normFactorFromSumA
     // gSum(mag(Apsi - tmpField) + mag(source - tmpField))
     reductions.sumTo(psi, n, sumPsi, stream);
     scalar* tmp = sA;
+
+    // GPUFV_SPEEDUP bit 4: gAverage(psi) by one thread into the sum's slot
+    // (read by nothing else), not divided again in every cell
+    const bool once = speedup(speedupSolverScalars);
+    if (once)
+    {
+        parallelFor
+        (
+            1,
+            [=] __device__ (const label)
+            {
+                sumPsi[0] = sumPsi[0]/scalar(n);
+            },
+            stream
+        );
+    }
     parallelFor
     (
         n,
         [=] __device__ (const label c)
         {
-            const scalar avg = sumPsi[0]/scalar(n);
+            const scalar avg = once ? sumPsi[0] : sumPsi[0]/scalar(n);
 
             // tmpField is stored before the subtraction: never fused
             const scalar t = __dmul_rn(tmp[c], avg);

@@ -75,6 +75,12 @@ public:
     virtual void prepareWrite()
     {}
 
+    //- Compute the fields the step leaves out until they are read (e.g. p
+    //  with GPUFV_SPEEDUP): before writing and before get_field. No-op
+    //  when they are current.
+    virtual void updateDeferredFields()
+    {}
+
     //- Solver-specific data for the per-step event (Courant numbers,
     //  residuals, ...)
     virtual nlohmann::json stepInfo() const

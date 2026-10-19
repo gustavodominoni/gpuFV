@@ -187,6 +187,10 @@ public:
         //- Evaluate a FieldOp, returns the result field id
         virtual int fieldOp(const FieldOpCall& call) = 0;
 
+        //- Evaluate a chain of elementwise FieldOps in one pass (see
+        //  FieldProgramCall)
+        virtual void fieldProgram(const FieldProgramCall& call) = 0;
+
         //- target = source for the internal values (if internal) and the
         //  boundary values of the patches with patchMask[patch] != 0 (all
         //  patches if null); boundary conditions are not evaluated. This

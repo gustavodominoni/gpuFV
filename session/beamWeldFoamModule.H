@@ -71,6 +71,25 @@ class beamWeldFoamSolver
     //  initialisation, the interface's after an alpha step
     const char* gradAlpha1_ = "gradAlpha1";
 
+    //- GPUFV_SPEEDUP bit 16: updateProperties and the running maxima in one
+    //  pass each, ddte1 only when written or read
+    const bool fusedProperties_ = gpufv::speedup(gpufv::speedupProperties);
+
+    //- ddte1 is not computed for the current state
+    bool ddte1Stale_ = false;
+
+    //- ddte1 = fvc::ddt(epsilon1) with this step's epsilon1, its old time
+    //  and deltaT
+    void updateDdte1()
+    {
+        gpufv::FvcCall c;
+        c.op = gpufv::Fvc::ddt;
+        c.result = "ddte1";
+        c.field = "epsilon1";
+        engine_.fvc(c);
+        ddte1Stale_ = false;
+    }
+
 
     static thermalProps readThermal(const fvMesh& mesh, const word& phase)
     {
@@ -120,34 +139,84 @@ class beamWeldFoamSolver
         const char* a1 = alpha1Name_.c_str();
         const char* a2 = alpha2Name_.c_str();
 
-        // cp = (eps*(a1 cp1 + a2 cp2)) + ((1 - eps)*(a1 cp1s + a2 cp2s))
-        auto blend = [&]
-        (
-            const char* r,
-            const scalar l1, const scalar l2, const scalar s1, const scalar s2
-        )
+        if (fusedProperties_)
         {
-            const std::string n(r);
-            mix((n + ".l").c_str(), a1, a2, l1, l2);
-            op(FieldOp::multiply, (n + ".el").c_str(), "epsilon1", (n + ".l").c_str());
-            op(FieldOp::oneMinus, (n + ".1-eps").c_str(), "epsilon1");
-            mix((n + ".s").c_str(), a1, a2, s1, s2);
-            op(FieldOp::multiply, (n + ".es").c_str(), (n + ".1-eps").c_str(), (n + ".s").c_str());
-            op(FieldOp::add, r, (n + ".el").c_str(), (n + ".es").c_str());
-        };
-        blend("cp", th1_.cp, th2_.cp, th1_.cpSolid, th2_.cpSolid);
-        blend("kappa", th1_.kappa, th2_.kappa, th1_.kappaSolid, th2_.kappaSolid);
-        mix("TSolidus", a1, a2, th1_.Tsolidus, th2_.Tsolidus);
-        mix("TLiquidus", a1, a2, th1_.Tliquidus, th2_.Tliquidus);
-        mix("LatentHeat", a1, a2, th1_.LatentHeat, th2_.LatentHeat);
-        mix("beta", a1, a2, th1_.beta, th2_.beta);
+            // GPUFV_SPEEDUP bit 16: the operations below in one pass, only
+            // the seven properties stored
+            fieldProgram p;
+            auto mixP = [&]
+            (
+                const std::string& r, const scalar v1, const scalar v2
+            )
+            {
+                const char* x1 = p.name(r + ".1");
+                const char* x2 = p.name(r + ".2");
+                p.op(FieldOp::scale, x1, a1, nullptr, nullptr, v1);
+                p.op(FieldOp::scale, x2, a2, nullptr, nullptr, v2);
+                p.op(FieldOp::add, p.name(r), x1, x2);
+            };
+            auto blendP = [&]
+            (
+                const char* r,
+                const scalar l1, const scalar l2, const scalar s1, const scalar s2
+            )
+            {
+                const std::string n(r);
+                mixP(n + ".l", l1, l2);
+                p.op(FieldOp::multiply, p.name(n + ".el"), "epsilon1", p.name(n + ".l"));
+                p.op(FieldOp::oneMinus, p.name(n + ".1-eps"), "epsilon1");
+                mixP(n + ".s", s1, s2);
+                p.op(FieldOp::multiply, p.name(n + ".es"), p.name(n + ".1-eps"), p.name(n + ".s"));
+                p.op(FieldOp::add, r, p.name(n + ".el"), p.name(n + ".es")).store();
+            };
+            blendP("cp", th1_.cp, th2_.cp, th1_.cpSolid, th2_.cpSolid);
+            blendP("kappa", th1_.kappa, th2_.kappa, th1_.kappaSolid, th2_.kappaSolid);
+            mixP("TSolidus", th1_.Tsolidus, th2_.Tsolidus);
+            p.store();
+            mixP("TLiquidus", th1_.Tliquidus, th2_.Tliquidus);
+            p.store();
+            mixP("LatentHeat", th1_.LatentHeat, th2_.LatentHeat);
+            p.store();
+            mixP("beta", th1_.beta, th2_.beta);
+            p.store();
+            p.op(FieldOp::multiply, "rhok.eb", "epsilon1", "beta")
+             .op(FieldOp::subtract, "rhok.dT", "Temperature", "TSolidus")
+             .op(FieldOp::multiply, "rhok.x", "rhok.eb", "rhok.dT")
+             .op(FieldOp::maxZero, "rhok.m", "rhok.x")
+             .op(FieldOp::oneMinus, "rhok", "rhok.m").store()
+             .run(engine_);
+        }
+        else
+        {
+            // cp = (eps*(a1 cp1 + a2 cp2)) + ((1 - eps)*(a1 cp1s + a2 cp2s))
+            auto blend = [&]
+            (
+                const char* r,
+                const scalar l1, const scalar l2, const scalar s1, const scalar s2
+            )
+            {
+                const std::string n(r);
+                mix((n + ".l").c_str(), a1, a2, l1, l2);
+                op(FieldOp::multiply, (n + ".el").c_str(), "epsilon1", (n + ".l").c_str());
+                op(FieldOp::oneMinus, (n + ".1-eps").c_str(), "epsilon1");
+                mix((n + ".s").c_str(), a1, a2, s1, s2);
+                op(FieldOp::multiply, (n + ".es").c_str(), (n + ".1-eps").c_str(), (n + ".s").c_str());
+                op(FieldOp::add, r, (n + ".el").c_str(), (n + ".es").c_str());
+            };
+            blend("cp", th1_.cp, th2_.cp, th1_.cpSolid, th2_.cpSolid);
+            blend("kappa", th1_.kappa, th2_.kappa, th1_.kappaSolid, th2_.kappaSolid);
+            mix("TSolidus", a1, a2, th1_.Tsolidus, th2_.Tsolidus);
+            mix("TLiquidus", a1, a2, th1_.Tliquidus, th2_.Tliquidus);
+            mix("LatentHeat", a1, a2, th1_.LatentHeat, th2_.LatentHeat);
+            mix("beta", a1, a2, th1_.beta, th2_.beta);
 
-        // rhok = 1.0 - max(((eps*beta)*(T - TSolidus)), 0)
-        op(FieldOp::multiply, "rhok.eb", "epsilon1", "beta");
-        op(FieldOp::subtract, "rhok.dT", "Temperature", "TSolidus");
-        op(FieldOp::multiply, "rhok.x", "rhok.eb", "rhok.dT");
-        op(FieldOp::maxZero, "rhok.m", "rhok.x");
-        op(FieldOp::oneMinus, "rhok", "rhok.m");
+            // rhok = 1.0 - max(((eps*beta)*(T - TSolidus)), 0)
+            op(FieldOp::multiply, "rhok.eb", "epsilon1", "beta");
+            op(FieldOp::subtract, "rhok.dT", "Temperature", "TSolidus");
+            op(FieldOp::multiply, "rhok.x", "rhok.eb", "rhok.dT");
+            op(FieldOp::maxZero, "rhok.m", "rhok.x");
+            op(FieldOp::oneMinus, "rhok", "rhok.m");
+        }
 
         // Write time only (writeDiagnostics)
         if (session_.writingThisStep())
@@ -237,6 +306,17 @@ class beamWeldFoamSolver
     void updateRunningMaxima()
     {
         using gpufv::FieldOp;
+        if (fusedProperties_)
+        {
+            // GPUFV_SPEEDUP bit 16: one pass, both maxima in place
+            fieldProgram()
+                .op(FieldOp::multiply, "alpha1*epsilon1", alpha1Name_.c_str(), "epsilon1")
+                .op(FieldOp::maximum, "fusionZone", "fusionZone", "alpha1*epsilon1")
+                .store()
+                .op(FieldOp::maximum, "Tmax", "Tmax", "Temperature").store()
+                .run(engine_);
+            return;
+        }
         op(FieldOp::multiply, "alpha1*epsilon1", alpha1Name_.c_str(), "epsilon1");
         op(FieldOp::maximum, "fusionZone.new", "fusionZone", "alpha1*epsilon1");
         assign(id("fusionZone"), "fusionZone.new");
@@ -523,6 +603,17 @@ public:
         }
     }
 
+    void updateDeferredFields() override
+    {
+        incompressibleVoFSolver::updateDeferredFields();
+        // epsilon1, its old time and deltaT are the step's until the next
+        // step starts
+        if (ddte1Stale_)
+        {
+            updateDdte1();
+        }
+    }
+
     void prepareWrite() override
     {
         // A write between steps: the diagnostics from the current state.
@@ -716,13 +807,15 @@ void beamWeldFoamSolver::thermophysicalPredictor()
 
     updateRunningMaxima();
 
-    // ddte1 = fvc::ddt(epsilon1) (diagnostic, every step)
+    // ddte1 = fvc::ddt(epsilon1) (diagnostic, every step; nothing reads it:
+    // with GPUFV_SPEEDUP bit 16 when written or read, updateDeferredFields)
+    if (fusedProperties_)
     {
-        gpufv::FvcCall c;
-        c.op = Fvc::ddt;
-        c.result = "ddte1";
-        c.field = "epsilon1";
-        engine_.fvc(c);
+        ddte1Stale_ = true;
+    }
+    else
+    {
+        updateDdte1();
     }
 
     fvc(Fvc::grad, "gradT", "Temperature");

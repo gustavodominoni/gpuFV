@@ -6,6 +6,7 @@
 
 #include "EngineImpl.hpp"
 
+#include <cmath>
 #include <string>
 
 #include <cub/block/block_reduce.cuh>
@@ -14,6 +15,7 @@
 #include "device/KernelTiming.hpp"
 #include "fv/Fv.hpp"
 #include "fv/FvMath.cuh"
+#include "gpufv/Speedup.hpp"
 #include "mesh/CellFaces.cuh"
 
 namespace gpufv
@@ -32,6 +34,46 @@ __device__ inline scalar mx(const scalar a, const scalar b)
 __device__ inline scalar mn(const scalar a, const scalar b)
 {
     return (a < b) ? a : b;
+}
+
+
+// GPUFV_SPEEDUP bit 8: exact shortcuts of divisions whose result is known
+// from the operands (the same bits as the division)
+
+//- num/den; with skip, a zero numerator over den > 0 (also +inf; not NaN)
+//  is the quotient itself: +-0/den is the numerator's signed zero
+__device__ inline scalar divZeroNum
+(
+    const scalar num,
+    const scalar den,
+    const bool skip
+)
+{
+    return (skip && num == 0 && den > 0) ? num : __ddiv_rn(num, den);
+}
+
+//- mn(mx(num/den, 0), 1); with skip and den > 0 finite: num <= 0 gives a
+//  quotient <= 0 (mx makes it +0) and num >= den one >= 1 (mn makes it
+//  1), without the division. NaN numerators take the division.
+__device__ inline scalar clampRatio01
+(
+    const scalar num,
+    const scalar den,
+    const bool skip
+)
+{
+    if (skip && den > 0 && ::isfinite(den))
+    {
+        if (num <= 0)
+        {
+            return 0.0;
+        }
+        if (num >= den)
+        {
+            return 1.0;
+        }
+    }
+    return mn(mx(__ddiv_rn(num, den), 0.0), 1.0);
 }
 
 //- OpenFOAM's pos: 1 if s > 0
@@ -270,7 +312,8 @@ __global__ void __launch_bounds__(epsBlock) epsilonUpdateMax
     const label n,
     const scalar relax,
     const scalar small,
-    unsigned long long* maxBits
+    unsigned long long* maxBits,
+    const bool skip
 )
 {
     using Reduce = cub::BlockReduce<unsigned long long, epsBlock>;
@@ -285,10 +328,11 @@ __global__ void __launch_bounds__(epsBlock) epsilonUpdateMax
         const scalar e0 = a.e[i];
         const scalar deltaTm = mx(__dsub_rn(a.tl[i], a.ts[i]), small);
         const scalar inc =
-            __ddiv_rn
+            divZeroNum
             (
                 __dmul_rn(__dmul_rn(relax, a.p[i]), __dsub_rn(a.t[i], a.tc[i])),
-                deltaTm
+                deltaTm,
+                skip
             );
         const scalar e1 = mx(mn(__dadd_rn(e0, inc), 1.0), 0.0);
         a.e[i] = e1;
@@ -298,7 +342,7 @@ __global__ void __launch_bounds__(epsBlock) epsilonUpdateMax
             a.delta[i] = r1;
         }
         const scalar eq =
-            mn(mx(__ddiv_rn(__dsub_rn(a.t[i], a.ts[i]), deltaTm), 0.0), 1.0);
+            clampRatio01(__dsub_rn(a.t[i], a.ts[i]), deltaTm, skip);
         const scalar r2 = ::fabs(__dsub_rn(eq, e1));
         b1 = static_cast<unsigned long long>(__double_as_longlong(r1));
         b2 = static_cast<unsigned long long>(__double_as_longlong(r2));
@@ -676,6 +720,15 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
     const bool coldSkip =
         coldSkippable(0, 1, k.R, k.Tvap, k.TSmooth, k.LM);
 
+    // GPUFV_SPEEDUP bit 8: DC of a zero mask (solid or masked cells: most
+    // of the domain) is this constant, the same operations on the host; a
+    // zero gradAlpha (away from the interface) needs no sqrt or division;
+    // r <= 0 needs no division
+    const bool skip = speedup(speedupBeamShortcuts);
+    const scalar dcSolid =
+        (k.DarcyLarge*(1.0*1.0))/((0.0*(0.0*0.0)) + k.DarcySmall);
+    const bool nHatSkip = skip && k.deltaN > 0 && std::isfinite(k.deltaN);
+
     for (int loc = 0; loc < 2; loc++)
     {
         const bool internal = (loc == 0);
@@ -714,33 +767,54 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
                 m[i] = mi;
 
                 // DC = (large*sqr(1 - m))/(pow3(m) + small)
-                const scalar om = __dsub_rn(1.0, mi);
-                dc[i] =
-                    __ddiv_rn
-                    (
-                        __dmul_rn(k.DarcyLarge, __dmul_rn(om, om)),
-                        __dadd_rn(__dmul_rn(mi, __dmul_rn(mi, mi)), k.DarcySmall)
-                    );
+                if (skip && mi == 0)
+                {
+                    dc[i] = dcSolid;
+                }
+                else
+                {
+                    const scalar om = __dsub_rn(1.0, mi);
+                    dc[i] =
+                        divZeroNum
+                        (
+                            __dmul_rn(k.DarcyLarge, __dmul_rn(om, om)),
+                            __dadd_rn(__dmul_rn(mi, __dmul_rn(mi, mi)), k.DarcySmall),
+                            skip
+                        );
+                }
 
                 // magGradAlpha, nHatM
                 const scalar a[3] = {ga[i], ga[std::size_t(n) + i], ga[std::size_t(2)*n + i]};
                 const scalar g[3] = {gt[i], gt[std::size_t(n) + i], gt[std::size_t(2)*n + i]};
-                const scalar mag =
-                    ::sqrt
-                    (
-                        __dadd_rn
-                        (
-                            __dadd_rn(__dmul_rn(a[0], a[0]), __dmul_rn(a[1], a[1])),
-                            __dmul_rn(a[2], a[2])
-                        )
-                    );
-                mg[i] = mag;
-                const scalar den = __dadd_rn(mag, k.deltaN);
+                scalar mag;
                 scalar nh[3];
-                for (int j = 0; j < 3; j++)
+                if (nHatSkip && a[0] == 0 && a[1] == 0 && a[2] == 0)
                 {
-                    nh[j] = __ddiv_rn(a[j], den);
+                    // sqrt(+0) and +-0/deltaN: the components' signed zeros
+                    mag = 0.0;
+                    for (int j = 0; j < 3; j++)
+                    {
+                        nh[j] = a[j];
+                    }
                 }
+                else
+                {
+                    mag =
+                        ::sqrt
+                        (
+                            __dadd_rn
+                            (
+                                __dadd_rn(__dmul_rn(a[0], a[0]), __dmul_rn(a[1], a[1])),
+                                __dmul_rn(a[2], a[2])
+                            )
+                        );
+                    const scalar den = __dadd_rn(mag, k.deltaN);
+                    for (int j = 0; j < 3; j++)
+                    {
+                        nh[j] = __ddiv_rn(a[j], den);
+                    }
+                }
+                mg[i] = mag;
 
                 // Marangoni = (dsigmadT*(gradT - nHatM*(nHatM & gradT)))*mag
                 const scalar d =
@@ -760,7 +834,12 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
                 // T >= 1): exp(X) is finite and >= 0 (coldSkippable) and
                 // multiplies a signed zero, so 1 gives the same bits
                 const scalar Ti = t[i];
-                const scalar r = __ddiv_rn(__dsub_rn(Ti, k.TvapLow), k.TSmooth);
+                // r <= 0 is read only as r <= 0 and through mx(r, 0) = +0
+                const scalar rNum = __dsub_rn(Ti, k.TvapLow);
+                const scalar r =
+                    (skip && rNum <= 0 && k.TSmooth > 0)
+                  ? 0.0
+                  : __ddiv_rn(rNum, k.TSmooth);
                 scalar expX = 1;
                 if (!(coldSkip && r <= 0 && Ti >= 1))
                 {
@@ -808,6 +887,10 @@ scalar EngineImpl::beamEpsilonUpdate(const BeamEpsilonCall& call)
     // Both maxima in the slots (zeroed: +0 is below every value)
     scalar* slot = reductions_.slots(2, stream_);
 
+    // GPUFV_SPEEDUP bit 8: no division for a zero increment (no phase
+    // change) or a clamped equilibrium fraction
+    const bool skip = speedup(speedupBeamShortcuts);
+
     // Bit 2: the internal values and their maxima in one kernel, the
     // delta written there; the boundary values as below
     const bool fused = (thermalFused_ & 2u) && n > 0;
@@ -834,7 +917,8 @@ scalar EngineImpl::beamEpsilonUpdate(const BeamEpsilonCall& call)
         const unsigned nBlocks = unsigned((n + epsBlock - 1)/epsBlock);
         epsilonUpdateMax<<<nBlocks, epsBlock, 0, stream_>>>
         (
-            a, n, relax, small, reinterpret_cast<unsigned long long*>(slot)
+            a, n, relax, small, reinterpret_cast<unsigned long long*>(slot),
+            skip
         );
         GPUFV_CUDA_CHECK(cudaGetLastError());
         if (kt >= 0)
@@ -878,10 +962,11 @@ scalar EngineImpl::beamEpsilonUpdate(const BeamEpsilonCall& call)
                 const scalar deltaTm = mx(__dsub_rn(tl[i], ts[i]), small);
                 // epsilon + (((relax*phaseChange)*(T - Tcorr))/deltaTm)
                 const scalar inc =
-                    __ddiv_rn
+                    divZeroNum
                     (
                         __dmul_rn(__dmul_rn(relax, p[i]), __dsub_rn(t[i], tc[i])),
-                        deltaTm
+                        deltaTm,
+                        skip
                     );
                 const scalar e1 = mx(mn(__dadd_rn(e0, inc), 1.0), 0.0);
                 e[i] = e1;
@@ -889,7 +974,7 @@ scalar EngineImpl::beamEpsilonUpdate(const BeamEpsilonCall& call)
                 {
                     o1[i] = ::fabs(__dsub_rn(e1, e0));
                     const scalar eq =
-                        mn(mx(__ddiv_rn(__dsub_rn(t[i], ts[i]), deltaTm), 0.0), 1.0);
+                        clampRatio01(__dsub_rn(t[i], ts[i]), deltaTm, skip);
                     o2[i] = ::fabs(__dsub_rn(eq, e1));
                 }
             },

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -323,6 +324,8 @@ public:
 
         int fieldOp(const FieldOpCall& call) override;
 
+        void fieldProgram(const FieldProgramCall& call) override;
+
         void assignValues
         (
             int target,
@@ -399,6 +402,14 @@ private:
             const scalar* perV,
             scalar deltaT
         );
+
+        //- Device copies of the per-patch masks given to fieldProgram (and
+        //  assignValues with GPUFV_SPEEDUP bit 2), by contents: uploaded
+        //  once, constant afterwards
+        std::map<std::vector<std::int8_t>, DeviceBuffer<std::int8_t>> patchMasks_;
+
+        //- The device copy of a per-patch mask (one value per patch)
+        const std::int8_t* devicePatchMask(const std::int8_t* mask);
 
         //- Work memory of the flux helpers
         DeviceBuffer<std::int8_t> patchFlags_;

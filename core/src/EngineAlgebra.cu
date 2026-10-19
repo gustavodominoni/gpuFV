@@ -17,6 +17,7 @@
 #include <cub/cub.cuh>
 
 #include "fv/FvMath.cuh"
+#include "gpufv/Speedup.hpp"
 #include "mesh/CellFaces.cuh"
 #include "mesh/FaceLoops.cuh"
 
@@ -503,6 +504,29 @@ int EngineImpl::fieldOp(const FieldOpCall& call)
             ew = Elementwise::maximum;
             break;
 
+        case FieldOp::copy:
+        {
+            const int r = resultField(call.result, a.kind, {&a});
+            Field& R = field(r);
+            GPUFV_CUDA_CHECK
+            (
+                cudaMemcpyAsync
+                (
+                    R.internal.data(), a.internal.data(), a.internal.bytes(),
+                    cudaMemcpyDeviceToDevice, stream_
+                )
+            );
+            GPUFV_CUDA_CHECK
+            (
+                cudaMemcpyAsync
+                (
+                    R.boundary.data(), a.boundary.data(), a.boundary.bytes(),
+                    cudaMemcpyDeviceToDevice, stream_
+                )
+            );
+            return r;
+        }
+
         case FieldOp::dev2Transpose:
         case FieldOp::dev2TransposeCompat:
         {
@@ -663,6 +687,53 @@ void EngineImpl::assignValues
         return;
     }
     GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+
+    // GPUFV_SPEEDUP bit 2: the boundary values in one copy or one kernel
+    // with the mask on the device, not one copy per patch and component
+    if (speedup(speedupPressure))
+    {
+        if (internal)
+        {
+            GPUFV_CUDA_CHECK
+            (
+                cudaMemcpyAsync
+                (
+                    t.internal.data(), s.internal.data(), t.internal.bytes(),
+                    cudaMemcpyDeviceToDevice, stream_
+                )
+            );
+        }
+        if (!patchMask)
+        {
+            GPUFV_CUDA_CHECK
+            (
+                cudaMemcpyAsync
+                (
+                    t.boundary.data(), s.boundary.data(), t.boundary.bytes(),
+                    cudaMemcpyDeviceToDevice, stream_
+                )
+            );
+            return;
+        }
+        const std::int8_t* mask = devicePatchMask(patchMask);
+        const label* facePatch = mesh_->ptrs().boundaryFacePatch;
+        const label nB = t.nBoundary;
+        scalar* to = t.boundary.data();
+        const scalar* from = s.boundary.data();
+        parallelFor
+        (
+            label(t.nCmpt)*nB,
+            [=] __device__ (const label k)
+            {
+                if (mask[facePatch[k % nB]])
+                {
+                    to[k] = from[k];
+                }
+            },
+            stream_
+        );
+        return;
+    }
 
     if (internal)
     {
