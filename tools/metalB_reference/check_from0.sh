@@ -6,7 +6,10 @@
 # result is kept in build/metalB_from0/cpu and reused (FRESH=1 reruns it).
 # Gate as tests/run_beam_from0.sh: 1e-8 of the field's scale for the
 # phase fractions, metal B's fraction, T, epsilon1, p_rgh and p; the other
-# fields are reported.
+# fields are reported. Second gate: the GPU run again with every speed-up
+# off (GPUFV_SPEEDUP=0) writes the same files bit for bit, with the same
+# solver lines. The CPU reference is built (build.sh) when this tree has
+# none.
 #
 #   tools/metalB_reference/check_from0.sh [steps]
 set -euo pipefail
@@ -21,6 +24,8 @@ tut="$GPUFV_ROOT/reference/beamWeldFoam-metalB-f6c23dc/tutorials/EB_3D_dissimila
 w="$GPUFV_ROOT/build/metalB_from0"
 
 if [ "${FRESH:-0}" = 1 ] || [ ! -f "$w/steps" ] || [ "$(cat "$w/steps")" != "$steps" ]; then
+    [ -f "$GPUFV_LIBBIN/libbeamWeldFoamMetalB.so" ] \
+        || bash "$GPUFV_ROOT/tools/metalB_reference/build.sh"
     rm -rf "$w"
     mkdir -p "$w"
     cp -r "$tut" "$w/case"
@@ -74,5 +79,25 @@ python3 "$GPUFV_ROOT/tests/compare_fields.py" "$w/asc_cpu/$tc" "$w/asc_gpu/$tc" 
     U phi cp kappa TSolidus TLiquidus LatentHeat beta rhok DC Marangoni pVap \
     Qv TRHS sourceTerm ViscousDissipation gradT \
     --tolerance 1e300 --field-scale --label "other fields (report)" || true
+
+# Speed-ups off: the same files and solver lines
+rm -rf "$w/gpu0"
+cp -r "$w/case" "$w/gpu0"
+(cd "$w/gpu0" && GPUFV_SPEEDUP=0 gpuFVRun -case . -solver beamWeldFoam > log.gpuFVRun 2>&1) \
+    || { echo "gpuFVRun (GPUFV_SPEEDUP=0) failed:"; tail -40 "$w/gpu0/log.gpuFVRun"; exit 1; }
+n=0; nd=0
+while IFS= read -r f; do
+    n=$((n + 1))
+    cmp -s "$w/gpu/$tg/$f" "$w/gpu0/$tg/$f" || { nd=$((nd + 1)); echo "  speed-ups off: $f differs"; }
+done < <(cd "$w/gpu/$tg" && find . -type f | sort)
+if [ "$nd" = 0 ] && diff -q \
+    <(grep -E 'Solving for|Correcting epsilon1' "$w/gpu/log.gpuFVRun") \
+    <(grep -E 'Solving for|Correcting epsilon1' "$w/gpu0/log.gpuFVRun") > /dev/null
+then
+    echo "speed-ups off vs on: $n files and the solver lines identical"
+else
+    echo "speed-ups off vs on: $nd of $n files or the solver lines differ"
+    status=1
+fi
 [ $status = 0 ] && echo "check_from0: PASSED" || echo "check_from0: FAILED"
 exit $status

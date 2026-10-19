@@ -93,6 +93,11 @@ class beamWeldFoamSolver
         void initializeMetalB();
         //- r = a + metalBFraction*(b - a)
         void metalProperty(const char* r, scalar a, scalar b);
+        //- metalProperty's operations as steps of p (the value named r)
+        static void metalProperty
+        (
+            fieldProgram& p, const std::string& r, scalar a, scalar b
+        );
         void transportMetalB();
         void correctMetalBFraction();
         void correctMetalBDensity(bool flux);
@@ -224,6 +229,69 @@ class beamWeldFoamSolver
             mixP("LatentHeat", th1_.LatentHeat, th2_.LatentHeat);
             p.store();
             mixP("beta", th1_.beta, th2_.beta);
+            p.store();
+            p.op(FieldOp::multiply, "rhok.eb", "epsilon1", "beta")
+             .op(FieldOp::subtract, "rhok.dT", "Temperature", "TSolidus")
+             .op(FieldOp::multiply, "rhok.x", "rhok.eb", "rhok.dT")
+             .op(FieldOp::maxZero, "rhok.m", "rhok.x")
+             .op(FieldOp::oneMinus, "rhok", "rhok.m").store()
+             .run(engine_);
+        }
+        else if (fusedProperties_)
+        {
+            // GPUFV_SPEEDUP bit 16 with metal B: the operations of the
+            // branch below in two passes (cp, kappa; the rest), only the
+            // seven properties stored
+            auto mixMetalP = [&]
+            (
+                fieldProgram& p, const std::string& r,
+                const scalar v1, const scalar vB, const scalar v2
+            )
+            {
+                metalProperty(p, r + ".M", v1, vB);
+                const char* x1 = p.name(r + ".1");
+                const char* x2 = p.name(r + ".2");
+                p.op(FieldOp::multiply, x1, a1, p.name(r + ".M"));
+                p.op(FieldOp::scale, x2, a2, nullptr, nullptr, v2);
+                p.op(FieldOp::add, p.name(r), x1, x2);
+            };
+            auto blendP = [&]
+            (
+                fieldProgram& p, const char* r,
+                const scalar l1, const scalar lB, const scalar l2,
+                const scalar s1, const scalar sB, const scalar s2
+            )
+            {
+                const std::string n(r);
+                mixMetalP(p, n + ".l", l1, lB, l2);
+                p.op(FieldOp::multiply, p.name(n + ".el"), "epsilon1", p.name(n + ".l"));
+                p.op(FieldOp::oneMinus, p.name(n + ".1-eps"), "epsilon1");
+                mixMetalP(p, n + ".s", s1, sB, s2);
+                p.op(FieldOp::multiply, p.name(n + ".es"), p.name(n + ".1-eps"), p.name(n + ".s"));
+                p.op(FieldOp::add, r, p.name(n + ".el"), p.name(n + ".es")).store();
+            };
+            {
+                fieldProgram p;
+                blendP
+                (
+                    p, "cp", th1_.cp, thB_.cp, th2_.cp,
+                    th1_.cpSolid, thB_.cpSolid, th2_.cpSolid
+                );
+                blendP
+                (
+                    p, "kappa", th1_.kappa, thB_.kappa, th2_.kappa,
+                    th1_.kappaSolid, thB_.kappaSolid, th2_.kappaSolid
+                );
+                p.run(engine_);
+            }
+            fieldProgram p;
+            mixMetalP(p, "TSolidus", th1_.Tsolidus, thB_.Tsolidus, th2_.Tsolidus);
+            p.store();
+            mixMetalP(p, "TLiquidus", th1_.Tliquidus, thB_.Tliquidus, th2_.Tliquidus);
+            p.store();
+            mixMetalP(p, "LatentHeat", th1_.LatentHeat, thB_.LatentHeat, th2_.LatentHeat);
+            p.store();
+            mixMetalP(p, "beta", th1_.beta, thB_.beta, th2_.beta);
             p.store();
             p.op(FieldOp::multiply, "rhok.eb", "epsilon1", "beta")
              .op(FieldOp::subtract, "rhok.dT", "Temperature", "TSolidus")
@@ -406,13 +474,29 @@ class beamWeldFoamSolver
                 // Metal B's surface tension (beamWeldFoam.C:685-699):
                 // stf = interpolate((sigma*K)*(1 + cS*((sigmaB/sigmaA) - 1)))
                 //      *snGrad(alpha1)
-                op(FieldOp::scale, "sigmaK", "interfaceProperties:K",
-                    nullptr, nullptr, sigma_);
-                op(FieldOp::scale, "mB:cS*r", "metalBSurfaceFraction",
-                    nullptr, nullptr, (sigmaB_/sigmaA_) - 1);
-                op(FieldOp::add, "mB:sigmaRatio", "gpuFV:one", "mB:cS*r");
-                op(FieldOp::multiply, "mB:sigmaK*sigmaRatio", "sigmaK",
-                    "mB:sigmaRatio");
+                if (fusedProperties_)
+                {
+                    // GPUFV_SPEEDUP bit 16: one pass
+                    fieldProgram()
+                        .op(FieldOp::scale, "sigmaK", "interfaceProperties:K",
+                            nullptr, nullptr, sigma_)
+                        .op(FieldOp::scale, "mB:cS*r", "metalBSurfaceFraction",
+                            nullptr, nullptr, (sigmaB_/sigmaA_) - 1)
+                        .op(FieldOp::add, "mB:sigmaRatio", "gpuFV:one", "mB:cS*r")
+                        .op(FieldOp::multiply, "mB:sigmaK*sigmaRatio", "sigmaK",
+                            "mB:sigmaRatio").store()
+                        .run(engine_);
+                }
+                else
+                {
+                    op(FieldOp::scale, "sigmaK", "interfaceProperties:K",
+                        nullptr, nullptr, sigma_);
+                    op(FieldOp::scale, "mB:cS*r", "metalBSurfaceFraction",
+                        nullptr, nullptr, (sigmaB_/sigmaA_) - 1);
+                    op(FieldOp::add, "mB:sigmaRatio", "gpuFV:one", "mB:cS*r");
+                    op(FieldOp::multiply, "mB:sigmaK*sigmaRatio", "sigmaK",
+                        "mB:sigmaRatio");
+                }
                 fvc(gpufv::Fvc::interpolate, "mB:interpolate(sigmaK*sigmaRatio)",
                     "mB:sigmaK*sigmaRatio");
                 fvc(gpufv::Fvc::snGrad, "snGrad(alpha1)", alpha1Name_.c_str());

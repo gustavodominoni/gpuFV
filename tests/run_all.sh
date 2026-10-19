@@ -8,7 +8,9 @@
 # The reference case is EB_3D_coarse; LasSim_1 is not part of the suite
 # (its setup is not a trustworthy reference). The scripts still take it by
 # name.
-#   5. solver comparisons against foamRun: PISO cavity, VoF damBreak
+#   5. solver comparisons against foamRun: PISO cavity, VoF damBreak,
+#      beamWeldFoam (EB_3D_coarse), metal B (EB_3D_dissimilar, against the
+#      CPU reference tools/metalB_reference builds)
 #   6. isolation check (user work areas untouched, OpenFOAM unaffected)
 set -uo pipefail
 
@@ -48,6 +50,8 @@ step "beamWeldFoam GPU from t = 0, 60 steps vs foamRun (Phase 6)" \
     bash "$GPUFV_ROOT/tests/run_beam_from0.sh"
 step "1-D Stefan problem, foamRun and GPU vs the exact solution (Phase 6)" \
     bash "$GPUFV_ROOT/tests/run_stefan.sh"
+step "Metal B: GPU from t = 0, 60 steps vs the CPU reference; speed-ups off vs on (Phase 9)" \
+    bash "$GPUFV_ROOT/tools/metalB_reference/check_from0.sh" 60
 step "Isolation" \
     "$GPUFV_ROOT/scripts/check_isolation.sh"
 

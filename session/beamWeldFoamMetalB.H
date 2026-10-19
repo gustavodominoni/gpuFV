@@ -239,6 +239,23 @@ void beamWeldFoamSolver::metalProperty
 }
 
 
+void beamWeldFoamSolver::metalProperty
+(
+    fieldProgram& p,
+    const std::string& r,
+    const scalar a,
+    const scalar b
+)
+{
+    using gpufv::FieldOp;
+    const char* fd = p.name(r + ".fd");
+    const char* ca = p.name(r + ".a");
+    p.op(FieldOp::scale, fd, "metalBFraction", nullptr, nullptr, b - a)
+     .op(FieldOp::scale, ca, "gpuFV:one", nullptr, nullptr, a)
+     .op(FieldOp::add, p.name(r), ca, fd);
+}
+
+
 void beamWeldFoamSolver::transportMetalB()
 {
     using gpufv::FieldOp;
@@ -246,28 +263,55 @@ void beamWeldFoamSolver::transportMetalB()
     const std::string a10 = alpha1Name_ + "_0";
 
     // fractionOld = min(max(alphaB_0/max(alpha1_0, small), 0), 1)
-    op(FieldOp::maxUniform, "mB:max(alpha1_0,small)", a10.c_str(), nullptr,
-        nullptr, small);
-    op(FieldOp::divide, "mB:fractionOld.q", "alpha.metalB_0",
-        "mB:max(alpha1_0,small)");
-    op(FieldOp::clamp01, "mB:fractionOld", "mB:fractionOld.q");
+    // (GPUFV_SPEEDUP bit 16: each chain of operations below in one pass)
+    if (fusedProperties_)
+    {
+        fieldProgram()
+            .op(FieldOp::maxUniform, "mB:max(alpha1_0,small)", a10.c_str(),
+                nullptr, nullptr, small)
+            .op(FieldOp::divide, "mB:fractionOld.q", "alpha.metalB_0",
+                "mB:max(alpha1_0,small)")
+            .op(FieldOp::clamp01, "mB:fractionOld", "mB:fractionOld.q").store()
+            .run(engine_);
+    }
+    else
+    {
+        op(FieldOp::maxUniform, "mB:max(alpha1_0,small)", a10.c_str(), nullptr,
+            nullptr, small);
+        op(FieldOp::divide, "mB:fractionOld.q", "alpha.metalB_0",
+            "mB:max(alpha1_0,small)");
+        op(FieldOp::clamp01, "mB:fractionOld", "mB:fractionOld.q");
+    }
 
     // alphaPhi.metalB = alphaPhi1*upwind(alphaPhi1).interpolate(fractionOld)
     fvc(Fvc::interpolate, "mB:fractionOld.f", "mB:fractionOld", "alphaPhi1",
         "gpuFV:metalBUpwind");
     op(FieldOp::multiply, "alphaPhi.metalB", "alphaPhi1", "mB:fractionOld.f");
 
-    // alphaB = alphaB_0 - deltaT*div(alphaPhi.metalB) (the step's deltaT)
-    fvc(Fvc::div, "mB:div(alphaPhi.metalB)", "alphaPhi.metalB");
-    op(FieldOp::scale, "mB:deltaT*div", "mB:div(alphaPhi.metalB)", nullptr,
-        nullptr, runTime_.deltaTValue());
-    op(FieldOp::subtract, "mB:alphaB*", "alpha.metalB_0", "mB:deltaT*div");
-
+    // alphaB = alphaB_0 - deltaT*div(alphaPhi.metalB) (the step's deltaT),
     // alphaB = min(max(alphaB, 0), alpha1), then its boundary conditions
-    op(FieldOp::maxZero, "mB:max(alphaB*,0)", "mB:alphaB*");
-    op(FieldOp::minimum, "mB:alphaB.new", "mB:max(alphaB*,0)",
-        alpha1Name_.c_str());
-    assign(aB_, "mB:alphaB.new");
+    fvc(Fvc::div, "mB:div(alphaPhi.metalB)", "alphaPhi.metalB");
+    if (fusedProperties_)
+    {
+        fieldProgram()
+            .op(FieldOp::scale, "mB:deltaT*div", "mB:div(alphaPhi.metalB)",
+                nullptr, nullptr, runTime_.deltaTValue())
+            .op(FieldOp::subtract, "mB:alphaB*", "alpha.metalB_0", "mB:deltaT*div")
+            .op(FieldOp::maxZero, "mB:max(alphaB*,0)", "mB:alphaB*")
+            .op(FieldOp::minimum, "mB:alphaB.new", "mB:max(alphaB*,0)",
+                alpha1Name_.c_str()).store("alpha.metalB")
+            .run(engine_);
+    }
+    else
+    {
+        op(FieldOp::scale, "mB:deltaT*div", "mB:div(alphaPhi.metalB)", nullptr,
+            nullptr, runTime_.deltaTValue());
+        op(FieldOp::subtract, "mB:alphaB*", "alpha.metalB_0", "mB:deltaT*div");
+        op(FieldOp::maxZero, "mB:max(alphaB*,0)", "mB:alphaB*");
+        op(FieldOp::minimum, "mB:alphaB.new", "mB:max(alphaB*,0)",
+            alpha1Name_.c_str());
+        assign(aB_, "mB:alphaB.new");
+    }
     engine_.evaluateBoundaries(aB_);
 
     correctMetalBFraction();
@@ -281,11 +325,27 @@ void beamWeldFoamSolver::correctMetalBFraction()
     const char* a1 = alpha1Name_.c_str();
 
     // metalBFraction = min(max(alphaB/max(alpha1, small), 0), 1), internal
-    // and boundary values (calculated patches)
-    op(FieldOp::maxUniform, "mB:max(alpha1,small)", a1, nullptr, nullptr, small);
-    op(FieldOp::divide, "mB:metalBFraction.q", "alpha.metalB",
-        "mB:max(alpha1,small)");
-    op(FieldOp::clamp01, "metalBFraction", "mB:metalBFraction.q");
+    // and boundary values (calculated patches). GPUFV_SPEEDUP bit 16: each
+    // chain of operations in one pass
+    if (fusedProperties_)
+    {
+        fieldProgram()
+            .op(FieldOp::maxUniform, "mB:max(alpha1,small)", a1, nullptr,
+                nullptr, small)
+            .op(FieldOp::divide, "mB:metalBFraction.q", "alpha.metalB",
+                "mB:max(alpha1,small)")
+            .op(FieldOp::clamp01, "metalBFraction", "mB:metalBFraction.q")
+            .store()
+            .run(engine_);
+    }
+    else
+    {
+        op(FieldOp::maxUniform, "mB:max(alpha1,small)", a1, nullptr, nullptr,
+            small);
+        op(FieldOp::divide, "mB:metalBFraction.q", "alpha.metalB",
+            "mB:max(alpha1,small)");
+        op(FieldOp::clamp01, "metalBFraction", "mB:metalBFraction.q");
+    }
 
     if (!metalBSurface())
     {
@@ -299,12 +359,26 @@ void beamWeldFoamSolver::correctMetalBFraction()
     fvc(Fvc::averageVolRounded, "mB:av(av(alphaB))", "mB:av(alphaB)");
     fvc(Fvc::averageVolRounded, "mB:av(alpha1)", a1);
     fvc(Fvc::averageVolRounded, "mB:av(av(alpha1))", "mB:av(alpha1)");
-    op(FieldOp::maxUniform, "mB:max(av2alpha1,small)", "mB:av(av(alpha1))",
-        nullptr, nullptr, small);
-    op(FieldOp::divide, "mB:cS.q", "mB:av(av(alphaB))",
-        "mB:max(av2alpha1,small)");
-    op(FieldOp::clamp01, "mB:cS.new", "mB:cS.q");
-    assign(cS_, "mB:cS.new");
+    if (fusedProperties_)
+    {
+        fieldProgram()
+            .op(FieldOp::maxUniform, "mB:max(av2alpha1,small)",
+                "mB:av(av(alpha1))", nullptr, nullptr, small)
+            .op(FieldOp::divide, "mB:cS.q", "mB:av(av(alphaB))",
+                "mB:max(av2alpha1,small)")
+            .op(FieldOp::clamp01, "mB:cS.new", "mB:cS.q")
+            .store("metalBSurfaceFraction")
+            .run(engine_);
+    }
+    else
+    {
+        op(FieldOp::maxUniform, "mB:max(av2alpha1,small)", "mB:av(av(alpha1))",
+            nullptr, nullptr, small);
+        op(FieldOp::divide, "mB:cS.q", "mB:av(av(alphaB))",
+            "mB:max(av2alpha1,small)");
+        op(FieldOp::clamp01, "mB:cS.new", "mB:cS.q");
+        assign(cS_, "mB:cS.new");
+    }
     engine_.evaluateBoundaries(cS_);
 
     if (metalBSigma_)
@@ -315,15 +389,33 @@ void beamWeldFoamSolver::correctMetalBFraction()
     if (metalBVapour_)
     {
         // xB = molesB/((((1 - cS)*rho1)/MmA) + molesB), molesB = (cS*rhoB)/MmB
-        op(FieldOp::scale, "mB:cS*rhoB", "metalBSurfaceFraction", nullptr,
-            nullptr, rhoB_);
-        op(FieldOp::divide, "mB:molesB", "mB:cS*rhoB", "mB:MmB");
-        op(FieldOp::oneMinus, "mB:1-cS", "metalBSurfaceFraction");
-        op(FieldOp::scale, "mB:(1-cS)*rho1", "mB:1-cS", nullptr, nullptr,
-            phase1_.rho);
-        op(FieldOp::divide, "mB:molesA", "mB:(1-cS)*rho1", "mB:MmA");
-        op(FieldOp::add, "mB:moles", "mB:molesA", "mB:molesB");
-        op(FieldOp::divide, "metalBMoleFraction", "mB:molesB", "mB:moles");
+        fieldProgram p;
+        auto step = [&]
+        (
+            const FieldOp o, const char* r, const char* a,
+            const char* b = nullptr, const scalar s = 1
+        )
+        {
+            if (fusedProperties_)
+            {
+                p.op(o, r, a, b, nullptr, s);
+            }
+            else
+            {
+                op(o, r, a, b, nullptr, s);
+            }
+        };
+        step(FieldOp::scale, "mB:cS*rhoB", "metalBSurfaceFraction", nullptr, rhoB_);
+        step(FieldOp::divide, "mB:molesB", "mB:cS*rhoB", "mB:MmB");
+        step(FieldOp::oneMinus, "mB:1-cS", "metalBSurfaceFraction");
+        step(FieldOp::scale, "mB:(1-cS)*rho1", "mB:1-cS", nullptr, phase1_.rho);
+        step(FieldOp::divide, "mB:molesA", "mB:(1-cS)*rho1", "mB:MmA");
+        step(FieldOp::add, "mB:moles", "mB:molesA", "mB:molesB");
+        step(FieldOp::divide, "metalBMoleFraction", "mB:molesB", "mB:moles");
+        if (fusedProperties_)
+        {
+            p.store().run(engine_);
+        }
     }
 }
 
@@ -332,6 +424,39 @@ void beamWeldFoamSolver::correctMetalBDensity(const bool flux)
 {
     using gpufv::FieldOp;
     const scalar dRho = rhoB_ - phase1_.rho;
+    const scalar c1 = phase1_.rho*phase1_.nu;
+
+    // GPUFV_SPEEDUP bit 16: the operations below in one pass for rho and
+    // nu, one for rhoPhi
+    if (fusedProperties_)
+    {
+        fieldProgram p;
+        p.op(FieldOp::scale, "mB:alphaB*dRho", "alpha.metalB", nullptr, nullptr, dRho)
+         .op(FieldOp::add, "mB:rho.new", "rho", "mB:alphaB*dRho").store("rho");
+        metalProperty(p, "mB:rhoMetal", phase1_.rho, rhoB_);
+        p.op(FieldOp::scale, "mB:f*c2", "metalBFraction", nullptr, nullptr,
+             rhoB_*nuB_ - c1)
+         .op(FieldOp::add, "mB:metalNu.num", "mB:c1", "mB:f*c2")
+         .op(FieldOp::divide, "mB:metalNu", "mB:metalNu.num", "mB:rhoMetal")
+         .op(FieldOp::multiply, "mB:la*rhoMetal", "limitedAlpha1", "mB:rhoMetal")
+         .op(FieldOp::multiply, "mB:la*rhoMetal*nuMetal", "mB:la*rhoMetal",
+             "mB:metalNu")
+         .op(FieldOp::add, "nu.num", "mB:la*rhoMetal*nuMetal", "(1-la)*rho2*nu2")
+         .store()
+         .op(FieldOp::add, "nu.den", "mB:la*rhoMetal", "(1-la)*rho2").store()
+         .op(FieldOp::divide, "nu", "nu.num", "nu.den").store()
+         .run(engine_);
+        if (flux)
+        {
+            fieldProgram()
+                .op(FieldOp::scale, "mB:alphaPhiB*dRho", "alphaPhi.metalB",
+                    nullptr, nullptr, dRho)
+                .op(FieldOp::add, "mB:rhoPhi.new", "rhoPhi", "mB:alphaPhiB*dRho")
+                .store("rhoPhi")
+                .run(engine_);
+        }
+        return;
+    }
 
     // rho = ((alpha1*rho1) + (alpha2*rho2)) + (alphaB*(rhoB - rho1)): the
     // first sum is correctMixture's rho (same alpha1, alpha2)
@@ -353,7 +478,6 @@ void beamWeldFoamSolver::correctMetalBDensity(const bool flux)
     // viscosity nuM = ((rho1*nu1) + f*((rhoB*nuB) - (rho1*nu1)))/rhoM
     // (metalNu). "nu.num" is also the energy equation's mu (T6).
     metalProperty("mB:rhoMetal", phase1_.rho, rhoB_);
-    const scalar c1 = phase1_.rho*phase1_.nu;
     op(FieldOp::scale, "mB:f*c2", "metalBFraction", nullptr, nullptr,
         rhoB_*nuB_ - c1);
     op(FieldOp::add, "mB:metalNu.num", "mB:c1", "mB:f*c2");
