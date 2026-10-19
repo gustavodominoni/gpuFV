@@ -79,8 +79,9 @@ def extent(mask: np.ndarray, grid: StructuredGrid) -> Extent | None:
     x = grid.xc[ii] * 1e3
     y = grid.yc[jj] * 1e3
     z = grid.zc[kk] * 1e3
+    vol = float(grid.cell_volumes()[m3].sum())          # true cell volumes (graded meshes)
     return Extent(n, float(x.max() - x.min()), float(y.max() - y.min()), float(z.max() - z.min()),
-                  n * grid.cell_volume * 1e9, (float(x.min()), float(x.max())), (float(y.min()), float(y.max())),
+                  vol * 1e9, (float(x.min()), float(x.max())), (float(y.min()), float(y.max())),
                   (float(z.min()), float(z.max())))
 
 

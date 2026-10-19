@@ -131,6 +131,57 @@ def test_generate_with_band_grading(tmp_path, cfg, fix):
     assert "simpleGrading (((" in (dest / "system" / "blockMeshDict").read_text()
 
 
+# -- graded meshes in Results ---------------------------------------------------------------
+
+def _graded_grid():
+    from gpufv_ui.adapter.fields import StructuredGrid
+    xe = np.array([0.0, 4.0, 5.0, 6.0, 10.0])          # coarse - fine - fine - coarse
+    ye = np.array([0.0, 1.0, 3.0])
+    ze = np.array([0.0, 2.0])
+    c = lambda e: (e[:-1] + e[1:]) / 2                 # noqa: E731
+    return StructuredGrid(4, 2, 1, c(xe), c(ye), c(ze), "points", xe, ye, ze)
+
+
+def test_grid_edges_and_volumes():
+    from gpufv_ui.adapter.fields import StructuredGrid
+    g = _graded_grid()
+    assert g.edges("x").tolist() == [0, 4, 5, 6, 10]
+    v = g.cell_volumes()
+    assert v.shape == (1, 2, 4) and v[0, 0].tolist() == [8, 2, 2, 8] and v[0, 1].tolist() == [16, 4, 4, 16]
+    assert v.sum() == pytest.approx(10 * 3 * 2)
+    # without stored edges: half-way between the centres
+    u = StructuredGrid(3, 1, 1, np.array([0.5, 1.5, 2.5]), np.array([0.5]), np.array([0.5]), "blockMeshDict")
+    assert u.edges("x").tolist() == [0, 1, 2, 3] and u.edges("y").tolist() == [0, 1]
+
+
+def test_meltpool_volume_uses_true_cell_volumes():
+    from gpufv_ui.adapter.meltpool import extent
+    g = _graded_grid()
+    mask = np.zeros(g.n_cells, bool)
+    mask[[1, 2]] = True                                 # the two fine cells of row 0
+    e = extent(mask, g)
+    # 2 + 2 grid units^3 (x 1e9: m^3 -> mm^3); the mean cell volume would give 2 * 7.5
+    assert e.cells == 2 and e.volume_mm3 == pytest.approx(4e9)
+
+
+def test_heatmap_with_edges_draws_true_cell_sizes():
+    from gpufv_ui.web import charts
+    xe, ye = [0.0, 4.0, 5.0, 6.0, 10.0], [0.0, 1.0, 3.0]
+    z = [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]]
+    o = charts.heatmap_options(False, [2, 4.5, 5.5, 8], [0.5, 2], z, x_name="x [mm]", y_name="y [mm]", vmin=1,
+                               vmax=8, cmap=["#000", "#fff"], invert_y=True, unit="K", field="T", grid_px=(200, 100),
+                               x_edges=xe, y_edges=ye)
+    s = o["series"][0]
+    assert s["type"] == "custom" and ":renderItem" in s and s["encode"] == {"x": [6, 7], "y": [8, 9]}
+    assert o["xAxis"]["type"] == "value" and (o["xAxis"]["min"], o["xAxis"]["max"]) == (0.0, 10.0)
+    assert o["yAxis"]["inverse"] is True and (o["yAxis"]["min"], o["yAxis"]["max"]) == (0.0, 3.0)
+    cells = {(d[0], d[1]): d[6:10] for d in s["data"]}
+    assert cells[(0, 0)] == [0.0, 4.0, 0.0, 1.0] and cells[(1, 1)] == [4.0, 5.0, 1.0, 3.0]
+    with pytest.raises(ValueError):
+        charts.heatmap_options(False, [0, 1], [0], [[1, 2]], x_name="x", y_name="y", vmin=0, vmax=1, cmap=[],
+                               invert_y=False, unit="", field="", grid_px=(1, 1), x_edges=[0, 1], y_edges=[0, 1])
+
+
 # -- beam envelope -------------------------------------------------------------------------
 
 def _beam(**kw) -> geo.Beam:

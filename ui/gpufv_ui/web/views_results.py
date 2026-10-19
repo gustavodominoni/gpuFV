@@ -436,6 +436,8 @@ def preview(ctx: Ctx) -> None:
         vy = {"xy": g.yc, "zy": g.yc, "zx": g.xc}[pl_sel.value] * scale
         hname = {"xy": "x", "zy": "z", "zx": "z"}[pl_sel.value]
         vname = {"xy": "y", "zy": "y", "zx": "x"}[pl_sel.value]
+        # true cell edges: graded cells are drawn with their own sizes (the mesh points; indices: unit cells)
+        he, ve = g.edges(hname) * scale, g.edges(vname) * scale
         invert = vname == ctx.cfg.get("preview.depth_axis", "y")
         dmin, dmax = charts.data_range(sl)
         rng = p.get("pv_range")
@@ -453,14 +455,15 @@ def preview(ctx: Ctx) -> None:
         if cl.above or cl.below:
             notes.append("clamped to the end colours")
         range_note.text = "\n".join(notes)
-        lh = abs(hx[-1] - hx[0]) or 1.0
-        lv = abs(vy[-1] - vy[0]) or 1.0
+        lh = abs(he[-1] - he[0]) or 1.0
+        lv = abs(ve[-1] - ve[0]) or 1.0
         s = min(820 / lh, 340 / lv)
         gw, gh = max(160, int(lh * s)), max(120, int(lv * s))
         u = UNITS.get(f_sel.value, "")
         opts = charts.heatmap_options(ctx.dark, list(hx), list(vy), sl.tolist(), x_name=f"{hname} [{unit}]",
                                       y_name=f"{vname} [{unit}]", vmin=vmin, vmax=vmax, cmap=COLORMAPS[cm_sel.value],
-                                      invert_y=invert, unit=u, field=f_sel.value, grid_px=(gw, gh))
+                                      invert_y=invert, unit=u, field=f_sel.value, grid_px=(gw, gh),
+                                      x_edges=list(he), y_edges=list(ve))
         whole = vals
         info.text = (f"{f_sel.value} at t = {t_sel.value} s ({fd.fmt}{', uniform' if fd.uniform else ''}): slice "
                      f"{sl.shape[1]} x {sl.shape[0]} cells, min {dmin:.5g} / max {dmax:.5g} {u}; whole field min "

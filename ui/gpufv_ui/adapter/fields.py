@@ -192,10 +192,26 @@ class StructuredGrid:
     yc: np.ndarray
     zc: np.ndarray
     source: str               # "points", "blockMeshDict" or "indices"
+    # cell edges along each axis (n + 1 values) when known (from the points); else derived from the centres
+    xe: np.ndarray | None = None
+    ye: np.ndarray | None = None
+    ze: np.ndarray | None = None
 
     @property
     def n_cells(self) -> int:
         return self.nx * self.ny * self.nz
+
+    def edges(self, axis: str) -> np.ndarray:
+        """Cell edges along 'x', 'y' or 'z': the mesh points, or half-way between
+        the centres (the ends half a neighbouring gap out) when they are not known."""
+        e = {"x": self.xe, "y": self.ye, "z": self.ze}[axis]
+        if e is not None:
+            return e
+        c = np.asarray({"x": self.xc, "y": self.yc, "z": self.zc}[axis], dtype=float)
+        if len(c) == 1:
+            return np.array([c[0] - 0.5, c[0] + 0.5])
+        mid = (c[:-1] + c[1:]) / 2
+        return np.concatenate([[c[0] - (c[1] - c[0]) / 2], mid, [c[-1] + (c[-1] - c[-2]) / 2]])
 
     @property
     def dx(self) -> float:
@@ -211,7 +227,13 @@ class StructuredGrid:
 
     @property
     def cell_volume(self) -> float:
+        """Mean cell volume (exact only for uniform cells: see cell_volumes)."""
         return abs(self.dx * self.dy * self.dz)
+
+    def cell_volumes(self) -> np.ndarray:
+        """(nz, ny, nx) volume of every cell from the cell edges (graded meshes too)."""
+        dx, dy, dz = (np.abs(np.diff(self.edges(a))) for a in "xyz")
+        return dz[:, None, None] * dy[None, :, None] * dx[None, None, :]
 
     def as_3d(self, values: np.ndarray) -> np.ndarray:
         """(nz, ny, nx) view of a cell array in blockMesh order."""
@@ -274,7 +296,7 @@ def _grid_cached(case_str: str, mtime_key: float) -> StructuredGrid | None:
                    and np.allclose(P[..., 2], zs[:, None, None]))
         if aligned:
             return StructuredGrid(nx, ny, nz, (xs[:-1] + xs[1:]) / 2, (ys[:-1] + ys[1:]) / 2,
-                                  (zs[:-1] + zs[1:]) / 2, "points")
+                                  (zs[:-1] + zs[1:]) / 2, "points", xs.copy(), ys.copy(), zs.copy())
     # blockMeshDict vertices (axis-aligned box, uniform grading)
     try:
         fd = FoamDict.from_file(case / "system" / "blockMeshDict")

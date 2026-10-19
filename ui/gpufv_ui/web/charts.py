@@ -153,8 +153,13 @@ def data_range(values: Any) -> tuple[float, float]:
 
 def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[float]], *, x_name: str, y_name: str,
                     vmin: float, vmax: float, cmap: list[str], invert_y: bool, unit: str, field: str,
-                    grid_px: tuple[int, int]) -> dict[str, Any]:
+                    grid_px: tuple[int, int], x_edges: list[float] | None = None,
+                    y_edges: list[float] | None = None) -> dict[str, Any]:
     """z[row][col] with rows along ys and columns along xs (cell centres, mm).
+
+    With x_edges/y_edges (len(xs) + 1, len(ys) + 1 cell edges) each cell is
+    a rectangle at its true position on value axes, so graded cells keep
+    their sizes; without them, a category heatmap (all cells the same size).
 
     Values are clamped to [vmin, vmax] before drawing, so cells outside the
     range show the end colours and never disappear; the tooltip shows the
@@ -164,20 +169,48 @@ def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[f
     raw = np.asarray(z, dtype=float)
     cl = clamp_range(raw, vmin, vmax)
     vmin, vmax = cl.lo, cl.hi
+    sized = x_edges is not None and y_edges is not None
+    if sized and (len(x_edges) != raw.shape[1] + 1 or len(y_edges) != raw.shape[0] + 1):
+        raise ValueError("heatmap: edges must have one more value than the cells")
     data = []
     for j in range(raw.shape[0]):
         for i in range(raw.shape[1]):
             v = raw[j, i]
             if math.isfinite(v):
-                data.append([i, j, float(f"{cl.values[j, i]:.6g}"), round(xs[i], 4), round(ys[j], 4),
-                             float(f"{v:.6g}")])
+                row = [i, j, float(f"{cl.values[j, i]:.6g}"), round(xs[i], 4), round(ys[j], 4), float(f"{v:.6g}")]
+                if sized:      # 6..9: the cell's edges
+                    row += [float(x_edges[i]), float(x_edges[i + 1]), float(y_edges[j]), float(y_edges[j + 1])]
+                data.append(row)
     xa, ya = x_name.split(" ")[0], y_name.split(" ")[0]
     w, h = grid_px
     axis = {"axisLine": {"lineStyle": {"color": c["axis"]}}, "axisTick": {"lineStyle": {"color": c["axis"]}},
             "axisLabel": {"color": c["muted"], "fontSize": 10.5}, "nameTextStyle": {"color": c["ink2"], "fontSize": 11},
             "splitArea": {"show": False}}
-    xlab = [f"{x:.3f}" for x in xs]
-    ylab = [f"{y:.3f}" for y in ys]
+    if sized:
+        x_axis = {"type": "value", "min": float(min(x_edges[0], x_edges[-1])),
+                  "max": float(max(x_edges[0], x_edges[-1])), "name": x_name, "nameLocation": "middle",
+                  "nameGap": 26, **axis, "splitLine": {"show": False}}
+        y_axis = {"type": "value", "min": float(min(y_edges[0], y_edges[-1])),
+                  "max": float(max(y_edges[0], y_edges[-1])), "name": y_name, "nameLocation": "middle",
+                  "nameGap": 48, "inverse": invert_y, **axis, "splitLine": {"show": False}}
+        # one rectangle per cell between its edges (+0.6 px: no hairline gaps between neighbours)
+        series = {"type": "custom", "data": data, "encode": {"x": [6, 7], "y": [8, 9]}, "progressive": 0,
+                  ":renderItem": ("(params, api) => { const a = api.coord([api.value(6), api.value(8)]); "
+                                  "const b = api.coord([api.value(7), api.value(9)]); "
+                                  "return {type: 'rect', shape: {x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), "
+                                  "width: Math.abs(b[0] - a[0]) + 0.6, height: Math.abs(b[1] - a[1]) + 0.6}, "
+                                  "style: api.style()}; }"),
+                  "emphasis": {"itemStyle": {"borderColor": c["ink"], "borderWidth": 1}}}
+    else:
+        xlab = [f"{x:.3f}" for x in xs]
+        ylab = [f"{y:.3f}" for y in ys]
+        x_axis = {"type": "category", "data": xlab, "name": x_name, "nameLocation": "middle", "nameGap": 26, **axis,
+                  "axisLabel": {**axis["axisLabel"], "interval": max(0, len(xlab) // 8 - 1)}}
+        y_axis = {"type": "category", "data": ylab, "name": y_name, "nameLocation": "middle", "nameGap": 48,
+                  "inverse": invert_y, **axis,
+                  "axisLabel": {**axis["axisLabel"], "interval": max(0, len(ylab) // 6 - 1)}}
+        series = {"type": "heatmap", "data": data, "progressive": 0, "emphasis": {"itemStyle": {
+            "borderColor": c["ink"], "borderWidth": 1}}}
     return {
         "animation": False,
         "backgroundColor": "transparent",
@@ -189,10 +222,8 @@ def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[f
                                    f"{field} = ' + (" + NUM_FMT + f")(p.value[5]) + ' {unit}'"
                                    f" + (p.value[5] > {vmax!r} ? ' (▲ above max)' : "
                                    f"(p.value[5] < {vmin!r} ? ' (▼ below min)' : ''))")},
-        "xAxis": {"type": "category", "data": xlab, "name": x_name, "nameLocation": "middle", "nameGap": 26, **axis,
-                  "axisLabel": {**axis["axisLabel"], "interval": max(0, len(xlab) // 8 - 1)}},
-        "yAxis": {"type": "category", "data": ylab, "name": y_name, "nameLocation": "middle", "nameGap": 48,
-                  "inverse": invert_y, **axis, "axisLabel": {**axis["axisLabel"], "interval": max(0, len(ylab) // 6 - 1)}},
+        "xAxis": x_axis,
+        "yAxis": y_axis,
         "visualMap": {"type": "continuous", "dimension": 2, "min": vmin, "max": vmax, "calculable": True,
                       "realtime": False,
                       "orient": "vertical", "left": 64 + w + 18, "top": 18, "itemHeight": max(80, h - 40),
@@ -200,6 +231,5 @@ def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[f
                       "text": [("▲ " if cl.above else "") + f"{vmax:.4g} {unit}",
                                ("▼ " if cl.below else "") + f"{vmin:.4g} {unit}"],
                       "precision": 4},
-        "series": [{"type": "heatmap", "data": data, "progressive": 0, "emphasis": {"itemStyle": {
-            "borderColor": c["ink"], "borderWidth": 1}}}],
+        "series": [series],
     }

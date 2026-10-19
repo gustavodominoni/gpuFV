@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 from nicegui import run, ui
 
 import nicegui
@@ -386,10 +387,14 @@ class Shell:
                 def mm(v: float) -> str:
                     return f"{round(v * 1e3, 6) + 0.0:.3f}"
                 if g.source != "indices":
-                    rows += [("x range", f"{mm(g.xc[0] - g.dx / 2)} .. {mm(g.xc[-1] + g.dx / 2)} mm"),
-                             ("y range", f"{mm(g.yc[0] - g.dy / 2)} .. {mm(g.yc[-1] + g.dy / 2)} mm"),
-                             ("z range", f"{mm(g.zc[0] - g.dz / 2)} .. {mm(g.zc[-1] + g.dz / 2)} mm"),
-                             ("Cell size", f"{g.dx * 1e6:.1f} x {g.dy * 1e6:.1f} x {g.dz * 1e6:.1f} µm")]
+                    sizes = []
+                    for a in "xyz":
+                        e = g.edges(a)
+                        rows.append((f"{a} range", f"{mm(e[0])} .. {mm(e[-1])} mm"))
+                        d = np.abs(np.diff(e)) * 1e6
+                        sizes.append(f"{d.min():.1f}" if d.max() - d.min() <= 1e-6 * d.max()
+                                     else f"{d.min():.1f}..{d.max():.1f}")      # graded axis: smallest..largest
+                    rows.append(("Cell size", " x ".join(sizes) + " µm"))
                 kv(rows)
 
     def _status_bar(self) -> None:
