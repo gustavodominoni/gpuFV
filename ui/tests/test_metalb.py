@@ -1,5 +1,5 @@
 """Metal B (beamWeldFoam's second metal): the UI's checks against what
-gpuFV's phase9-metalB session reads (session/beamWeldFoamMetalB.H)."""
+gpuFV reads and requires (session/beamWeldFoamMetalB.H)."""
 
 import re
 from pathlib import Path
@@ -32,7 +32,29 @@ def test_checks_missing_and_not_positive():
     assert "missing beta" in text
     assert "rho (metal B)" in text and "Mm (metal B)" in text and "Mm (metal A)" in text
     assert "rho (metal A)" not in text
-    assert any(d.label == "Start field" for d in out)
+    assert ("Start field", "crit") in _levels(out)              # gpuFV stops without alpha.metalB
+
+
+def test_sigma_b_with_zero_sigma_a_is_crit():
+    out = metalb.checks(dict(B_FULL, sigma=1.9), dict(A, sigma=0.0), sigma_a_number=True, sigma_given=True,
+                        alpha_ok=True, start="0", rho_a=4500.0)
+    assert ("Metal B surface tension", "crit") in _levels(out)
+    ok = metalb.checks(dict(B_FULL, sigma=1.9), A, sigma_a_number=True, sigma_given=True, alpha_ok=True,
+                       start="0", rho_a=4500.0)
+    assert ("Metal B surface tension", "crit") not in _levels(ok)
+
+
+def test_alpha_without_props(tmp_path):
+    (tmp_path / "0").mkdir()
+    (tmp_path / "constant").mkdir()
+    assert metalb.alpha_without_props(tmp_path, set()) is None
+    (tmp_path / "0" / metalb.ALPHA).write_text("x")
+    d = metalb.alpha_without_props(tmp_path, set())
+    assert d is not None and d.level == "warn" and "0/alpha.metalB" in d.help
+    assert metalb.alpha_without_props(tmp_path, {metalb.PROPS}) is None          # being added
+    (tmp_path / metalb.PROPS).write_text("x")
+    assert metalb.alpha_without_props(tmp_path, set()) is None
+    assert metalb.alpha_without_props(tmp_path, set(), props_removed=True) is not None
 
 
 def test_switches_follow_gpufv():

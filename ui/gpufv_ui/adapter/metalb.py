@@ -185,6 +185,23 @@ def start_field_ok(case: Path, pending_new: set[str]) -> tuple[bool, str]:
     return (case / t / ALPHA).exists() or f"{t}/{ALPHA}" in pending_new, t
 
 
+def alpha_without_props(case: Path, pending_new: set[str], props_removed: bool = False) -> Derived | None:
+    """alpha.metalB in initial/ or the start time while there is no
+    physicalProperties.metalB (on disk or pending): gpuFV then runs one metal
+    and ignores alpha.metalB without a word."""
+    has_props = ((case / PROPS).exists() and not props_removed) or PROPS in pending_new
+    if has_props:
+        return None
+    times = time_dirs(case)
+    dirs = ["initial"] + ([times[-1][1]] if times else [])
+    found = [d for d in dirs if (case / d / ALPHA).exists() or f"{d}/{ALPHA}" in pending_new]
+    if not found:
+        return None
+    return Derived("Metal B", f"{ALPHA} without {PROPS}", "warn",
+                   f"{', '.join(f'{d}/{ALPHA}' for d in found)} is there but {PROPS} is not: gpuFV runs a single "
+                   f"metal and ignores {ALPHA}. Add metal B (Setup > Materials) or delete the field.")
+
+
 def options(b: dict[str, float | None], a_iface: dict[str, float | None], sigma_given: bool) -> list[str]:
     """The solver switches these values turn on (metalB.C readMetalB)."""
     out = []
@@ -220,11 +237,15 @@ def checks(b: dict[str, float | None], a_iface: dict[str, float | None], *, sigm
         out.append(Derived("Metal B surface tension", "not allowed here", "crit",
                            "sigma of metal B can only be given when metal A's sigma (phaseProperties) is a constant: "
                            "beamWeldFoam stops otherwise."))
+    elif sigma_given and b.get("sigma") is not None and a_iface.get("sigma") == 0:
+        out.append(Derived("Metal B surface tension", "metal A's sigma is 0", "crit",
+                           "The blend uses sigmaB/sigmaA: with metal A's sigma = 0 it is infinite and the forces become "
+                           "NaN (gpuFV and the CPU solver alike). Give metal A a sigma > 0 or remove metal B's."))
     if not alpha_ok:
         where = f"{start}/" if start else "the start time"
-        out.append(Derived("Start field", f"{ALPHA} missing in {where}", "warn",
-                           f"beamWeldFoam must read {ALPHA} at the start time. Setup > Geometry & mesh > Generate new "
-                           f"case creates it with the plate regions of metal B."))
+        out.append(Derived("Start field", f"{ALPHA} missing in {where}", "crit",
+                           f"gpuFV stops: it must read {ALPHA} at the start time when {PROPS} exists. Setup > "
+                           f"Geometry & mesh > Generate new case creates it with the plate regions of metal B."))
     full = dict(b)
     for k in ("cpsolid", "kappasolid"):
         if full.get(k) is None:

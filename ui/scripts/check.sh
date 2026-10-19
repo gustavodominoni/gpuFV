@@ -15,4 +15,5 @@ for m in pkgutil.walk_packages(gpufv_ui.__path__, "gpufv_ui."):
 from gpufv_ui.web.shell import VIEWS
 print("imports ok;", len(VIEWS), "views:", " ".join(VIEWS))
 EOF
+mkdir -p "$UI/.runtime"      # a fresh tree has no .runtime: pytest's --basetemp needs its parent
 $PY -m pytest -q -p no:cacheprovider --basetemp="$UI/.runtime/pytest" tests "$@"
