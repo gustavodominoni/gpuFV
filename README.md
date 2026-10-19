@@ -57,3 +57,7 @@ writes `<case>/gpuFV/runs/<id>/run.json` and `events.jsonl`.
 
 Set `GPUFV_ORACLE=1` before sourcing `etc/env.sh` to use the bitwise-oracle
 core (no FMA contraction), which reproduces OpenFOAM's arithmetic exactly.
+
+A beamWeldFoam case with a second metal (`constant/physicalProperties.metalB`
+and `alpha.metalB`, beamWeldFoam PR #4) runs with the same `-solver
+beamWeldFoam`; see Phase 9 in [docs/status.md](docs/status.md).

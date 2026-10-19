@@ -91,3 +91,33 @@ The fractions cS, ∇cS and xB computed here are dead. They are recomputed befor
 - **Metal-B volume:** within 0.003 % of its start value over 3 ms of EB_3D_dissimilar on the CPU. The VoF metal volume itself drifts 0.007 %.
 - **Temperature correctors:** about 6 per step during keyholing.
 - **CPU cost of the two-metal terms:** −0.5 % to +1.6 % per step. The GPU's added step time is measured, not assumed.
+
+## 6. Results before the merge into main (2026-10-19)
+
+**Checks** (all scripted; `tests/run_all.sh` runs the second one):
+
+| Check | Result |
+|---|---|
+| Single metal, branch vs main (EB_3D_coarse, 40 melting steps, default and FP64) | All written fields and solver lines bitwise identical. Only Tmax's header differs: it now carries dimTemperature |
+| `tools/metalB_reference/check_from0.sh`: EB_3D_dissimilar, 60 steps from t = 0, GPU vs the CPU reference | Within 1e-8 of each field's scale. With every speed-up off (GPUFV_SPEEDUP=0), the same files bit for bit |
+| `check_restart.sh`: 1 step from a 1 ms two-metal state, tight solvers | T 3.9e-10, U 2.9e-8, p 1.7e-11 |
+| Speed-ups off vs on, two metals (23 steps from EB_3D_coarse_dissimilar's 1 ms state) | Bitwise identical: 32 files and the solver lines |
+| Metal-B volume over 1 ms (EB_3D_coarse_dissimilar from 0) | +4.1e-6 relative (phase 1: −7.5e-7) |
+
+**Ratio fields.** metalBFraction, metalBSurfaceFraction, metalBMoleFraction and ∇cS differ from the CPU by O(1) only in gas cells (α1 < 1e-6, worst at α1 ≈ 1e-16 … 1e-23).
+- There, alphaB/max(α1, small) divides round-off-level values.
+- In interface cells (1e-6 ≤ α1 < 0.01) the differences are ≤ 3.8e-8; at α1 ≥ 0.01 they are ≤ 1e-12. T and ν agree everywhere (restart state, `build/mb_mask_check.py`).
+
+**Speed** (EB_3D_coarse_dissimilar, GPUFV_STAGE_TIMING):
+- Over the first 1 ms from t = 0, two metals took +17 % per step against EB_3D_coarse with one metal (0.110 vs 0.094 s/step). Two causes:
+  - 160 of the 7337 steps reach the ε loop's cap of 101 iterations (none with one metal), against 6–7 iterations otherwise;
+  - metal B's own operations.
+- Since commit 3aa6651, metal B's elementwise chains run as fieldProgram passes (GPUFV_SPEEDUP bit 16):
+  - transport, fractions and density: 4.1 → 3.4 ms per step;
+  - properties: 3.4 → 1.8 ms.
+- On the same state without the capped steps, two metals cost about +6 % per step over one metal. The remaining metal-B work is mostly the four rounded averages for cS (≈ 1 ms).
+
+**Open after the merge:**
+- Whether the CPU reference also reaches the ε cap on EB_3D_dissimilar-type states. The model description reports about 6 correctors per step. This belongs to the melting-loop (ε cap) diagnosis.
+- The longer validation run (D3, a CPU run of EB_3D_dissimilar to 3 ms) is on hold, at the user's call.
+- UI pages for metal B (Materials column, plate region).

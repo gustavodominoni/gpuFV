@@ -635,3 +635,25 @@ Plan, measurements and results: `docs/phase7-plan.md` (§8).
 **Next:**
 1. Phase 7 (performance), after reviewing `docs/phase7-plan.md` with the user.
 2. Still open from the plan's Phase 6 list: the case schema and `tools/gpufv-case`, runtime-modifiable heat-source parameters through commands, and (e) the full LasSim_1 against the experiment (the case first needs fixing, per the user).
+
+## Phase 9: the second metal (metal B)
+
+beamWeldFoam's optional second metal (the user's PR #4 at `f6c23dc`) runs on the GPU.
+- **What it adds:** a case with `constant/physicalProperties.metalB` and `alpha.metalB` gets:
+  - metal B transported within phase 1;
+  - per-cell mixed properties;
+  - Raoult's-law evaporation;
+  - solutal Marangoni flow;
+  - metal B's surface tension.
+- **Single metal:** without those files the solver is bitwise identical to before.
+- **Documents:**
+  - plan: `docs/phase9-metalB-plan.md`, `docs/phase9-metalB-gpu-port.md`;
+  - expression-level specs: `docs/phase9-metalB-spec-partA.md`, `-partB.md`;
+  - decisions, checks and results: `docs/phase9-metalB-spec.md` (§6);
+  - the model: `docs/phase9-metalB-model-description.md`.
+- **CPU reference:** `tools/metalB_reference/` builds it from PR #4, renamed (`foamRun -solver beamWeldFoamMetalB`). It also holds the checks and the test case generator (`make_coarse_dissimilar.sh`: EB_3D_coarse with two plates joined along the beam path).
+- **Validation:**
+  - 60 steps from t = 0 within 1e-8 of the CPU reference (in `tests/run_all.sh`);
+  - a 1-step restart from a 1 ms two-metal state within 1e-9 to 1e-11;
+  - speed-ups off/on bitwise identical.
+- **Speed:** about +6 % per step over one metal on the same state, plus steps where the ε loop reaches its cap (§6 of the spec).
