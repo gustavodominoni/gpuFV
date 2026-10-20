@@ -20,6 +20,7 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 from nicegui import app, run, ui
 
+from ..adapter import streamlines as stl
 from ..adapter import volume as vo
 from ..adapter.fields import FieldFormatError, read_field, scalar_fields_in, structured_grid, time_dirs
 from . import charts
@@ -37,6 +38,25 @@ _LOADER = ("if (!window.gfVolume) { await new Promise((ok, err) => { const s = d
            "return window.gfVolume.ok();")
 MODES = {0: "Blend", 1: "Maximum (X-ray)", 2: "Average"}
 GAS_3D = 0.5                                            # alpha.phase1 below this: gas, transparent with "Hide gas"
+SEEDS = {"beam": "Near the beam (± 0.5 mm)", "fast": "Fastest cells (whole phase)",
+         "selection": "Selection box (Field preview)", "uniform": "Uniform random"}
+
+
+def vector_fields_in(time_dir: Path) -> list[str]:
+    """volVectorField files of a time directory (header sniffed)."""
+    out = []
+    try:
+        names = sorted(e.name for e in time_dir.iterdir() if e.is_file())
+    except OSError:
+        return out
+    for n in names:
+        try:
+            with open(time_dir / n, "rb") as f:
+                if b"volVectorField" in f.read(1024):
+                    out.append(n)
+        except OSError:
+            pass
+    return out
 LINE_KEYS = {"domain": "Domain", "plates": "Plates", "selection": "Selection", "slice": "Slice", "beam": "Beam"}
 
 
@@ -234,6 +254,44 @@ def view3d(ctx: Ctx) -> None:
                             .classes("gf-muted").style("font-size:10.5px")
         info = ui.label("").classes("gf-muted")
         cid = f"c{canvas.id}"
+        with group("Streamlines (Stream Tracer)", "air", classes="w-full"):
+            with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
+                ui.label("Vector").classes("gf-muted")
+                s_vec = ui.select([], value=None).props("dense outlined options-dense").classes("gf-input")\
+                    .style("width:110px")
+                ui.label("Seeds").classes("gf-muted")
+                s_seed = ui.select(SEEDS, value=p.get("v3_s_seed", "beam") if p.get("v3_s_seed") in SEEDS else "beam")\
+                    .props("dense outlined options-dense").classes("gf-input").style("width:230px")\
+                    .tooltip("Where the lines start: random cells of the phase, more where the flow is fast, near "
+                             "the beam (the vapour plume out of the keyhole), anywhere in the phase, in the Field "
+                             "preview's selection box, or uniformly")
+                s_n = ui.number(value=int(p.get("v3_s_n", 400)), min=10, max=5000, step=50, precision=0)\
+                    .props("dense outlined").classes("gf-input").style("width:80px").tooltip("Number of seeds")
+                s_phase = ui.toggle({"gas": "Gas", "metal": "Metal", "all": "Both"},
+                                    value=p.get("v3_s_phase", "gas") if p.get("v3_s_phase") in ("gas", "metal", "all")
+                                    else "gas").props("dense no-caps unelevated size=sm toggle-color=primary")\
+                    .style("font-size:11px").tooltip("Lines stay in this phase (they stop at alpha.phase1 = 0.5)")
+                ui.label("Colour by").classes("gf-muted")
+                s_col = ui.toggle({"speed": "Speed", "field": "Volume field"}, value=p.get("v3_s_col", "speed"))\
+                    .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
+                s_cm = ui.select(list(COLORMAPS), value=colormap_name(p.get("v3_s_cm") or "Viridis"))\
+                    .props("dense outlined options-dense").classes("gf-input").style("width:110px")
+                s_go = button("Trace", icon="timeline", primary=True,
+                              tip="Integrates the streamlines at this time (both directions from each seed)")
+                s_clear = button("Clear", icon="clear", tip="Remove the streamlines")
+            with ui.row().classes("items-center no-wrap").style("gap:10px;flex-wrap:wrap"):
+                s_anim = ui.switch("Animate", value=bool(p.get("v3_s_anim", True))).props("dense")\
+                    .tooltip("Dashes move along the lines at the flow's relative speed")
+                ui.label("Speed").classes("gf-muted")
+                s_aspeed = ui.slider(min=0.1, max=4.0, step=0.1, value=float(p.get("v3_s_aspeed", 1.0)))\
+                    .props("dense label").style("width:120px")
+                ui.label("Opacity").classes("gf-muted")
+                s_alpha = ui.slider(min=0.1, max=1.0, step=0.05, value=float(p.get("v3_s_alpha", 0.85)))\
+                    .props("dense label").style("width:120px")
+                s_vol = ui.switch("Show volume", value=bool(p.get("v3_s_vol", True))).props("dense")\
+                    .tooltip("Off: only the lines (and the outlines)")
+                s_cbar = ui.html("", sanitize=False).style("width:260px")
+            s_status = ui.label("").classes("gf-muted")
         with group("Play over time", "play_circle", classes="w-full"):
             with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
                 ui.label("From").classes("gf-muted")
@@ -304,6 +362,10 @@ def view3d(ctx: Ctx) -> None:
             o["clip"] = None
             clip_lbl.text = ""
         p.update(v3_clip_ax=ax, v3_clip_keep=clip_keep.value, v3_clip_pos=float(clip_pos.value))
+        o.update(volume=bool(s_vol.value), salpha=float(s_alpha.value), animate=bool(s_anim.value),
+                 aspeed=float(s_aspeed.value), sstops=COLORMAPS[s_cm.value])
+        p.update(v3_s_vol=bool(s_vol.value), v3_s_alpha=float(s_alpha.value), v3_s_anim=bool(s_anim.value),
+                 v3_s_aspeed=float(s_aspeed.value), v3_s_cm=s_cm.value)
         p.update(v3_iso_on=bool(iso_sw.value), v3_iso=iso_in.value, v3_iso_a=float(iso_a.value),
                  v3_if_on=bool(if_sw.value), v3_if_a=float(if_a.value))
         p.update(v3_mode=o["mode"], v3_min=float(min_op.value), v3_zero=bool(zero_sw.value), v3_max=o["maxOp"],
@@ -340,19 +402,12 @@ def view3d(ctx: Ctx) -> None:
                 a[ax] = b[ax] = c
                 lines.append({"lo": a, "hi": b, "key": "slice", "colour": "--gf-beam", "fallback": "#eb6834",
                               "alpha": 0.9})
-            sel = p.get("pv_sel")
-            if sel:
-                try:
-                    from ..adapter.selection import box_from_plane
-                    n = charts.PLANE_AXES[pl][2]
-                    bx = box_from_plane(g, pl, charts.sel_rect(sel, pl), None if sel.get("layer") else tuple(sel[n]),
-                                        int(p.get("pv_index") or 0))
-                    c2 = vo.clip_box([v * scale for v in bx.lo], [v * scale for v in bx.hi], lo, hi)
-                    if c2:
-                        lines.append({"lo": c2[0], "hi": c2[1], "key": "selection", "colour": "--gf-accent",
-                                      "fallback": "#2a78d6", "alpha": 1.0})
-                except Exception:        # a stale selection only loses its outline
-                    pass
+            bx = pv_box()
+            if bx is not None:
+                c2 = vo.clip_box([v * scale for v in bx.lo], [v * scale for v in bx.hi], lo, hi)
+                if c2:
+                    lines.append({"lo": c2[0], "hi": c2[1], "key": "selection", "colour": "--gf-accent",
+                                  "fallback": "#2a78d6", "alpha": 1.0})
         bz = beam_z(tname)
         if bz is not None and lo[2] <= bz <= hi[2]:
             bx_ = beam_x()
@@ -360,6 +415,20 @@ def view3d(ctx: Ctx) -> None:
             lines.append({"lo": [x, lo[1], bz], "hi": [x, hi[1], bz], "key": "beam", "colour": "--gf-beam",
                           "fallback": "#eb6834", "alpha": 1.0})
         return lines
+
+    def pv_box():
+        """The Field preview's selection as a selection.Box [m] (same case), or None."""
+        sel = p.get("pv_sel")
+        if not sel or p.get("pv_case") != str(case):
+            return None
+        try:
+            from ..adapter.selection import box_from_plane
+            pl = p.get("pv_plane", "xy")
+            n = charts.PLANE_AXES[pl][2]
+            return box_from_plane(g, pl, charts.sel_rect(sel, pl), None if sel.get("layer") else tuple(sel[n]),
+                                  int(p.get("pv_index") or 0))
+        except Exception:            # a stale selection is ignored
+            return None
 
     def _fv(key: str) -> float | None:
         from ..adapter.foamdict import FoamDict
@@ -471,7 +540,13 @@ def view3d(ctx: Ctx) -> None:
 
     def on_time(_=None) -> None:
         refresh_fields()
-        ui.timer(0.01, load, once=True)
+        refresh_vectors()
+
+        async def again() -> None:
+            await load()
+            if s_state["on"]:                # streamlines follow the time
+                await trace_streams()
+        ui.timer(0.01, again, once=True)
 
     def build_frames(names: list[str], field: str, hide: bool, rng: list[float] | None):
         """All the chosen times as one byte string (one colour range: the user's, else min/max over all frames)."""
@@ -563,6 +638,114 @@ def view3d(ctx: Ctx) -> None:
             pfill.style(f"width:{100 * prog['done'] / prog['total']:.0f}%")
             pstatus.text = f"Building frames {prog['done']} / {prog['total']} ..."
 
+    # -- streamlines ---------------------------------------------------------------------------
+    def refresh_vectors() -> None:
+        vl = vector_fields_in(case / t_sel.value)
+        s_vec.set_options(vl, value=p.get("v3_s_vec") if p.get("v3_s_vec") in vl else ("U" if "U" in vl else
+                                                                                        (vl[0] if vl else None)))
+
+    def build_streams(tname: str, vec: str, mode: str, n: int, phase: str, colour_field: str | None,
+                      crange: tuple[float, float] | None):
+        t0 = time.perf_counter()
+        U = read_field(case / tname / vec).values
+        if U.ndim != 2 or U.shape[1] != 3:
+            raise ValueError(f"{vec} is not a vector field")
+        if U.shape[0] != g.n_cells:
+            U = np.broadcast_to(U.reshape(-1, 3)[:1], (g.n_cells, 3)).copy()      # uniform
+        alpha = None
+        try:
+            alpha = read_field(case / tname / "alpha.phase1").scalar(g.n_cells)
+        except (OSError, FieldFormatError, ValueError):
+            if phase != "all":
+                raise ValueError("alpha.phase1 is not readable: choose Both phases")
+        speed = np.linalg.norm(U, axis=1)
+        box = None
+        if mode == "beam":
+            bz, bxv = beam_z(tname), beam_x()
+            if bz is None:
+                raise ValueError("no beam position (heat-source keys) in system/fvSolution")
+            bxm = (bxv if bxv is not None else 0.5 * (vo_lo[0] + vo_hi[0])) / scale
+            r = 0.5e-3
+            box = ([bxm - r, -np.inf, bz / scale - r], [bxm + r, np.inf, bz / scale + r])
+        elif mode == "selection":
+            b = pv_box()
+            if b is None:
+                raise ValueError("no selection box in Field preview for this case")
+            box = (b.lo, b.hi)
+        pts = stl.seeds(g, n, speed=speed, alpha=alpha, phase=phase, box=box, weighted=mode != "uniform")
+        if len(pts) == 0:
+            raise ValueError("no seed cell (phase / box / speed)")
+        col = None
+        if colour_field:
+            col = read_field(case / tname / colour_field).scalar(g.n_cells)
+        L = stl.trace(g, U, pts, alpha=alpha, phase=phase, colour=col, crange=crange, scale=scale)
+        return L, time.perf_counter() - t0
+
+    vo_lo = [float(g.edges(a)[0]) * scale for a in "xyz"]
+    vo_hi = [float(g.edges(a)[-1]) * scale for a in "xyz"]
+    s_state: dict[str, Any] = {"on": False, "busy": False}
+
+    def stream_bar(lo: float, hi: float, unit: str) -> None:
+        stops = COLORMAPS[s_cm.value]
+        grad = ", ".join(f"{c} {100 * i / (len(stops) - 1):.0f}%" for i, c in enumerate(stops))
+        s_cbar.content = (f"<div style='height:10px;border-radius:2px;background:linear-gradient(90deg, {grad})'></div>"
+                          f"<div style='display:flex;justify-content:space-between;font-size:11px' class='gf-muted'>"
+                          f"<span>{lo:.4g}</span><span>{unit}</span><span>{hi:.4g}</span></div>")
+
+    async def trace_streams() -> None:
+        if s_state["busy"] or not s_vec.value:
+            if not s_vec.value:
+                s_status.text = "No vector field in this time directory."
+            return
+        if not state["loaded"]:
+            await load()
+        s_state["busy"] = True
+        s_go.disable()
+        s_status.text = "Tracing ..."
+        p.update(v3_s_vec=s_vec.value, v3_s_seed=s_seed.value, v3_s_n=int(s_n.value or 400), v3_s_phase=s_phase.value,
+                 v3_s_col=s_col.value)
+        by_field = s_col.value == "field" and f_sel.value
+        try:
+            L, secs = await run.io_bound(build_streams, t_sel.value, s_vec.value, s_seed.value, int(s_n.value or 400),
+                                         s_phase.value, f_sel.value if by_field else None,
+                                         state["vrange"] if by_field else None)
+        except (OSError, FieldFormatError, ValueError) as e:
+            s_status.text = f"Not available: {e}"
+            return
+        finally:
+            s_state["busy"] = False
+            s_go.enable()
+        if L.n_lines == 0:
+            s_status.text = "No streamline: the seeds are in still flow or leave the phase at once."
+            js(f"gfVolume.clearStreams('{cid}')")
+            return
+        tok = _stash(L.verts.tobytes())
+        try:
+            r = await ui.run_javascript(f"return gfVolume.streams('{cid}', '/gpufv_volume/{tok}', "
+                                        f"{json.dumps({'tref': L.tref})})", timeout=60)
+        except Exception as e:
+            s_status.text = f"Streamlines failed in the browser: {e}"
+            return
+        s_state["on"] = True
+        push_opts()
+        unit = state.get("unit", "") if by_field else "m/s"
+        stream_bar(L.cmin, L.cmax, unit)
+        s_status.text = (f"{L.n_lines} streamlines of {s_vec.value} at t = {t_sel.value} s ({L.n_points:,} points, "
+                         f"{fbytes(L.verts.nbytes)}), traced in {secs:.1f} s, download {r.get('ms', '?')} ms; "
+                         f"max speed along them {L.vmax:.3g} m/s. "
+                         "Instantaneous flow at this written time (pathlines would need U every few µs).")
+
+    def clear_streams() -> None:
+        s_state["on"] = False
+        s_status.text = ""
+        s_cbar.content = ""
+        js(f"window.gfVolume && gfVolume.clearStreams('{cid}')")
+
+    s_go.on_click(trace_streams)
+    s_clear.on_click(clear_streams)
+    for w in (s_anim, s_aspeed, s_alpha, s_vol, s_cm):
+        w.on_value_change(push_opts)
+
     pgo.on_click(preload)
     pstop.on_click(cancel)
     pstop.disable()
@@ -572,6 +755,7 @@ def view3d(ctx: Ctx) -> None:
     ui.timer(0.4, poll)
 
     refresh_fields()
+    refresh_vectors()
     t_sel.on_value_change(on_time)
     f_sel.on_value_change(on_field)
     gas_sw.on_value_change(lambda _: ui.timer(0.01, load, once=True))

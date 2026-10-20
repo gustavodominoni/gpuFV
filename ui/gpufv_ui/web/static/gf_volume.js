@@ -89,6 +89,20 @@ in vec3 p; uniform mat4 VP; void main() { gl_Position = VP * vec4(p, 1.0); }`;
   const LFS = `#version 300 es
 precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`;
 
+  // streamlines: segments coloured by c (0..1 through the colour map); with "animate", dashes move along tau
+  // (integration time), so they travel at the true relative speed of the flow
+  const SVS = `#version 300 es
+in vec3 p; in float c; in float tau; uniform mat4 VP; out float vc; out float vt;
+void main() { vc = c; vt = tau; gl_Position = VP * vec4(p, 1.0); }`;
+  const SFS = `#version 300 es
+precision highp float; uniform sampler2D cmap; uniform float flow; uniform float anim; uniform float alpha;
+uniform float tscale; in float vc; in float vt; out vec4 o;
+void main() {
+  float a = alpha;
+  if (anim > 0.5) { float ph = fract(vt * tscale - flow); a *= 0.12 + 0.88 * smoothstep(0.7, 1.0, ph); }
+  o = vec4(texture(cmap, vec2(vc, 0.5)).rgb, a);
+}`;
+
   // ---- small matrix helpers (column-major, like WebGL) -------------------------------------------------------
   function mul(a, b) {
     const o = new Float32Array(16);
@@ -145,7 +159,8 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
       const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true, antialias: true });
       if (!gl) throw new Error("WebGL2 is not available in this browser");
       this.gl = gl;
-      this.prog = this.program(VS, FS); this.lprog = this.program(LVS, LFS);
+      this.prog = this.program(VS, FS); this.lprog = this.program(LVS, LFS); this.sprog = this.program(SVS, SFS);
+      this.sbuf = gl.createBuffer(); this.scount = 0; this.shdr = null;
       this.quad = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
@@ -181,15 +196,16 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     }
-    setCmap(stops) {
-      this.opt.stops = stops;
+    setCmap(stops, key = "cmap") {
+      if (key === "cmap") this.opt.stops = stops;
+      if (!this.tex[key]) this.tex[key] = this.gl.createTexture();
       const c = stops.map(hex), px = new Uint8Array(256 * 4);
       for (let i = 0; i < 256; i++) {
         const x = i / 255 * (c.length - 1), k = Math.min(Math.floor(x), c.length - 2), f = x - k;
         for (let j = 0; j < 3; j++) px[i * 4 + j] = Math.round(255 * (c[k][j] * (1 - f) + c[k + 1][j] * f));
         px[i * 4 + 3] = 255;
       }
-      this.tex2d(this.tex.cmap, 256, 1, this.gl.RGBA8, this.gl.RGBA, this.gl.UNSIGNED_BYTE, px, this.gl.LINEAR);
+      this.tex2d(this.tex[key], 256, 1, this.gl.RGBA8, this.gl.RGBA, this.gl.UNSIGNED_BYTE, px, this.gl.LINEAR);
     }
     setOpacity() {
       const o = this.opt, px = new Uint8Array(256), span = Math.max(o.whi - o.wlo, 1e-6);
@@ -202,9 +218,11 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
     }
     set(o) {
       if (o.stops) this.setCmap(o.stops);
+      if (o.sstops) this.setCmap(o.sstops, "scmap");
       Object.assign(this.opt, o);
       this.setOpacity();
       if (o.lines) this.setLines(o.lines);
+      this.animLoop();
       this.draw();
     }
     toWorld(p) {           // display coordinates (mm) -> box space [0, L]; the depth axis is drawn upside down
@@ -226,6 +244,27 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
       gl.bindBuffer(gl.ARRAY_BUFFER, this.lbuf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
       this.lines = segs;
+    }
+    setStreams(buf, shdr) {            // Float32 (x, y, z [mm], c, tau) per vertex, pairs = segments
+      const v = new Float32Array(buf);
+      for (let i = 0; i < v.length; i += 5) {
+        const w = this.toWorld([v[i], v[i + 1], v[i + 2]]); v[i] = w[0]; v[i + 1] = w[1]; v[i + 2] = w[2];
+      }
+      const gl = this.gl;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.sbuf);
+      gl.bufferData(gl.ARRAY_BUFFER, v, gl.STATIC_DRAW);
+      this.scount = v.length / 5; this.shdr = shdr;
+      this.animLoop();
+      this.draw();
+    }
+    animLoop() {
+      if (this.anim || !(this.opt.animate && this.scount)) return;
+      const tick = () => {
+        if (!(this.opt.animate && this.scount) || !document.body.contains(this.cv)) { this.anim = null; this.render(); return; }
+        this.render(true);
+        this.anim = requestAnimationFrame(tick);
+      };
+      this.anim = requestAnimationFrame(tick);
     }
     load(buf, hdr) {
       const gl = this.gl, [nx, ny, nz] = hdr.shape, first = !this.hdr;
@@ -292,7 +331,7 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
       this.dirty = true;
       requestAnimationFrame(() => { this.dirty = false; this.render(); });
     }
-    render() {
+    render(animating) {
       const gl = this.gl, cv = this.cv, dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const w = Math.max(1, Math.round(cv.clientWidth * dpr)), h = Math.max(1, Math.round(cv.clientHeight * dpr));
       if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
@@ -310,7 +349,7 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
       gl.uniformMatrix4fv(U("invVP"), false, invert(VP));
       gl.uniform3fv(U("bmax"), this.L);
       gl.uniform1i(U("mode"), this.opt.mode);
-      gl.uniform1i(U("steps"), this.moving ? 160 : 520);
+      gl.uniform1i(U("steps"), this.moving || animating ? 160 : 520);
       gl.uniform1f(U("nlut"), this.hdr.nlut);
       gl.uniform1f(U("density"), this.opt.density);
       gl.uniform3fv(U("bg"), bg);
@@ -331,8 +370,30 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
       const ap = gl.getAttribLocation(p, "pos");
       gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 2, gl.FLOAT, false, 0, 0);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      if (o.volume !== false) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disableVertexAttribArray(ap);
+      if (this.scount && o.streams !== false) {
+        const sp = this.sprog, S = n => gl.getUniformLocation(sp, n);
+        gl.useProgram(sp);
+        gl.uniformMatrix4fv(S("VP"), false, VP);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tex.scmap || this.tex.cmap);
+        gl.uniform1i(S("cmap"), 1);
+        gl.uniform1f(S("alpha"), o.salpha ?? 0.85);
+        gl.uniform1f(S("anim"), o.animate ? 1 : 0);
+        const tref = (this.shdr && this.shdr.tref) || 1, ndash = o.ndash || 6;
+        gl.uniform1f(S("tscale"), ndash / tref);
+        gl.uniform1f(S("flow"), performance.now() / 1000 * (o.aspeed || 1));
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.sbuf);
+        const names = ["p", "c", "tau"], sizes = [3, 1, 1], offs = [0, 12, 16], locs = [];
+        for (let k = 0; k < 3; k++) {
+          const l = gl.getAttribLocation(sp, names[k]); locs.push(l);
+          gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, sizes[k], gl.FLOAT, false, 20, offs[k]);
+        }
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.drawArrays(gl.LINES, 0, this.scount);
+        gl.disable(gl.BLEND);
+        for (const l of locs) gl.disableVertexAttribArray(l);
+      }
       if (!this.lines.length) return;
       const lp = this.lprog; gl.useProgram(lp);
       gl.uniformMatrix4fv(gl.getUniformLocation(lp, "VP"), false, VP);
@@ -421,6 +482,15 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
       v.player = new Player(v, buf, hdr); v.player.show(hdr.start || 0);
       return { bytes: buf.byteLength, ms: Math.round(performance.now() - t0) };
     },
+    async streams(id, url, shdr) {
+      const t0 = performance.now();
+      const r = await fetch(url, { cache: "no-store" });
+      if (!r.ok) throw new Error("streamlines download: HTTP " + r.status);
+      const buf = await r.arrayBuffer(), v = get(id);
+      v.setStreams(buf, shdr);
+      return { bytes: buf.byteLength, ms: Math.round(performance.now() - t0) };
+    },
+    clearStreams(id) { const v = get(id); v.scount = 0; v.draw(); return true; },
     toggle(id) { const p = get(id).player; if (p) { p.timer ? p.pause() : p.play(); } return true; },
     step(id, d) { const p = get(id).player; if (p) { p.pause(); p.show(p.i + d); } return true; },
     seek(id, i) { const p = get(id).player; if (p) { p.pause(); p.show(+i); } return true; },
