@@ -16,6 +16,10 @@ NUM_FMT = ("v => (v === null || v === undefined || isNaN(v)) ? '–' : "
            "((Math.abs(v) !== 0 && (Math.abs(v) < 1e-3 || Math.abs(v) >= 1e5)) ? v.toExponential(3) : "
            "Number(v.toPrecision(5)).toString())")
 LOG_TICK = "v => v.toExponential(0)"
+# colour-bar label: up to 6 significant digits, no trailing zeros
+LABEL_FMT = ("v => (v === null || v === undefined || isNaN(v)) ? '-' : "
+             "((Math.abs(v) !== 0 && (Math.abs(v) < 1e-3 || Math.abs(v) >= 1e7)) ? "
+             "Number(v.toPrecision(6)).toExponential().replace('e+', 'e') : Number(v.toPrecision(6)).toString())")
 
 
 def colors(dark: bool) -> list[str]:
@@ -148,6 +152,12 @@ def multi_axis_options(dark: bool, series: list[tuple[str, list[list[float | Non
             unit = next(s[2] for s in series if s[3] == keys[a])
             label = names[0] if len(names) == 1 else keys[a]
             ax["name"] = f"{label} [{unit}]" if unit and unit != "-" else label
+            ys = [p[1] for s in series if s[3] == keys[a] for p in s[1]
+                  if len(p) > 1 and isinstance(p[1], (int, float)) and math.isfinite(p[1])]
+            if ys and max(ys) - min(ys) <= 1e-9 * max(abs(max(ys)), abs(min(ys)), 1e-300):
+                v0 = float(ys[0])            # a constant series: a tight range instead of ECharts' wide padding
+                pad = max(abs(v0) * 0.05, 1e-6)
+                ax["min"], ax["max"] = v0 - pad, v0 + pad
             ax["nameTextStyle"] = {**base["nameTextStyle"], "color": pal[slot]}
             ax["axisLine"] = {"show": True, "lineStyle": {"color": pal[slot]}}
         ax["nameGap"] = 46
@@ -273,6 +283,7 @@ def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[f
                   "axisLabel": {**axis["axisLabel"], "interval": max(0, len(ylab) // 6 - 1)}}
         series = {"type": "heatmap", "data": data, "progressive": 0, "emphasis": {"itemStyle": {
             "borderColor": HILITE, "borderWidth": 1.5, "shadowBlur": 4, "shadowColor": HALO}}}
+    up, down = ("▲ " if cl.above else ""), ("▼ " if cl.below else "")
     xu = x_name.split("[")[-1].rstrip("]") if "[" in x_name else "mm"
     yu = y_name.split("[")[-1].rstrip("]") if "[" in y_name else "mm"
     opts: dict[str, Any] = {
@@ -293,9 +304,10 @@ def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[f
                       "calculable": True, "realtime": False,
                       "orient": "vertical", "left": 64 + w + 18, "top": 18, "itemHeight": max(80, h - 40),
                       "itemWidth": 12, "inRange": {"color": cmap}, "textStyle": {"color": c["ink2"], "fontSize": 10.5},
-                      "text": [("▲ " if cl.above else "") + f"{vmax:.4g} {unit}",
-                               ("▼ " if cl.below else "") + f"{vmin:.4g} {unit}"],
-                      "precision": 4},
+                      # one label per end: the handles' own labels (no separate end texts, which doubled them)
+                      ":formatter": (f"v => (v >= {vmax!r} ? '{up}' : (v <= {vmin!r} ? '{down}' : '')) + ("
+                                     + LABEL_FMT + f")(v) + ' {unit}'"),
+                      "precision": 6},
         "series": [series],
     }
     if pan_zoom:

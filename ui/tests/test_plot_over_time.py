@@ -206,3 +206,13 @@ def test_time_chart_options():
     box = time_chart_options(False, [tp.Series("Temperature", "max", [0.0], [1.0])], {}, normalised=False)
     assert box["series"][0]["name"] == "Temperature (max)"
     assert charts.multi_axis_options(False, [("a", [[0, 1]], "K", "a")], x_name="t")["grid"]["left"] == 66
+
+
+def test_constant_series_gets_a_tight_axis():
+    c = tp.Series("alpha.phase1", "value", [0.0, 0.001, 0.002], [1.0, 1.0, 1.0])
+    o = time_chart_options(False, [c], {}, normalised=False)
+    assert o["yAxis"][0]["min"] == pytest.approx(0.95) and o["yAxis"][0]["max"] == pytest.approx(1.05)
+    z = time_chart_options(False, [tp.Series("u", "value", [0.0, 1.0], [0.0, 0.0])], {}, normalised=False)
+    assert z["yAxis"][0]["min"] == -1e-6 and z["yAxis"][0]["max"] == 1e-6
+    v = time_chart_options(False, [tp.Series("T", "value", [0.0, 1.0], [300.0, 400.0])], {}, normalised=False)
+    assert "min" not in v["yAxis"][0] and "max" not in v["yAxis"][0]       # a varying series keeps ECharts' own scale

@@ -36,6 +36,6 @@ def test_heatmap_values_outside_range_are_clamped_not_hidden():
     assert shown[(0, 1)] == (2428.0, 2500.0) and shown[(1, 1)] == (2428.0, 3100.0)
     vm = o["visualMap"]
     assert vm["min"] == 300 and vm["max"] == 2428 and vm["realtime"] is False
-    assert vm["text"][0].startswith("▲") and not vm["text"][1].startswith("▼")
+    assert "'▲ '" in vm[":formatter"] and "'▼ '" not in vm[":formatter"]      # arrow on the top label only
     assert all(vm["min"] <= d[2] <= vm["max"] for d in data)
     assert np.isfinite([d[2] for d in data]).all()

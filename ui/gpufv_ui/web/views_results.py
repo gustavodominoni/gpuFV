@@ -4,6 +4,7 @@ field preview and ParaView."""
 from __future__ import annotations
 
 import inspect
+import json
 import threading
 from pathlib import Path
 
@@ -731,6 +732,21 @@ def preview(ctx: Ctx) -> None:
                 alpha_err = str(e) or type(e).__name__
         if mine != gen[0]:
             return          # a newer draw started while this one was reading
+        # let the previous chart finish mounting before it is removed (NiceGUI's echart throws "reading 'dispose'"
+        # when it is deleted first); the same round trip measures the box
+        bw, bh = 820 + 64 + 110, 340 / 0.7
+        try:
+            dims = await ui.run_javascript(
+                "const old = %s; for (let n = 0; old != null && n < 80; n++) { const e = getElement(old); "
+                "if (!e || e.chart) break; await new Promise(r => setTimeout(r, 25)); } "
+                "const b = document.getElementById('c%d'); return b ? [b.clientWidth, window.innerHeight] : null;"
+                % (json.dumps(last.get("el_id")), box.id), timeout=5)
+            if dims and dims[0] > 300:
+                bw, bh = float(dims[0]), float(dims[1])
+        except (TimeoutError, RuntimeError):
+            pass
+        if mine != gen[0]:
+            return
         box.clear()
         raw = fd.scalar(g.n_cells)
         if raw.size != g.n_cells:
@@ -782,7 +798,9 @@ def preview(ctx: Ctx) -> None:
                 p["pv_point"] = None
         lh =abs(he[-1] - he[0]) or 1.0
         lv = abs(ve[-1] - ve[0]) or 1.0
-        s = min(820 / lh, 340 / lv)
+        # fill the box (true aspect, equal scale): up to the box width and ~55 % of the window height
+        # (what is visible above the console); dims were measured before the box was cleared
+        s = min(max(bw - 64 - 110 - 24, 200) / lh, max(0.55 * bh, 340) / lv)
         gw, gh = max(160, int(lh * s)), max(120, int(lv * s))
         u = UNITS.get(field, "")
         opts = charts.heatmap_options(ctx.dark, list(hx), list(vy), sl.tolist(), x_name=f"{hname} [{unit}]",

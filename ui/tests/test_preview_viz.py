@@ -167,3 +167,10 @@ def test_zoom_from_event():
     assert z == {"x": [10.0, 50.0], "y": [5.0, 6.0]}
     assert charts.zoom_from_event({}, {"x": [1.0, 2.0]}) == {"x": [1.0, 2.0]}
     assert charts.zoom_from_event({"batch": [{"start": None}]}, None) == {}
+
+
+def test_colour_bar_has_one_label_per_end():
+    vm = _opts()["visualMap"]
+    assert "text" not in vm and vm["precision"] == 6                      # no separate end texts (they doubled the handle labels)
+    f = vm[":formatter"]
+    assert "toPrecision(6)" in f and "' K'" in f
