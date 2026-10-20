@@ -26,6 +26,8 @@ _WORD_STOP = set(' \t\r\n;{}"')
 # Pending-edit path of a file the UI creates (launcher.apply_edits): the
 # edit's value is the whole text of the new file
 NEW_FILE = "<new file>"
+# ... and of a file it deletes (the value is unused; a backup is kept)
+DELETE_FILE = "<delete file>"
 
 
 @dataclass
@@ -446,6 +448,46 @@ class FoamDict:
                 pass
             raise
         self.original = self.text
+
+
+class DeletedFile(FoamDict):
+    """A file the UI deletes (launcher.apply_edits, DELETE_FILE): the
+    dictionary of its content with text = "" so that `changed` and `diff`
+    show the removal, and save() unlinks the file. The caller keeps the
+    backup (actions.review_and_save copies every changed file before save).
+    Binary files are never parsed or shown; they are deleted all the same."""
+
+    SHOWN_LINES = 40
+
+    def __init__(self, path: Path) -> None:
+        data = Path(path).read_bytes()
+        self.binary = has_binary_data(data)
+        self.size = len(data)
+        super().__init__("" if self.binary else data.decode("latin-1"), path)
+        self.original = self.text
+        self.text = ""
+        self.entries = []
+
+    @property
+    def changed(self) -> bool:
+        return True
+
+    def diff(self, name: str = "") -> str:
+        label = name or (str(self.path) if self.path else "file")
+        head = f"--- a/{label}\n+++ /dev/null\n"
+        if self.binary:
+            return head + f"@@ delete file @@\n-(binary data, {self.size} bytes)\n"
+        lines = self.original.splitlines()
+        shown = lines[:self.SHOWN_LINES]
+        more = len(lines) - len(shown)
+        body = "".join(f"-{ln}\n" for ln in shown) + (f"-... ({more} more lines)\n" if more > 0 else "")
+        return head + f"@@ -1,{len(lines)} +0,0 @@ delete file\n" + body
+
+    def save(self, path: str | os.PathLike[str] | None = None) -> None:
+        target = Path(path or self.path or "")
+        if not str(target):
+            raise DictEditError("no path to delete")
+        target.unlink()
 
 
 def number_or_none(value: str | None) -> float | None:

@@ -30,7 +30,7 @@ from pathlib import Path
 from ..config import Config
 from .cases import started_reason
 from .fields import time_dirs
-from .foamdict import NEW_FILE, FoamDict, has_binary_data  # noqa: F401  (NEW_FILE re-exported)
+from .foamdict import DELETE_FILE, NEW_FILE, FoamDict, has_binary_data  # noqa: F401  (re-exported)
 from .materials import Derived, derived, split_value
 
 PROPS = "constant/physicalProperties.metalB"
@@ -117,7 +117,7 @@ def alpha_template(alpha1_text: str) -> str | None:
     every value 0. None when alpha.phase1 holds per-cell/per-face data."""
     if has_binary_data(alpha1_text.encode("latin-1")) or re.search(r"\bnonuniform\b", alpha1_text):
         return None
-    t = re.sub(r'(\bobject\s+)"?alpha\.phase1"?(\s*;)', r"\1alpha.metalB\2", alpha1_text)
+    t = re.sub(r'(\bobject\s+)"?[^\s;"]+"?(\s*;)', r"\1alpha.metalB\2", alpha1_text, count=1)   # FoamFile header
     return re.sub(r"\buniform\s+[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", "uniform 0", t)
 
 
@@ -175,6 +175,65 @@ def stage_new(case: Path, cfg: Config) -> Staging:
     return st
 
 
+Pending = dict  # (file, dictionary path) -> value text, as in web.context.Ctx.pending
+
+
+def pending_new(pending: Pending) -> set[str]:
+    return {f for (f, p) in pending if p == NEW_FILE}
+
+
+def pending_deleted(pending: Pending) -> set[str]:
+    return {f for (f, p) in pending if p == DELETE_FILE}
+
+
+def is_on(case: Path, pending: Pending) -> bool:
+    """Is metal B on once the pending changes are saved?"""
+    return PROPS in pending_new(pending) or ((case / PROPS).exists() and PROPS not in pending_deleted(pending))
+
+
+def alpha_files(case: Path) -> list[str]:
+    """alpha.metalB as the solver reads it: in initial/ and in the start time (the latest)."""
+    times = time_dirs(case)
+    dirs = ["initial"] + ([times[-1][1]] if times else [])
+    return [f"{d}/{ALPHA}" for d in dirs if (case / d / ALPHA).exists()]
+
+
+def add(case: Path, cfg: Config, pending: Pending) -> Staging:
+    """'Add metal B': stage the new files. While the removal of metal B is
+    staged, Add undoes it instead (the files are still there)."""
+    st = Staging()
+    if PROPS in pending_deleted(pending):
+        for f in [f for f in pending_deleted(pending) if f == PROPS or f.endswith("/" + ALPHA)]:
+            pending.pop((f, DELETE_FILE), None)
+        return st
+    st = stage_new(case, cfg)
+    for rel, text in st.files.items():
+        pending[(rel, NEW_FILE)] = text
+    return st
+
+
+def remove(case: Path, pending: Pending, *, delete_alpha: bool = True) -> list[str]:
+    """'Remove metal B'. Metal B that is only staged: drop the staged files
+    and the edits made on them. Metal B on disk: stage the deletion of its
+    property file (and, with delete_alpha, of alpha.metalB in initial/ and
+    the start time; a backup is kept when saved). Returns the staged
+    deletions."""
+    for k in [k for k in pending if k[0] == PROPS and k[1] != DELETE_FILE]:
+        del pending[k]                                      # edits of the file that goes away
+    for f in pending_new(pending):
+        if f == PROPS or f.endswith("/" + ALPHA):
+            del pending[(f, NEW_FILE)]
+    out: list[str] = []
+    if (case / PROPS).exists():
+        pending[(PROPS, DELETE_FILE)] = ""
+        out.append(PROPS)
+    if delete_alpha:
+        for f in alpha_files(case):
+            pending[(f, DELETE_FILE)] = ""
+            out.append(f)
+    return out
+
+
 def start_field_ok(case: Path, pending_new: set[str]) -> tuple[bool, str]:
     """Is alpha.metalB in the time directory the solver starts from (the
     latest), on disk or as a pending new file?"""
@@ -185,16 +244,19 @@ def start_field_ok(case: Path, pending_new: set[str]) -> tuple[bool, str]:
     return (case / t / ALPHA).exists() or f"{t}/{ALPHA}" in pending_new, t
 
 
-def alpha_without_props(case: Path, pending_new: set[str], props_removed: bool = False) -> Derived | None:
+def alpha_without_props(case: Path, pending_new: set[str], props_removed: bool = False,
+                        deleted: set[str] | frozenset[str] = frozenset()) -> Derived | None:
     """alpha.metalB in initial/ or the start time while there is no
     physicalProperties.metalB (on disk or pending): gpuFV then runs one metal
-    and ignores alpha.metalB without a word."""
+    and ignores alpha.metalB without a word. `deleted`: files whose deletion
+    is pending."""
     has_props = ((case / PROPS).exists() and not props_removed) or PROPS in pending_new
     if has_props:
         return None
     times = time_dirs(case)
     dirs = ["initial"] + ([times[-1][1]] if times else [])
-    found = [d for d in dirs if (case / d / ALPHA).exists() or f"{d}/{ALPHA}" in pending_new]
+    found = [d for d in dirs if ((case / d / ALPHA).exists() and f"{d}/{ALPHA}" not in deleted)
+             or f"{d}/{ALPHA}" in pending_new]
     if not found:
         return None
     return Derived("Metal B", f"{ALPHA} without {PROPS}", "warn",

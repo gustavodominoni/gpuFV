@@ -15,7 +15,7 @@ from nicegui import run, ui
 from ..adapter import launcher as la
 from ..adapter.cases import unsupported_files
 from ..adapter.fields import time_dirs
-from ..adapter.foamdict import NEW_FILE, DictEditError
+from ..adapter.foamdict import DELETE_FILE, NEW_FILE, DictEditError
 from .common import button, code_block, confirm, dialog_frame, diff_html, text_input, win_path
 from .context import Ctx
 
@@ -189,8 +189,9 @@ def pending_text(file: str, path: str, value: str | None, *, short: bool = False
     """One pending change for display: 'system/controlDict: endTime = 0.1',
     or short 'endTime = 0.1'; boundary entries as 'U atmosphere/value = ...';
     removals as '... (removed)'; new files as 'physicalProperties.metalB (new file)'."""
-    if path == NEW_FILE:
-        return f"{file.rsplit('/', 1)[-1] if short else file} (new file)"
+    if path in (NEW_FILE, DELETE_FILE):
+        what = "new file" if path == NEW_FILE else "delete file"
+        return f"{file.rsplit('/', 1)[-1] if short else file} ({what})"
     if short:
         base = file.rsplit("/", 1)[-1]
         if path.startswith("boundaryField/"):

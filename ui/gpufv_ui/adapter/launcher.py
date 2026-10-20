@@ -28,7 +28,7 @@ from pathlib import Path
 from ..config import Config
 from .cases import is_case, readonly_reason
 from .fields import is_time_name, time_dirs
-from .foamdict import NEW_FILE, DictEditError, FoamDict
+from .foamdict import DELETE_FILE, NEW_FILE, DeletedFile, DictEditError, FoamDict
 from .processes import SolverProcess, processes_by_case
 
 
@@ -148,25 +148,62 @@ def open_dict(case: Path, rel: str) -> FoamDict:
     return FoamDict.for_field(p) if is_field_file(rel) else FoamDict.from_file(p)
 
 
-def apply_edits(case: Path, edits: list[Edit], *, save: bool = True) -> dict[str, FoamDict]:
+def _inside(case: Path, p: Path) -> bool:
+    try:
+        p.parent.resolve().relative_to(case.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def apply_edits(case: Path, edits: list[Edit], *, save: bool = True, skip_missing: bool = False
+                ) -> dict[str, FoamDict]:
     """Line-level edits grouped per file; returns the edited dictionaries
     (unsaved when save=False, for previews/diffs). An edit with path
     NEW_FILE creates its file (value = the whole text; refused when the file
-    exists); it is applied before the other edits of that file."""
+    exists); it is applied before the other edits of that file. An edit with
+    path DELETE_FILE deletes its file (DeletedFile; refused when the file is
+    missing or has other edits); the backup is the caller's. skip_missing
+    (a copy of a case that has only some time directories) skips a NEW_FILE
+    whose folder or a DELETE_FILE whose file is not there."""
     docs: dict[str, FoamDict] = {}
+    deleting = {e.file for e in edits if e.path == DELETE_FILE}
     for e in sorted(edits, key=lambda e: e.path != NEW_FILE):
+        if e.file in deleting and e.path != DELETE_FILE:
+            if e.path == NEW_FILE:
+                raise DictEditError(f"{e.file}: cannot be created and deleted at once")
+            if skip_missing and not (case / e.file).exists():
+                continue
+            raise DictEditError(f"{e.file}: is deleted, so it takes no other edit")
+        if e.path == DELETE_FILE:
+            p = case / e.file
+            if not _inside(case, p):
+                raise DictEditError(f"{e.file}: outside the case, not deleted")
+            if not p.is_file() and not p.is_symlink():
+                if skip_missing:
+                    continue
+                raise DictEditError(f"{e.file} does not exist: nothing to delete")
+            docs[e.file] = DeletedFile(p)
+            continue
         if e.path == NEW_FILE:
             p = case / e.file
             if p.exists() or e.file in docs:
                 raise DictEditError(f"{e.file} already exists: not created again")
             if not p.parent.is_dir():
+                if skip_missing:
+                    continue
                 raise DictEditError(f"{e.file}: the folder {p.parent.name}/ does not exist")
+            if not _inside(case, p):
+                raise DictEditError(f"{e.file}: outside the case, not created")
             d = FoamDict("", p)
             d.text = e.value or ""
             d.entries = d._parse()
             docs[e.file] = d
             continue
         if e.file not in docs:
+            if skip_missing and not (case / e.file).exists() and \
+                    any(x.file == e.file and x.path == NEW_FILE for x in edits):
+                continue                      # the new file was skipped: so are its line edits
             docs[e.file] = open_dict(case, e.file)
         if e.value is None:
             docs[e.file].remove(e.path)
@@ -237,7 +274,7 @@ def create_run(source: Path, dest: Path, cfg: Config, *, start_time: str = "late
             if (source / extra).is_dir():
                 shutil.copytree(source / extra, dest / extra, symlinks=True)
         if edits:
-            docs = apply_edits(dest, edits)
+            docs = apply_edits(dest, edits, skip_missing=True)
             for f, d in docs.items():
                 log.append(f"edited {f}:\n{d.diff(f)}")
         # Fresh run: always resume from the copied time
