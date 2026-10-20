@@ -65,7 +65,10 @@ real in both modes, always after a confirmation with a diff.
 | | **Parameter sweep**: grid over any numeric setting, values kept as typed, cases created (and optionally queued), `sweep.json`; never auto-started | done |
 | Results | **Melt pool** per written time (molten cells for epsilon1 > 0.5 and for T > Tsolidus, width/depth/length/volume, peak T, fusion zone from gpuFV's running maxima), cached in `ui/.runtime/cache`, plots over time | done |
 | | **Compare to reference** at matching times (default: the user's CPU case), table with differences and plots | done |
-| | **Field preview**: 2-D slices (cross-section x-y at the beam position, z-y at x, z-x at y) of any scalar field, binary or ASCII, colour maps, fixed range | done |
+| | **Field preview**: 2-D slices (cross-section x-y at the beam position, z-y at x, z-x at y) of any scalar field, binary or ASCII, true cell sizes on graded meshes, 12 colour maps, fixed range; hover value, wheel zoom/pan, **Select box** (drag) with a selection panel (stats, histogram, profile, time series, CSV); metalBFraction masked in the gas | done |
+| | **Plot over time** (like ParaView's): a clicked cell or the selection box (min/max/mean/volume-weighted mean), several fields on one chart (own y axes or normalised), progress/cancel, CSV; optional melt-pool width/depth/length from the Melt pool cache | done |
+| | **Playback**: preload the slice at every written time (progress, cancel, 50 MB cap with an automatic every-n-th step), then play in the browser (play/pause, step, slider, 1-30 frames/s, loop); one colour range over all frames by default; PNG and WebM export | done (WebM file not played back in testing) |
+| | **Saved views**: named presets (field, plane, slice, colour map/range, zoom, selection, playback range/speed) in `<case>/gpuFV/ui_views.json`, or `ui/.runtime/views/` for read-only cases; rename, delete, link (`&v=<name>`) | done |
 | | **ParaView**: creates `<case>.foam` if missing (never in read-only/running cases), opens it on Windows; Windows path with copy buttons | done (not clicked in testing) |
 | Workspace | **History & compare** two runs: settings diff (highlighted), env from run.sh, engine/binaries, timing (s/step, wall s per simulated ms), full dictionary diffs | done |
 | | **Logs**: tail (200/1000/5000 lines), live, filter, regex, errors/warnings highlight, search of the last 50 MB, download link | done |
@@ -122,6 +125,15 @@ is based on:
 
 The reference values are in `config.toml [mesh.estimate]`.
 
+**Two metals.** Each setFieldsDict region shows its metal (A, B, or "Other
+fields"); **Add plate region** adds an A or B box (B: x from HS_bg to the
+x-max wall), Remove/Restore drops or keeps a region. A new B region writes
+`alpha.phase1 1` and `alpha.metalB 1`: gpuFV clamps alpha.metalB to
+alpha.phase1, so a B box outside every A box needs both. The schematic draws
+the plates by metal, and the estimates give the metal A/B cell counts (exact,
+in setFields' region order). With metal B the GPU time per step is ×1.2 when
+it comes from a case without metal B (gpuFV measured +6..17 %).
+
 ### Materials
 
 One table for both phases (`constant/physicalProperties.phase1/.phase2`) and
@@ -133,6 +145,13 @@ written. An absent optional entry shows the value the solver uses instead
 (`= cp (1100)`), and typing a value adds the entry. The Checks panel is
 recomputed as you type. Other top-level entries (`viscosityModel`, `phases`)
 are shown read-only.
+
+**Metal B** (`constant/physicalProperties.metalB` plus `alpha.metalB`): the
+Metal B box adds it (new files, staged as pending edits) or removes it
+(pending file deletes, backed up before the delete; Undo until saved). The
+tables get a Metal B column; an empty interface value shows the metal A value
+the solver falls back to (`= metal A (1.5)`). Values written with a dimension
+prefix in the metal B file are read-only (gpuFV reads plain numbers there).
 
 ### Boundary conditions
 
