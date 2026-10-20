@@ -1,0 +1,82 @@
+"""adapter/volume.py: the 3-D view's byte volume and axis lookup tables."""
+
+import numpy as np
+import pytest
+
+from gpufv_ui.adapter import volume as vo
+from gpufv_ui.adapter.fields import StructuredGrid
+
+
+def grid(nx=4, ny=3, nz=2, xe=None):
+    xe = np.linspace(0, 4e-3, nx + 1) if xe is None else np.asarray(xe)
+    ye, ze = np.linspace(0, 3e-3, ny + 1), np.linspace(0, 2e-3, nz + 1)
+    c = lambda e: 0.5 * (e[1:] + e[:-1])
+    return StructuredGrid(nx, ny, nz, c(xe), c(ye), c(ze), "points", xe, ye, ze)
+
+
+def test_quantise_reserves_zero_and_clamps():
+    b = np.frombuffer(vo.quantise([0.0, 0.5, 1.0, 2.0, -1.0, np.nan], 0.0, 1.0), np.uint8).reshape(-1, 2)
+    assert b[:, 0].tolist() == [1, 128, 255, 255, 1, 0]
+    assert b[:, 1].tolist() == [255, 255, 255, 255, 255, 0]
+
+
+def test_quantise_hidden_cells_are_transparent():
+    b = np.frombuffer(vo.quantise([1, 2, 3], 1, 3, hidden=[False, True, False]), np.uint8).reshape(-1, 2)
+    assert b[1].tolist() == [0, 0] and b[0, 1] == 255 and b[2, 0] == 255
+    with pytest.raises(ValueError):
+        vo.quantise([1, 2, 3], 1, 3, hidden=[True])
+
+
+def test_quantise_flat_range_does_not_divide_by_zero():
+    b = np.frombuffer(vo.quantise([5.0, 5.0], 5.0, 5.0), np.uint8).reshape(-1, 2)
+    assert b[:, 0].tolist() == [1, 1]
+
+
+def test_axis_lookup_uniform_is_identity():
+    lut = vo.axis_lookup(np.linspace(0, 1, 11), n_lut=101)
+    assert np.allclose(lut, np.linspace(0, 1, 101), atol=1e-6)
+
+
+def test_axis_lookup_graded_is_exact_at_edges_and_monotonic():
+    e = np.array([0.0, 0.1, 0.15, 0.2, 1.0])            # a fine band, then one big cell
+    lut = vo.axis_lookup(e, n_lut=1001)
+    assert np.all(np.diff(lut) >= 0)
+    for i, x in enumerate(e):
+        assert lut[int(round(x * 1000))] == pytest.approx(i / 4, abs=1e-6)
+
+
+def test_axis_lookup_flip_and_bad_edges():
+    e = np.linspace(0, 1, 5)
+    assert np.allclose(vo.axis_lookup(e, 11, flip=True), vo.axis_lookup(e, 11)[::-1])
+    with pytest.raises(ValueError):
+        vo.axis_lookup([0.0, 0.0, 1.0])
+
+
+def test_build_volume_layout_header_and_counts():
+    g = grid()
+    vals = np.arange(g.n_cells, dtype=float)          # blockMesh order: x fastest, then y, then z
+    hidden = vals < 3
+    vol = vo.build_volume(g, vals, vmin=0, vmax=g.n_cells - 1, hidden=hidden)
+    rg = np.frombuffer(vol.data, np.uint8).reshape(g.nz, g.ny, g.nx, 2)
+    assert rg[0, 0, :3, 1].tolist() == [0, 0, 0] and rg[0, 0, 3, 1] == 255
+    assert rg[-1, -1, -1, 0] == 255                    # the last cell holds the max
+    assert vol.visible == g.n_cells - 3 and len(vol.data) == 2 * g.n_cells
+    assert vol.lo == pytest.approx((0, 0, 0)) and vol.hi == pytest.approx((4, 3, 2))
+    h = vo.header(vol, flip="y")
+    assert h["shape"] == [4, 3, 2] and h["nlut"] == vo.N_LUT and len(h["lut"]) == 3 and h["flip"] == "y"
+    assert h["lut"][1][0] == pytest.approx(1.0)        # y flipped: the box bottom is the far (deep) end
+    with pytest.raises(ValueError):
+        vo.build_volume(g, vals[:-1], vmin=0, vmax=1)
+
+
+def test_pick_frames_keeps_last_and_respects_cap():
+    names = [str(i) for i in range(10)]
+    assert vo.pick_frames(names, 1, 10, cap=1000) == (names, 1)
+    assert vo.pick_frames(names, 4, 10, cap=1000) == (["0", "4", "8", "9"], 4)
+    out, n = vo.pick_frames(names, 1, 100, cap=450)
+    assert len(out) * 100 <= 450 and out[-1] == "9" and n > 1
+
+
+def test_clip_box():
+    assert vo.clip_box([-85, 1, -1], [85, 3, 1], [0, 0, 0], [3, 3, 6]) == ([0, 1, 0], [3, 3, 1])
+    assert vo.clip_box([4, 0, 0], [5, 1, 1], [0, 0, 0], [3, 3, 3]) is None
