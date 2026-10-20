@@ -24,13 +24,34 @@ CHART = {
              "grid": "#2c2c2a", "axis": "#383835", "tooltip_bg": "#232325", "tooltip_border": "#383835"},
 }
 
-# Sequential colour maps for field previews (low -> high)
+# Colour maps for field previews (low -> high); the first one is the default
 COLORMAPS = {
-    "Blue (sequential)": ["#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b"],
-    "Inferno": ["#000004", "#320a5e", "#781c6d", "#bb3754", "#ed6925", "#fbb61a", "#fcffa4"],
-    "Viridis": ["#440154", "#3b528b", "#21918c", "#5ec962", "#fde725"],
-    "Rainbow (classic CFD)": ["#0000ff", "#00a2ff", "#00ffd0", "#3cff00", "#f2ff00", "#ff9d00", "#ff0000"],
+    "Blue": ["#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b"],
+    "Inferno": ["#000004", "#1f0c48", "#550f6d", "#88226a", "#ba3655", "#e35933", "#f98e09", "#f9cb35", "#fcffa4"],
+    "Viridis": ["#440154", "#472d7b", "#3b528b", "#2c728e", "#21918c", "#28ae80", "#5ec962", "#addc30", "#fde725"],
+    "Plasma": ["#0d0887", "#4c02a1", "#7e03a8", "#a92395", "#cc4778", "#e56b5d", "#f89540", "#fdc527", "#f0f921"],
+    "Magma": ["#000004", "#1c1044", "#4f127b", "#812581", "#b5367a", "#e55964", "#fb8761", "#fec287", "#fcfdbf"],
+    "Cividis": ["#00224e", "#123570", "#3b496c", "#575d6d", "#707173", "#8a8779", "#a69d75", "#c4b56c", "#e4cf5b",
+                "#fee838"],
+    "Turbo": ["#30123b", "#4662d7", "#36aaf9", "#1ae4b6", "#72fe5e", "#c8ef34", "#faba39", "#f66b19", "#ca2a04",
+              "#7a0403"],
+    "Rainbow": ["#0000ff", "#00a2ff", "#00ffd0", "#3cff00", "#f2ff00", "#ff9d00", "#ff0000"],
+    "Jet": ["#00007f", "#0000ff", "#007fff", "#00ffff", "#7fff7f", "#ffff00", "#ff7f00", "#ff0000", "#7f0000"],
+    "Cool-warm": ["#3b4cc0", "#688aef", "#9abbff", "#c9d8ef", "#dddddd", "#f2cbb7", "#f7a889", "#e36a53", "#b40426"],
+    "Blue-red": ["#053061", "#2166ac", "#4393c3", "#92c5de", "#d1e5f0", "#f7f7f7", "#fddbc7", "#f4a582", "#d6604d",
+                 "#b2182b", "#67001f"],        # RdBu reversed: blue low, red high
+    "Grey": ["#000000", "#404040", "#808080", "#bfbfbf", "#ffffff"],
 }
+COLORMAP_ALIASES = {"Blue (sequential)": "Blue", "Rainbow (classic CFD)": "Rainbow", "RdBu": "Blue-red",
+                    "Gray": "Grey", "Coolwarm": "Cool-warm"}
+
+
+def colormap_name(name: str | None) -> str:
+    """A stored colour-map name (old names with '(...)' too) -> a key of COLORMAPS (else the default)."""
+    name = COLORMAP_ALIASES.get(name or "", name or "")
+    if name not in COLORMAPS:
+        name = COLORMAP_ALIASES.get(name.split(" (")[0], name.split(" (")[0])
+    return name if name in COLORMAPS else next(iter(COLORMAPS))
 
 STATUS = {   # state -> (icon, css class)
     "running": ("play_circle", "st-run"),
@@ -277,6 +298,21 @@ body { font-family: var(--gf-font); font-size: 12px; color: var(--gf-text); back
   display: flex; gap: 8px; align-items: center; white-space: nowrap; }
 .gf-grid2 { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(190px, 1fr); gap: 6px; flex: 1 1 auto;
   min-height: 0; }
+
+/* field preview: selection bounds, depth bar, playback */
+.gf-selgrid { display:grid; grid-template-columns: 58px 1fr 1fr; gap:3px 4px; align-items:center; }
+.gf-selgrid .ax { font-family: var(--gf-mono); font-size: 11px; color: var(--gf-text2); }
+.gf-depthbar { position:relative; height:8px; background:var(--gf-head); border:1px solid var(--gf-border-soft); margin:4px 0; }
+.gf-depthbar .rng { position:absolute; top:0; bottom:0; background:var(--gf-accent); opacity:.55; }
+.gf-depthbar .pos { position:absolute; top:-3px; bottom:-3px; width:2px; margin-left:-1px; background:var(--gf-crit); }
+.gf-play { border: 1px solid var(--gf-border-soft); background: var(--gf-surface); padding: 4px 8px; display: flex;
+  flex-direction: column; gap: 4px; }
+.gfp-bar { display: flex; align-items: center; gap: 4px; }
+.gfp-btn { background: transparent; border: 1px solid var(--gf-border-soft); color: var(--gf-text); cursor: pointer;
+  height: 26px; width: 30px; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+.gfp-btn:hover { background: var(--gf-hover); }
+.gfp-btn .q-icon { font-size: 18px; }
+.gf-play .tlabel { font-family: var(--gf-mono); font-size: 12px; min-width: 120px; }
 
 /* tabs inside panes */
 .gf-tabs { min-height: 26px; background: var(--gf-head2); border-bottom: 1px solid var(--gf-border); }

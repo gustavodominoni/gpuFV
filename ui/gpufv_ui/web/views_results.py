@@ -3,6 +3,7 @@ field preview and ParaView."""
 
 from __future__ import annotations
 
+import inspect
 import threading
 from pathlib import Path
 
@@ -11,14 +12,18 @@ from nicegui import run, ui
 
 from ..adapter.fields import (FieldFormatError, nearest_index, read_field, scalar_fields_in, slice_plane,
                               structured_grid, time_dirs)
+from ..adapter import timeplot
 from ..adapter.foamdict import FoamDict
 from ..adapter.meltpool import MeltCache, MeltMetrics
 from ..config import expand
 from . import actions, charts
 from .common import DASH, banner, button, code_block, esc, fnum, group, kv, plural, text_input, win_path
 from .context import Ctx
+from ..adapter.views_store import ViewStore
+from .playback import Playback, views_bar
+from .plot_time import plot_time_panel
 from .shell import register
-from .theme import COLORMAPS
+from .theme import COLORMAPS, colormap_name
 
 _CACHE = MeltCache()
 _CACHE_LOCK = threading.Lock()
@@ -253,6 +258,35 @@ def compare_ref(ctx: Ctx) -> None:
 PLANES = {"xy": "Cross-section x-y at z (beam position)", "zy": "Longitudinal z-y at x", "zx": "Plan view z-x at y"}
 UNITS = {"Temperature": "K", "T": "K", "alpha.phase1": "-", "epsilon1": "-", "p_rgh": "Pa", "p": "Pa",
          "Tmax": "K", "fusionZone": "-"}
+MODES = {"pan": "Pan / zoom", "select": "Select box"}
+DEPTHS = {"layer": "Slice layer", "range": "Range"}
+HINTS = {"pan": "Wheel: zoom at the cursor · drag: pan · hover: cell value",
+         "select": "Drag a rectangle on the slice: the cells whose centres are inside are selected · wheel: zoom"}
+
+
+def _take_brush_js(el_id: int) -> str:
+    """Gives the chart's mouse to the rect brush once the chart exists (it initialises asynchronously)."""
+    return ("(() => { let n = 0; const go = () => { const e = getElement(%d); const c = e && e.chart; "
+            "if (c) c.dispatchAction({type: 'takeGlobalCursor', key: 'brush', brushOption: {brushType: 'rect', "
+            "brushMode: 'single'}}); else if (n++ < 100) setTimeout(go, 30); }; go(); })()" % el_id)
+
+
+def _depth_bar(dom: tuple[float, float], rng: tuple[float, float], pos: float) -> str:
+    """HTML: the domain along the slice normal, the selection's depth range (bar) and the slice (red tick)."""
+    lo, hi = min(dom), max(dom)
+    span = (hi - lo) or 1.0
+
+    def pct(v: float) -> float:
+        return min(100.0, max(0.0, (v - lo) / span * 100))
+    a, b = pct(min(rng)), pct(max(rng))
+    return (f"<div class='gf-depthbar'><div class='rng' style='left:{a:.2f}%;width:{max(b - a, 0.6):.2f}%'></div>"
+            f"<div class='pos' style='left:{pct(pos):.2f}%'></div></div>")
+
+
+def _n_in(centres: np.ndarray, rng: list[float]) -> int:
+    lo, hi = min(rng), max(rng)
+    tol = 1e-9 * max(1.0, abs(hi - lo))
+    return int(np.count_nonzero((centres >= lo - tol) & (centres <= hi + tol)))
 
 
 @register("preview", "Results", "Field preview", "grid_view")
@@ -264,7 +298,7 @@ def preview(ctx: Ctx) -> None:
     case = ctx.case
     g = structured_grid(case)
     times = time_dirs(case)
-    with ui.element("div").classes("gf-ws-fill"):
+    with ui.element("div").classes("gf-ws-fill").style("height:auto;min-height:100%"):
         if g is None:
             banner("The field preview needs a single-block structured mesh: not available for this case.", "info")
             return
@@ -274,9 +308,13 @@ def preview(ctx: Ctx) -> None:
         p = ctx.prefs
         tnames = [n for _, n in times]
         if p.get("pv_case") != str(case):
-            p.update(pv_case=str(case), pv_time=tnames[-1], pv_field=None, pv_plane="xy", pv_index=None)
+            p.update(pv_case=str(case), pv_time=tnames[-1], pv_field=None, pv_plane="xy", pv_index=None,
+                     pv_sel=None, pv_zoom=None, pv_point=None)
             if not p.get("pv_lock"):
                 p["pv_range"] = None
+        p["pv_cmap"] = colormap_name(p.get("pv_cmap"))          # old names ("Blue (sequential)") still work
+        unit = "mm" if g.source != "indices" else "cell"
+        scale = 1e3 if g.source != "indices" else 1.0
         with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
             ui.label("Time [s]")
             t_sel = ui.select(tnames, value=p.get("pv_time") if p.get("pv_time") in tnames else tnames[-1])\
@@ -288,36 +326,99 @@ def preview(ctx: Ctx) -> None:
             pl_sel = ui.select(PLANES, value=p.get("pv_plane", "xy")).props("dense outlined options-dense")\
                 .classes("gf-input").style("width:235px")
             ui.label("Colours")
-            cm_sel = ui.select(list(COLORMAPS), value=p.get("pv_cmap", list(COLORMAPS)[0]))\
-                .props("dense outlined options-dense").classes("gf-input").style("width:150px")
+            cm_sel = ui.select(list(COLORMAPS), value=p["pv_cmap"]).props("dense outlined options-dense")\
+                .classes("gf-input").style("width:120px")
         with ui.row().classes("items-center no-wrap w-full").style("gap:8px"):
             pos_lbl = ui.label("").classes("gf-mono").style("min-width:170px")
             slider = ui.slider(min=0, max=1, step=1, value=0).props("dense label-always=false").style("flex:1")
             beam_btn = button("At beam", icon="my_location", tip="Move the plane to the beam centre at this time")
+        with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
+            mode_tg = ui.toggle(MODES, value=p.get("pv_mode", "pan") if p.get("pv_mode") in MODES else "pan")\
+                .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")\
+                .tooltip("Pan / zoom: drag moves the image. Select box: drag draws the selection.")
+            zoom_btn = button("Reset zoom", icon="zoom_out_map", tip="Show the whole plane again")
+            clear_btn = button("Clear selection", icon="deselect", tip="Remove the selection box")
+            hint = ui.label(HINTS[mode_tg.value]).classes("gf-muted").style("font-size:11px")
+        vb_out = ui.element("div").classes("w-full")
         info = ui.label("").classes("gf-muted")
-        with ui.row().classes("w-full no-wrap items-stretch").style("gap:6px;flex:1;min-height:300px"):
+        with ui.row().classes("w-full no-wrap items-stretch").style("gap:6px;min-height:300px"):
             box = ui.element("div").classes("gf-chart-box").style("flex:1;min-width:0;overflow:auto")
-            with ui.element("div").classes("gf-group").style("width:172px;flex-shrink:0;align-self:flex-start"):
-                with ui.element("div").classes("gf-group-title"):
-                    ui.icon("palette").style("font-size:14px")
-                    ui.label("Colour range")
-                with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:5px"):
-                    ui.label("Max").classes("gf-muted")
-                    vmax_in = text_input("", placeholder="data max")
-                    ui.label("Min").classes("gf-muted")
-                    vmin_in = text_input("", placeholder="data min")
-                    for w in (vmin_in, vmax_in):
-                        w.tooltip("Enter to apply. Values outside the range take the end colours.")
-                    apply_btn = button("Apply range", icon="check", tip="Stretch the colours over [min, max]")
-                    reset_btn = button("Reset to data range", icon="restart_alt",
-                                       tip="Use the slice's own min/max (also: Enter on empty inputs)")
-                    lock_sw = ui.switch("Lock range", value=bool(p.get("pv_lock"))).props("dense")\
-                        .tooltip("Keep this range when the time, field or plane changes (to compare times)")
-                    range_note = ui.label("").classes("gf-note").style("white-space:pre-line")
-                    ui.label("Drag the colour-bar handles to rescale: the palette is stretched over the new range "
-                             "on release.").classes("gf-muted").style("font-size:10.5px")
+            with ui.element("div").style("width:204px;flex-shrink:0;align-self:flex-start;display:flex;"
+                                         "flex-direction:column;gap:6px"):
+                with ui.element("div").classes("gf-group"):
+                    with ui.element("div").classes("gf-group-title"):
+                        ui.icon("palette").style("font-size:14px")
+                        ui.label("Colour range")
+                    with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:5px"):
+                        ui.label("Max").classes("gf-muted")
+                        vmax_in = text_input("", placeholder="data max")
+                        ui.label("Min").classes("gf-muted")
+                        vmin_in = text_input("", placeholder="data min")
+                        for w in (vmin_in, vmax_in):
+                            w.tooltip("Enter to apply. Values outside the range take the end colours.")
+                        apply_btn = button("Apply range", icon="check", tip="Stretch the colours over [min, max]")
+                        reset_btn = button("Reset to data range", icon="restart_alt",
+                                           tip="Use the slice's own min/max (also: Enter on empty inputs)")
+                        lock_sw = ui.switch("Lock range", value=bool(p.get("pv_lock"))).props("dense")\
+                            .tooltip("Keep this range when the time, field or plane changes (to compare times)")
+                        range_note = ui.label("").classes("gf-note").style("white-space:pre-line")
+                        ui.label("Drag the colour-bar handles to rescale: the palette is stretched over the new "
+                                 "range on release.").classes("gf-muted").style("font-size:10.5px")
+                with ui.element("div").classes("gf-group"):
+                    with ui.element("div").classes("gf-group-title"):
+                        ui.icon("highlight_alt").style("font-size:14px")
+                        ui.label("Selection")
+                    with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:5px"):
+                        sel_note = ui.label("").classes("gf-note")
+                        ui.label(f"Bounds [{unit}]").classes("gf-muted")
+                        lbl, lo_in, hi_in = {}, {}, {}
+                        with ui.element("div").classes("gf-selgrid"):
+                            ui.label("")
+                            ui.label("from").classes("gf-muted")
+                            ui.label("to").classes("gf-muted")
+                            for a in "xyz":
+                                lbl[a] = ui.label(a).classes("ax")
+                                lo_in[a] = text_input("", placeholder="–")
+                                hi_in[a] = text_input("", placeholder="–")
+                        apply_sel_btn = button("Apply bounds", icon="check",
+                                               tip="Set the box from these bounds (also: Enter in a bound)")
+                        ui.label("Depth (along the slice normal)").classes("gf-muted")
+                        depth_tg = ui.toggle(DEPTHS, value=p.get("pv_depth", "layer"))\
+                            .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")\
+                            .tooltip("Slice layer: the box is the shown cell layer and follows the slider. "
+                                     "Range: from/to along the normal (the 'depth' row).")
+                        whole_btn = button("Whole domain", icon="height",
+                                           tip="Depth range = the whole domain along the slice normal")
+                        depth_html = ui.html("", sanitize=False)
+                        depth_note = ui.label("").classes("gf-muted").style("font-size:10.5px;line-height:1.35")
+        pb_out = ui.element("div").classes("w-full")
+        sel_out = ui.element("div").classes("w-full")
+        pt_out = ui.element("div").classes("w-full")
 
     axis_of = {"xy": ("z", g.zc), "zy": ("x", g.xc), "zx": ("y", g.yc)}
+    centres = {"x": np.asarray(g.xc, float), "y": np.asarray(g.yc, float), "z": np.asarray(g.zc, float)}
+    cache: dict[str, tuple[float, object]] = {}
+    syncing = [False]
+    panel_key: list[object] = [None]
+    pt_refresh: list = [None]                    # Plot over time's refresh(), set once the panel is built
+    pb: list = [None]                            # the Playback panel
+    quiet = [False]                              # widgets are being set from code (a saved view / a paused frame)
+    last: dict = {}                              # el_id and geometry of the chart on screen
+
+    def read_cached(path: Path):
+        """read_field with a small cache (colour, zoom and selection redraws don't re-read the time)."""
+        try:
+            mt = (path if path.exists() else path.with_name(path.name + ".gz")).stat().st_mtime
+        except OSError:
+            mt = None
+        hit = cache.get(str(path))
+        if hit is not None and mt is not None and hit[0] == mt:
+            return hit[1]
+        fd = read_field(path)
+        if len(cache) >= 6:
+            cache.pop(next(iter(cache)))
+        cache[str(path)] = (mt, fd)
+        return fd
 
     def fields_for(tname: str) -> list[str]:
         fl = scalar_fields_in(case / tname)
@@ -400,42 +501,247 @@ def preview(ctx: Ctx) -> None:
             p["pv_range"] = list(p["pv_shown"])     # lock what is on screen
             redraw()
 
+    # -- zoom and selection (selection in metres, {x, y, z: [lo, hi], layer, plane}: see charts.sel_with_rect)
+    def on_zoom(e) -> None:
+        z = p.get("pv_zoom") if (p.get("pv_zoom") or {}).get("plane") == pl_sel.value else None
+        p["pv_zoom"] = {**charts.zoom_from_event(e.args if isinstance(e.args, dict) else {}, z),
+                        "plane": pl_sel.value}
+
+    def on_brush(e) -> None:
+        rect = charts.brush_rect((e.args or {}).get("areas") if isinstance(e.args, dict) else None)
+        if rect is None:
+            return                      # the brush was cleared (a click)
+        h, v, n = charts.PLANE_AXES[pl_sel.value]
+        hr = charts.snap_to_cells(g.edges(h), rect[0][0] / scale, rect[0][1] / scale)
+        vr = charts.snap_to_cells(g.edges(v), rect[1][0] / scale, rect[1][1] / scale)
+        if hr is None or vr is None:
+            ui.notify("No cell centre inside that box: drag a larger one", type="warning")
+            return
+        new = not p.get("pv_sel")
+        sel = charts.sel_with_rect(p.get("pv_sel"), pl_sel.value, (hr, vr),
+                                   charts.layer_range(g.edges(n), int(slider.value or 0)))
+        if new and depth_tg.value == "range":
+            sel["layer"] = False
+        p["pv_sel"] = sel
+        redraw()
+
+    def show_sel() -> None:
+        """Bounds inputs, depth control and the slice-vs-depth bar from the stored selection."""
+        sel = p.get("pv_sel")
+        pl = pl_sel.value
+        h, v, n = charts.PLANE_AXES[pl]
+        name, coords = axis_of[pl]
+        idx = min(max(int(slider.value or 0), 0), len(coords) - 1)
+        for a in "xyz":
+            lbl[a].text = a + (" (depth)" if a == n else "")
+        syncing[0] = True
+        try:
+            depth_tg.value = ("layer" if sel.get("layer") else "range") if sel else p.get("pv_depth", "layer")
+        finally:
+            syncing[0] = False
+        layer_mode = depth_tg.value == "layer"
+        for a in "xyz":
+            for k, w in ((0, lo_in[a]), (1, hi_in[a])):
+                w.value = fmt_v(sel[a][k] * scale) if sel and a in sel else ""
+                (w.disable if (a == n and layer_mode) else w.enable)()
+        if not sel:
+            sel_note.text = ("No selection. Choose 'Select box' above and drag a rectangle on the slice, or type "
+                             "the bounds and press Apply.")
+            depth_html.content, depth_note.text = "", ""
+            return
+        nc = [_n_in(centres[a], sel[a]) for a in "xyz"]
+        sel_note.text = f"{nc[0]} x {nc[1]} x {nc[2]} cells (x, y, z) = {nc[0] * nc[1] * nc[2]} cells"
+        pos = float(coords[idx]) * scale
+        rng = [sel[n][0] * scale, sel[n][1] * scale]
+        ne = g.edges(n) * scale
+        depth_html.content = _depth_bar((float(ne[0]), float(ne[-1])), (rng[0], rng[1]), pos)
+        where = charts.depth_where(rng, pos)
+        txt = {"inside": "inside the depth range", "before": "before the depth range (outline dashed)",
+               "after": "after the depth range (outline dashed)"}[where]
+        depth_note.text = (f"{n}: {rng[0]:.5g} … {rng[1]:.5g} {unit} ({nc['xyz'.index(n)]} cell layer"
+                           f"{'s' if nc['xyz'.index(n)] != 1 else ''}"
+                           f"{', follows the slice' if layer_mode else ''}). Slice {n} = {pos:.5g} {unit}: {txt}.")
+
+    def apply_bounds(_=None) -> None:
+        pl = pl_sel.value
+        h, v, n = charts.PLANE_AXES[pl]
+        old = p.get("pv_sel")
+        sel = dict(old) if old else {"layer": depth_tg.value == "layer", "plane": pl}
+        for a in "xyz":
+            if a == n and sel.get("layer"):
+                continue
+            s0, s1 = (lo_in[a].value or "").strip(), (hi_in[a].value or "").strip()
+            if not s0 or not s1:
+                if a in sel:
+                    continue
+                if a == n:
+                    sel.update(layer=True, plane=pl)
+                    continue
+                ui.notify(f"Selection: enter both bounds of {a}", type="warning")
+                return
+            try:
+                lo, hi = float(s0) / scale, float(s1) / scale
+            except ValueError:
+                ui.notify(f"Selection: the bounds of {a} must be numbers", type="warning")
+                return
+            if not (np.isfinite(lo) and np.isfinite(hi)):
+                ui.notify(f"Selection: the bounds of {a} must be finite", type="warning")
+                return
+            sel[a] = sorted([lo, hi])
+        if sel.get("layer"):
+            sel[n] = list(charts.layer_range(g.edges(n), int(slider.value or 0)))
+        if not all(_n_in(centres[a], sel[a]) for a in "xyz"):
+            ui.notify("Selection: no cell centre inside these bounds", type="warning")
+        p["pv_sel"] = sel
+        redraw()
+
+    def on_depth(e) -> None:
+        if syncing[0]:
+            return
+        p["pv_depth"] = e.value
+        sel = p.get("pv_sel")
+        if sel:
+            if e.value == "layer":
+                sel.update(layer=True, plane=pl_sel.value)
+            else:
+                sel["layer"] = False            # the current layer becomes the editable range
+            redraw()
+        else:
+            show_sel()
+
+    def whole_depth() -> None:
+        sel = p.get("pv_sel")
+        if not sel:
+            ui.notify("Draw or type a selection box first", type="info")
+            return
+        n = charts.PLANE_AXES[pl_sel.value][2]
+        ne = g.edges(n)
+        sel.update(layer=False, **{n: sorted([float(ne[0]), float(ne[-1])])})
+        p["pv_depth"] = "range"
+        redraw()
+
+    def clear_sel() -> None:
+        p["pv_sel"] = None
+        panel_key[0] = None
+        sel_out.clear()
+        redraw()
+
+    def reset_zoom() -> None:
+        p["pv_zoom"] = None
+        redraw()
+
+    def on_mode(e) -> None:
+        p["pv_mode"] = e.value
+        hint.text = HINTS.get(e.value, "")
+        redraw()
+
+    def current_box():
+        """The selection as an adapter Box (metres), or None."""
+        from ..adapter.selection import box_from_plane
+        sel = p.get("pv_sel")
+        if not sel:
+            return None
+        pl = pl_sel.value
+        n = charts.PLANE_AXES[pl][2]
+        return box_from_plane(g, pl, charts.sel_rect(sel, pl), None if sel.get("layer") else tuple(sel[n]),
+                              int(slider.value or 0))
+
+    def on_click(e) -> None:
+        """A click on a cell of the slice picks it for Plot over time (ring marker on the slice)."""
+        a = e.args if isinstance(e.args, dict) else {}
+        v = a.get("value")
+        if a.get("seriesIndex") != 0 or not isinstance(v, list) or len(v) < 2:
+            return
+        try:
+            i, j = int(v[0]), int(v[1])
+        except (TypeError, ValueError):
+            return
+        p["pv_point"] = list(timeplot.point_from_plane(pl_sel.value, i, j, int(slider.value or 0)))
+        redraw()
+
+    async def refresh_panel(vals: np.ndarray, gas: np.ndarray | None, u: str) -> None:
+        """The other module's statistics panel for the box (re-rendered when the box, field or time changes)."""
+        sel = p.get("pv_sel")
+        if not sel:
+            if panel_key[0] is not None:
+                sel_out.clear()
+                panel_key[0] = None
+            return
+        try:
+            from ..adapter.selection import box_from_plane
+            from .selection_panel import selection_panel
+        except (ImportError, SyntaxError) as e:
+            if panel_key[0] != "missing":
+                panel_key[0] = "missing"
+                sel_out.clear()
+                with sel_out:
+                    banner(f"Selection statistics are not available in this build ({type(e).__name__}: {e}).",
+                           "info", "warn")
+            return
+        pl = pl_sel.value
+        n = charts.PLANE_AXES[pl][2]
+        sbox = box_from_plane(g, pl, charts.sel_rect(sel, pl), None if sel.get("layer") else tuple(sel[n]),
+                              int(slider.value or 0))
+        key = (sbox.lo, sbox.hi, f_sel.value, t_sel.value)
+        if key == panel_key[0]:
+            return
+        panel_key[0] = key
+        sel_out.clear()
+        with sel_out:
+            try:
+                r = selection_panel(ctx, case=case, grid=g, box=sbox, field=f_sel.value, time_name=t_sel.value,
+                                    values=vals, unit=u, gas_mask=gas)
+                if inspect.isawaitable(r):
+                    await r
+            except Exception as e:       # another module: a failure there must not break the preview
+                banner(f"Selection panel failed: {type(e).__name__}: {e}", "error", "warn")
+
     async def draw() -> None:
         gen[0] += 1
         mine = gen[0]
         p.update(pv_time=t_sel.value, pv_field=f_sel.value, pv_plane=pl_sel.value, pv_cmap=cm_sel.value,
                  pv_index=int(slider.value or 0))
-        name, coords = axis_of[pl_sel.value]
+        pl = pl_sel.value
+        hname, vname, nname = charts.PLANE_AXES[pl]
+        name, coords = axis_of[pl]
         idx = int(slider.value or 0)
-        unit = "mm" if g.source != "indices" else "cell"
-        scale = 1e3 if g.source != "indices" else 1.0
         pos_lbl.text = f"{name} = {coords[idx] * scale:.4f} {unit} (cell {idx})"
         if not f_sel.value:
             box.clear()
             with box:
                 ui.label("No scalar field in this time directory.").classes("gf-muted q-pa-sm")
             return
-        path = case / t_sel.value / f_sel.value
+        field = f_sel.value
+        path = case / t_sel.value / field
         try:
-            fd = await run.io_bound(read_field, path)
+            fd = await run.io_bound(read_cached, path)
         except (OSError, FieldFormatError, ValueError) as e:
             box.clear()
             with box:
                 ui.label(f"Not available: {e}").classes("st-warn q-pa-sm")
             return
+        ratio = charts.is_ratio_field(field)
+        alpha, alpha_err = None, ""
+        if ratio or p.get("pv_sel"):           # gas masking, and the gas cells for the selection panel
+            try:
+                alpha = (await run.io_bound(read_cached, case / t_sel.value / "alpha.phase1")).scalar(g.n_cells)
+                if alpha.size != g.n_cells:
+                    alpha, alpha_err = None, "size differs from the mesh"
+            except (OSError, FieldFormatError, ValueError) as e:
+                alpha_err = str(e) or type(e).__name__
         if mine != gen[0]:
             return          # a newer draw started while this one was reading
         box.clear()
-        vals = fd.scalar(g.n_cells)
-        if vals.size != g.n_cells:
+        raw = fd.scalar(g.n_cells)
+        if raw.size != g.n_cells:
             with box:
-                ui.label(f"Field size {vals.size} differs from the mesh ({g.n_cells} cells)").classes("st-warn q-pa-sm")
+                ui.label(f"Field size {raw.size} differs from the mesh ({g.n_cells} cells)").classes("st-warn q-pa-sm")
             return
-        sl = slice_plane(g, vals, pl_sel.value, idx)
-        hx = {"xy": g.xc, "zy": g.zc, "zx": g.zc}[pl_sel.value] * scale
-        vy = {"xy": g.yc, "zy": g.yc, "zx": g.xc}[pl_sel.value] * scale
-        hname = {"xy": "x", "zy": "z", "zx": "z"}[pl_sel.value]
-        vname = {"xy": "y", "zy": "y", "zx": "x"}[pl_sel.value]
+        vals = charts.mask_gas(raw, alpha, field)          # ratio fields: NaN (empty) in the gas
+        gas = charts.gas_cells(alpha)
+        sl = slice_plane(g, vals, pl, idx)
+        hx = {"xy": g.xc, "zy": g.zc, "zx": g.zc}[pl] * scale
+        vy = {"xy": g.yc, "zy": g.yc, "zx": g.xc}[pl] * scale
         # true cell edges: graded cells are drawn with their own sizes (the mesh points; indices: unit cells)
         he, ve = g.edges(hname) * scale, g.edges(vname) * scale
         invert = vname == ctx.cfg.get("preview.depth_axis", "y")
@@ -455,43 +761,146 @@ def preview(ctx: Ctx) -> None:
         if cl.above or cl.below:
             notes.append("clamped to the end colours")
         range_note.text = "\n".join(notes)
-        lh = abs(he[-1] - he[0]) or 1.0
+        # selection outline: its projection on this plane, dashed when the slice is outside its depth
+        sel = p.get("pv_sel")
+        outline, solid = None, True
+        if sel:
+            if sel.get("layer"):
+                sel.update(plane=pl, **{nname: list(charts.layer_range(g.edges(nname), idx))})
+            (h0, h1), (v0, v1) = charts.sel_rect(sel, pl)
+            outline = ((h0 * scale, h1 * scale), (v0 * scale, v1 * scale))
+            solid = charts.depth_where(sel[nname], float(coords[idx])) == "inside"
+        zoom = p.get("pv_zoom") if (p.get("pv_zoom") or {}).get("plane") == pl else None
+        select = mode_tg.value == "select"
+        marker, marker_solid = None, True               # the picked cell (Plot over time), projected on this slice
+        if p.get("pv_point"):
+            try:
+                pi, pj, pk = (int(q) for q in p["pv_point"])
+                hi_, vi_, ni_ = {"xy": (pi, pj, pk), "zy": (pk, pj, pi), "zx": (pk, pi, pj)}[pl]
+                marker, marker_solid = (float(hx[hi_]), float(vy[vi_])), ni_ == idx
+            except (IndexError, TypeError, ValueError):
+                p["pv_point"] = None
+        lh =abs(he[-1] - he[0]) or 1.0
         lv = abs(ve[-1] - ve[0]) or 1.0
         s = min(820 / lh, 340 / lv)
         gw, gh = max(160, int(lh * s)), max(120, int(lv * s))
-        u = UNITS.get(f_sel.value, "")
+        u = UNITS.get(field, "")
         opts = charts.heatmap_options(ctx.dark, list(hx), list(vy), sl.tolist(), x_name=f"{hname} [{unit}]",
-                                      y_name=f"{vname} [{unit}]", vmin=vmin, vmax=vmax, cmap=COLORMAPS[cm_sel.value],
-                                      invert_y=invert, unit=u, field=f_sel.value, grid_px=(gw, gh),
-                                      x_edges=list(he), y_edges=list(ve))
-        whole = vals
-        info.text = (f"{f_sel.value} at t = {t_sel.value} s ({fd.fmt}{', uniform' if fd.uniform else ''}): slice "
+                                      y_name=f"{vname} [{unit}]", vmin=vmin, vmax=vmax,
+                                      cmap=COLORMAPS[colormap_name(cm_sel.value)], invert_y=invert, unit=u,
+                                      field=field, grid_px=(gw, gh), x_edges=list(he), y_edges=list(ve), zoom=zoom,
+                                      select=select, outline=outline, outline_solid=solid, marker=marker,
+                                      marker_solid=marker_solid, beam=pl != "xy")
+        last.update(geo={"xs": [float(x) for x in hx], "ys": [float(y) for y in vy], "xe": [float(x) for x in he],
+                         "ye": [float(y) for y in ve]})
+        wlo, whi = charts.data_range(vals)
+        mask_txt = ""
+        if ratio:
+            mask_txt = (f" Gas cells (alpha.phase1 < {charts.GAS_ALPHA:g}) are left empty: {field} is a share of "
+                        f"the metal." if alpha is not None else
+                        f" alpha.phase1 not readable ({alpha_err}): gas cells are not masked.")
+        info.text = (f"{field} at t = {t_sel.value} s ({fd.fmt}{', uniform' if fd.uniform else ''}): slice "
                      f"{sl.shape[1]} x {sl.shape[0]} cells, min {dmin:.5g} / max {dmax:.5g} {u}; whole field min "
-                     f"{float(whole.min()):.5g}, max {float(whole.max()):.5g} {u}. Depth (y) is drawn downwards: the "
-                     f"beam enters from y = 0.")
+                     f"{wlo:.5g}, max {whi:.5g} {u}. Depth (y) is drawn downwards: the beam enters from y = 0."
+                     + mask_txt)
         with box:
-            ui.label(f"{f_sel.value} [{u}] · {PLANES[pl_sel.value]}, {name} = {coords[idx] * scale:.4f} {unit}"
+            ui.label(f"{field} [{u}] · {PLANES[pl]}, {name} = {coords[idx] * scale:.4f} {unit}"
                      + (f"  ·  colours {vmin:.5g} … {vmax:.5g} {u}"
                         + (" (▲ above max)" if cl.above else "") + (" (▼ below min)" if cl.below else "")
                         if custom or cl.above or cl.below else "")).classes("cap")
-            ui.echart(opts).style(f"width:{gw + 64 + 110}px;height:{gh + 18 + 52}px;flex-shrink:0")\
-                .on("chart:datarangeselected", on_drag)
+            ec = ui.echart(opts).style(f"width:{gw + 64 + 110}px;height:{gh + 18 + 52}px;flex-shrink:0")
+            ec.on("chart:datarangeselected", on_drag)
+            ec.on("chart:datazoom", on_zoom, ["batch", "start", "end", "dataZoomId"], throttle=0.2)
+            ec.on("chart:brushEnd", on_brush, ["areas"])
+            ec.on("chart:click", on_click, ["value", "seriesIndex"])
+        if select:
+            ec.client.run_javascript(_take_brush_js(ec.id))
+        last["el_id"] = ec.id
+        if pb[0] is not None:
+            pb[0].on_chart(view_state())
+        show_sel()
+        if pt_refresh[0] is not None:
+            pt_refresh[0]()
+        await refresh_panel(vals, gas, u)
 
     def unlocked_reset() -> None:
         if not p.get("pv_lock"):
             p["pv_range"] = None
 
+    def view_state() -> dict:
+        """What the playback needs to know about the slice on screen."""
+        return {"field": f_sel.value, "plane": pl_sel.value, "index": int(slider.value or 0), "time": t_sel.value,
+                "range": p.get("pv_range"), "geo": last.get("geo"), "el_id": last.get("el_id")}
+
+    def capture_view() -> dict:
+        """The current state as a saved view (adapter.views_store describes the keys)."""
+        return {"kind": "2d", "field": f_sel.value, "plane": pl_sel.value, "index": int(slider.value or 0),
+                "time": t_sel.value, "cmap": cm_sel.value, "range": p.get("pv_range"), "lock": bool(p.get("pv_lock")),
+                "zoom": p.get("pv_zoom"), "sel": p.get("pv_sel"), "point": p.get("pv_point"),
+                "mode": mode_tg.value, "depth": p.get("pv_depth", "layer"),
+                "play": pb[0].settings() if pb[0] is not None else None}
+
+    def restore_view(v: dict) -> None:
+        """Sets the widgets from a saved view without a redraw per widget, then draws once."""
+        quiet[0] = True
+        try:
+            if v.get("time") in tnames:
+                t_sel.value = v["time"]
+            p["pv_field"] = v.get("field")
+            refresh_fields()
+            if v.get("plane") in PLANES:
+                pl_sel.value = v["plane"]
+            name, coords = axis_of[pl_sel.value]
+            slider.props(f"max={len(coords) - 1}")
+            idx = min(max(int(v.get("index") or 0), 0), len(coords) - 1)
+            p["pv_index"] = idx
+            slider.value = idx
+            cm_sel.value = colormap_name(v.get("cmap"))
+            p["pv_range"] = v.get("range")
+            p["pv_lock"] = bool(v.get("lock"))
+            lock_sw.value = p["pv_lock"]
+            p["pv_zoom"] = v.get("zoom")
+            p["pv_sel"] = v.get("sel")
+            p["pv_point"] = v.get("point")
+            p["pv_depth"] = v.get("depth", "layer")
+            panel_key[0] = None
+            if v.get("mode") in MODES:
+                mode_tg.value = v["mode"]
+                hint.text = HINTS[v["mode"]]
+            if pb[0] is not None:
+                pb[0].apply(v.get("play"))
+        finally:
+            quiet[0] = False
+        redraw()
+
+    def on_frame(name: str) -> None:
+        """Playback paused on a frame: the Time box follows (no redraw: the chart already shows it)."""
+        if name in tnames and name != t_sel.value:
+            quiet[0] = True
+            try:
+                t_sel.value = name
+                p["pv_time"] = name
+            finally:
+                quiet[0] = False
+
     def on_time(_=None) -> None:
+        if quiet[0]:
+            return
         unlocked_reset()
         refresh_fields()
         redraw()
 
     def on_field(_=None) -> None:
+        if quiet[0]:
+            return
         unlocked_reset()
         redraw()
 
     def on_plane(_=None) -> None:
+        if quiet[0]:
+            return
         unlocked_reset()
+        p["pv_sel"] = charts.sel_for_plane(p.get("pv_sel"), pl_sel.value)   # a layer box becomes a fixed 3-D box
         p["pv_index"] = None
         set_axis()
         redraw()
@@ -499,7 +908,7 @@ def preview(ctx: Ctx) -> None:
     t_sel.on_value_change(on_time)
     f_sel.on_value_change(on_field)
     pl_sel.on_value_change(on_plane)
-    cm_sel.on_value_change(lambda _: redraw())
+    cm_sel.on_value_change(lambda _: None if quiet[0] else redraw())
     slider.on("change", lambda _: redraw())
     vmin_in.on("keydown.enter", apply_inputs)
     vmax_in.on("keydown.enter", apply_inputs)
@@ -507,11 +916,40 @@ def preview(ctx: Ctx) -> None:
     reset_btn.on_click(lambda: set_range(None))
     lock_sw.on_value_change(on_lock)
     beam_btn.on_click(lambda: to_beam(True))
+    mode_tg.on_value_change(on_mode)
+    zoom_btn.on_click(reset_zoom)
+    clear_btn.on_click(clear_sel)
+    apply_sel_btn.on_click(apply_bounds)
+    for a in "xyz":
+        lo_in[a].on("keydown.enter", apply_bounds)
+        hi_in[a].on("keydown.enter", apply_bounds)
+    depth_tg.on_value_change(on_depth)
+    whole_btn.on_click(whole_depth)
     refresh_fields()
     set_axis()
     if p.get("pv_index") is not None:
         slider.value = p["pv_index"]
-    ui.timer(0.05, draw, once=True)
+    show_sel()
+    with pt_out:
+        pt_refresh[0] = plot_time_panel(
+            ctx, case=case, grid=g, fields_for=fields_for, units_of=UNITS,
+            get_point=lambda: tuple(p["pv_point"]) if p.get("pv_point") else None, get_box=current_box,
+            melt_cached=lambda names: cached_only(case, names, ctx.cfg))
+    with pb_out:
+        pb[0] = Playback(ctx, case=case, grid=g, tnames=tnames, scale=scale, get_view=view_state,
+                         beam_of=lambda n: beam_position(n).get("z"), on_frame=on_frame)
+    store = ViewStore(case, readonly=bool(ctx.readonly_reason()))
+    try:
+        wanted = ui.context.client.request.query_params.get("v")      # deep link: &v=<name>
+    except Exception:
+        wanted = None
+    initial = wanted if wanted and store.get(wanted) else None
+    with vb_out:
+        views_bar(ctx, store, capture=capture_view, restore=restore_view, initial=initial)
+    if initial:
+        restore_view(store.get(initial))
+    else:
+        ui.timer(0.05, draw, once=True)
 
 
 # ---------------------------------------------------------------------- ParaView

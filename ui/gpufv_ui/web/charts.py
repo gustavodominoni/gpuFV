@@ -119,6 +119,49 @@ def line_options(dark: bool, series: list[tuple[str, list[list[float | None]]]],
     return opts
 
 
+def multi_axis_options(dark: bool, series: list[tuple[str, list[list[float | None]], str, str]], *, x_name: str,
+                       normalised: bool = False) -> dict[str, Any]:
+    """Several quantities on one time axis. series = [(name, [[x, y], ...], unit, axis key)]. Series with the same
+    axis key share a y axis; each axis is named and coloured like its (first) line and sits left, right, then
+    alternately outwards. `normalised`: one shared 0..1 axis (the caller scales each series to its min..max)."""
+    c = chrome(dark)
+    pal = colors(dark)
+    keys: list[str] = []
+    for s in series:
+        if s[3] not in keys:
+            keys.append(s[3])
+    n_axes = 1 if normalised else max(1, len(keys))
+    left = [k for k in range(n_axes) if k % 2 == 0]
+    right = [k for k in range(n_axes) if k % 2 == 1]
+    opts = line_options(dark, [(n, d) for n, d, _, _ in series], x_name=x_name, y_name="", zoom=True)
+    base = opts["yAxis"]
+    y_axes = []
+    for a in range(n_axes):
+        slot = next((k for k, s in enumerate(series) if not normalised and s[3] == keys[a]), 0) % len(pal)
+        ax = {**base, "scale": True, "position": "left" if a % 2 == 0 else "right", "splitLine": {
+            "show": a == 0, "lineStyle": {"color": c["grid"], "width": 1}}}
+        ax["offset"] = 58 * ((left.index(a) if a in left else right.index(a)))
+        if normalised:
+            ax.update(name="normalised (each series: min → 0, max → 1)", min=0, max=1)
+        else:
+            names = [s[0] for s in series if s[3] == keys[a]]
+            unit = next(s[2] for s in series if s[3] == keys[a])
+            label = names[0] if len(names) == 1 else keys[a]
+            ax["name"] = f"{label} [{unit}]" if unit and unit != "-" else label
+            ax["nameTextStyle"] = {**base["nameTextStyle"], "color": pal[slot]}
+            ax["axisLine"] = {"show": True, "lineStyle": {"color": pal[slot]}}
+        ax["nameGap"] = 46
+        y_axes.append(ax)
+    for k, s in enumerate(opts["series"]):
+        s["yAxisIndex"] = 0 if normalised else keys.index(series[k][3])
+        s["showSymbol"] = len(s["data"]) <= 60
+    opts["yAxis"] = y_axes
+    opts["grid"]["left"] = 66 + 58 * max(0, len(left) - 1)
+    opts["grid"]["right"] = 16 + 66 * len(right)
+    opts["legend"]["left"] = opts["grid"]["left"]
+    return opts
+
+
 @dataclass
 class Clamped:
     """A value array clamped to a colour range [lo, hi] (ParaView-style
@@ -151,10 +194,24 @@ def data_range(values: Any) -> tuple[float, float]:
     return (lo, hi) if hi > lo else (lo, lo + (abs(lo) * 1e-6 or 1e-12))
 
 
+# hovered cell / selection outline: a white line on a black halo, visible on every colour map and theme
+HILITE, HALO = "#ffffff", "rgba(0,0,0,0.85)"
+RENDER_CELL = ("(params, api) => { if (!isFinite(api.value(5))) return; const a = api.coord([api.value(6), api.value(8)]); "
+               "const b = api.coord([api.value(7), api.value(9)]); const col = api.visual('color'); "
+               "return {type: 'rect', shape: {x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), "
+               "width: Math.abs(b[0] - a[0]) + 0.6, height: Math.abs(b[1] - a[1]) + 0.6}, style: {fill: col}, "
+               "emphasis: {z2: 100, style: {fill: col, stroke: '" + HILITE + "', lineWidth: 1.5, shadowBlur: 4, "
+               "shadowColor: '" + HALO + "'}}}; }")
+
+
 def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[float]], *, x_name: str, y_name: str,
                     vmin: float, vmax: float, cmap: list[str], invert_y: bool, unit: str, field: str,
                     grid_px: tuple[int, int], x_edges: list[float] | None = None,
-                    y_edges: list[float] | None = None) -> dict[str, Any]:
+                    y_edges: list[float] | None = None, zoom: dict[str, list[float]] | None = None,
+                    pan_zoom: bool = True, select: bool = False,
+                    outline: tuple[tuple[float, float], tuple[float, float]] | None = None,
+                    outline_solid: bool = True, marker: tuple[float, float] | None = None,
+                    marker_solid: bool = True, beam: bool = False) -> dict[str, Any]:
     """z[row][col] with rows along ys and columns along xs (cell centres, mm).
 
     With x_edges/y_edges (len(xs) + 1, len(ys) + 1 cell edges) each cell is
@@ -164,7 +221,15 @@ def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[f
     Values are clamped to [vmin, vmax] before drawing, so cells outside the
     range show the end colours and never disappear; the tooltip shows the
     true value. The colour-bar handles fire 'datarangeselected' on release
-    (realtime off): the view then redraws with that range as [vmin, vmax]."""
+    (realtime off): the view then redraws with that range as [vmin, vmax].
+
+    pan_zoom: wheel zoom and drag-to-pan on both axes (dataZoom 'inside', ids
+    'dzx'/'dzy'); zoom = {"x": [start %, end %], "y": [...]} restores a window.
+    select: a rect brush (the view takes the brush cursor; drag-to-pan off).
+    outline = ((h0, h1), (v0, v1)) in axis units: a selection box drawn on
+    top (dashed when outline_solid is False: the plane is outside its depth).
+    marker = (h, v) in axis units: the picked cell (a ring; dashed when the slice is not the cell's layer).
+    beam: an empty line series named 'beam' that the playback controller moves with the beam (see playback.js)."""
     c = chrome(dark)
     raw = np.asarray(z, dtype=float)
     cl = clamp_range(raw, vmin, vmax)
@@ -193,14 +258,11 @@ def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[f
         y_axis = {"type": "value", "min": float(min(y_edges[0], y_edges[-1])),
                   "max": float(max(y_edges[0], y_edges[-1])), "name": y_name, "nameLocation": "middle",
                   "nameGap": 48, "inverse": invert_y, **axis, "splitLine": {"show": False}}
-        # one rectangle per cell between its edges (+0.6 px: no hairline gaps between neighbours)
+        # one rectangle per cell between its edges (+0.6 px: no hairline gaps between neighbours); the hover
+        # outline is the element's own emphasis state (series-level emphasis is ignored by custom series),
+        # raised above its neighbours; clip: zoomed-out cells never cover the axes
         series = {"type": "custom", "data": data, "encode": {"x": [6, 7], "y": [8, 9]}, "progressive": 0,
-                  ":renderItem": ("(params, api) => { const a = api.coord([api.value(6), api.value(8)]); "
-                                  "const b = api.coord([api.value(7), api.value(9)]); "
-                                  "return {type: 'rect', shape: {x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), "
-                                  "width: Math.abs(b[0] - a[0]) + 0.6, height: Math.abs(b[1] - a[1]) + 0.6}, "
-                                  "style: api.style()}; }"),
-                  "emphasis": {"itemStyle": {"borderColor": c["ink"], "borderWidth": 1}}}
+                  "clip": True, ":renderItem": RENDER_CELL, "emphasis": {"focus": "none"}}
     else:
         xlab = [f"{x:.3f}" for x in xs]
         ylab = [f"{y:.3f}" for y in ys]
@@ -210,22 +272,25 @@ def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[f
                   "inverse": invert_y, **axis,
                   "axisLabel": {**axis["axisLabel"], "interval": max(0, len(ylab) // 6 - 1)}}
         series = {"type": "heatmap", "data": data, "progressive": 0, "emphasis": {"itemStyle": {
-            "borderColor": c["ink"], "borderWidth": 1}}}
-    return {
+            "borderColor": HILITE, "borderWidth": 1.5, "shadowBlur": 4, "shadowColor": HALO}}}
+    xu = x_name.split("[")[-1].rstrip("]") if "[" in x_name else "mm"
+    yu = y_name.split("[")[-1].rstrip("]") if "[" in y_name else "mm"
+    opts: dict[str, Any] = {
         "animation": False,
         "backgroundColor": "transparent",
         "textStyle": {"fontFamily": FONT, "fontSize": 11, "color": c["ink2"]},
         "grid": {"left": 64, "top": 18, "width": w, "height": h},
         "tooltip": {"confine": True, "backgroundColor": c["tooltip_bg"], "borderColor": c["tooltip_border"],
                     "textStyle": {"color": c["ink"], "fontSize": 11, "fontFamily": MONO},
-                    ":formatter": (f"p => '{xa} = ' + p.value[3] + ' mm<br>{ya} = ' + p.value[4] + ' mm<br>"
-                                   f"{field} = ' + (" + NUM_FMT + f")(p.value[5]) + ' {unit}'"
+                    ":formatter": (f"p => '{xa} = ' + p.value[3] + ' {xu}  (i ' + p.value[0] + ')<br>{ya} = ' + "
+                                   f"p.value[4] + ' {yu}  (j ' + p.value[1] + ')<br><b>{field} = ' + (" + NUM_FMT
+                                   + f")(p.value[5]) + ' {unit}</b>'"
                                    f" + (p.value[5] > {vmax!r} ? ' (▲ above max)' : "
                                    f"(p.value[5] < {vmin!r} ? ' (▼ below min)' : ''))")},
         "xAxis": x_axis,
         "yAxis": y_axis,
-        "visualMap": {"type": "continuous", "dimension": 2, "min": vmin, "max": vmax, "calculable": True,
-                      "realtime": False,
+        "visualMap": {"type": "continuous", "dimension": 2, "seriesIndex": 0, "min": vmin, "max": vmax,
+                      "calculable": True, "realtime": False,
                       "orient": "vertical", "left": 64 + w + 18, "top": 18, "itemHeight": max(80, h - 40),
                       "itemWidth": 12, "inRange": {"color": cmap}, "textStyle": {"color": c["ink2"], "fontSize": 10.5},
                       "text": [("▲ " if cl.above else "") + f"{vmax:.4g} {unit}",
@@ -233,3 +298,139 @@ def heatmap_options(dark: bool, xs: list[float], ys: list[float], z: list[list[f
                       "precision": 4},
         "series": [series],
     }
+    if pan_zoom:
+        zx, zy = (zoom or {}).get("x") or [0, 100], (zoom or {}).get("y") or [0, 100]
+        opts["dataZoom"] = [{"type": "inside", "id": f"dz{a}", f"{a}AxisIndex": 0, "filterMode": "none",
+                             "start": float(r[0]), "end": float(r[1]), "zoomOnMouseWheel": True,
+                             "moveOnMouseMove": not select, "moveOnMouseWheel": False, "preventDefaultMouseMove": True}
+                            for a, r in (("x", zx), ("y", zy))]
+    if select:
+        opts["brush"] = {"xAxisIndex": 0, "yAxisIndex": 0, "brushType": "rect", "brushMode": "single",
+                         "transformable": False, "removeOnClick": True, "throttleType": "debounce",
+                         "throttleDelay": 150, "outOfBrush": {"colorAlpha": 1},
+                         "brushStyle": {"borderWidth": 1.5, "color": "rgba(255,255,255,0.18)", "borderColor": HILITE}}
+    if outline is not None:
+        (h0, h1), (v0, v1) = outline
+        ring = [[h0, v0], [h1, v0], [h1, v1], [h0, v1], [h0, v0]]
+        for width, color in ((3.5, HALO), (1.5, HILITE)):      # halo below, white line on top
+            opts["series"].append({"type": "line", "data": ring, "silent": True, "symbol": "none", "z": 5,
+                                   "animation": False, "tooltip": {"show": False}, "clip": True,
+                                   "lineStyle": {"width": width, "color": color,
+                                                 "type": "solid" if outline_solid else "dashed"}})
+    if marker is not None:
+        for size, color, width in ((15, HALO, 3.5), (15, HILITE, 1.5)):
+            opts["series"].append({"type": "scatter", "name": "picked cell", "data": [[marker[0], marker[1]]],
+                                   "silent": True, "symbol": "circle", "symbolSize": size, "z": 6, "animation": False,
+                                   "tooltip": {"show": False}, "clip": True,
+                                   "itemStyle": {"color": "transparent", "borderColor": color, "borderWidth": width,
+                                                 "borderType": "solid" if marker_solid else "dashed"}})
+    if beam:
+        opts["series"].append({"type": "line", "name": "beam", "data": [], "silent": True, "symbol": "none", "z": 4,
+                               "animation": False, "tooltip": {"show": False}, "clip": True,
+                               "lineStyle": {"width": 1.5, "color": "#e8590c", "type": "dashed"}})
+    return opts
+
+
+# -- field preview helpers (pure: unit-tested) -------------------------------------------------------
+PLANE_AXES = {"xy": ("x", "y", "z"), "zy": ("z", "y", "x"), "zx": ("z", "x", "y")}     # (h, v, normal)
+GAS_ALPHA = 1e-6           # alpha.phase1 below this: a gas cell
+
+
+def is_ratio_field(name: str) -> bool:
+    """Fields that are a share of the metal (meaningless in gas): metalBFraction and metalB* (not alpha.metalB)."""
+    return name == "metalBFraction" or (name.startswith("metalB") and name != "alpha.metalB")
+
+
+def mask_gas(values: Any, alpha: Any, field: str, threshold: float = GAS_ALPHA) -> np.ndarray:
+    """values with NaN (drawn empty) in the gas cells (alpha < threshold) for a ratio field; else unchanged."""
+    v = np.asarray(values, dtype=float)
+    if alpha is None or not is_ratio_field(field):
+        return v
+    a = np.asarray(alpha, dtype=float)
+    if a.shape != v.shape:
+        raise ValueError(f"alpha.phase1 has {a.size} values for {v.size} cells")
+    return np.where(a < threshold, np.nan, v)
+
+
+def gas_cells(alpha: Any, threshold: float = GAS_ALPHA) -> np.ndarray | None:
+    return None if alpha is None else np.asarray(alpha, dtype=float) < threshold
+
+
+def brush_rect(areas: Any) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """((h0, h1), (v0, v1)) in axis units from an ECharts brushEnd 'areas' list (the last rect), sorted."""
+    for a in reversed(areas or []):
+        if not isinstance(a, dict):
+            continue
+        r = a.get("coordRange") or (a.get("coordRanges") or [None])[0]
+        try:
+            (h0, h1), (v0, v1) = r
+            h0, h1, v0, v1 = float(h0), float(h1), float(v0), float(v1)
+        except (TypeError, ValueError):
+            continue
+        return (min(h0, h1), max(h0, h1)), (min(v0, v1), max(v0, v1))
+    return None
+
+
+def snap_to_cells(edges: Any, lo: float, hi: float) -> tuple[float, float] | None:
+    """[lo, hi] widened/narrowed to the edges of the cells whose centres are inside (None: no centre inside)."""
+    e = np.asarray(edges, dtype=float)
+    a, b = np.minimum(e[:-1], e[1:]), np.maximum(e[:-1], e[1:])
+    c = (a + b) / 2
+    tol = 1e-9 * (float(np.max(b - a)) if e.size > 1 else 1.0)
+    ins = (c >= min(lo, hi) - tol) & (c <= max(lo, hi) + tol)
+    if not ins.any():
+        return None
+    return float(a[ins].min()), float(b[ins].max())
+
+
+def layer_range(edges: Any, index: int) -> tuple[float, float]:
+    """The edges of cell `index` along an axis (clamped to the mesh)."""
+    e = np.asarray(edges, dtype=float)
+    k = min(max(int(index), 0), e.size - 2)
+    return float(min(e[k], e[k + 1])), float(max(e[k], e[k + 1]))
+
+
+def sel_rect(sel: dict[str, Any], plane: str) -> tuple[tuple[float, float], tuple[float, float]]:
+    """The in-plane rectangle ((h0, h1), (v0, v1)) of a selection {x, y, z: [lo, hi]} (its projection)."""
+    h, v, _ = PLANE_AXES[plane]
+    return (float(sel[h][0]), float(sel[h][1])), (float(sel[v][0]), float(sel[v][1]))
+
+
+def sel_with_rect(sel: dict[str, Any] | None, plane: str, rect: tuple[tuple[float, float], tuple[float, float]],
+                  layer: tuple[float, float]) -> dict[str, Any]:
+    """A selection with its in-plane rectangle replaced. A new one takes the slice's cell layer as its depth
+    (and follows the slice: layer mode); an existing one keeps its depth (and mode)."""
+    h, v, n = PLANE_AXES[plane]
+    out = dict(sel) if sel else {"layer": True, "plane": plane, n: list(layer)}
+    out[h] = sorted(map(float, rect[0]))
+    out[v] = sorted(map(float, rect[1]))
+    if out.get("layer"):
+        out.update(plane=plane)
+        out[n] = list(layer)
+    return out
+
+
+def sel_for_plane(sel: dict[str, Any] | None, plane: str) -> dict[str, Any] | None:
+    """On a plane change a layer selection becomes a fixed 3-D box (its last layer as the depth range)."""
+    if sel and sel.get("layer") and sel.get("plane") != plane:
+        return {**sel, "layer": False, "plane": plane}
+    return sel
+
+
+def depth_where(rng: tuple[float, float] | list[float], pos: float) -> str:
+    """Where a slice position sits relative to a depth range: 'inside', 'before' or 'after'."""
+    lo, hi = min(rng), max(rng)
+    tol = 1e-9 * max(1.0, abs(hi - lo))
+    return "before" if pos < lo - tol else ("after" if pos > hi + tol else "inside")
+
+
+def zoom_from_event(args: Any, prev: dict[str, list[float]] | None) -> dict[str, list[float]]:
+    """{"x": [start %, end %], "y": [...]} updated from an ECharts 'datazoom' event (batch or single)."""
+    out = {k: list(v) for k, v in (prev or {}).items() if k in ("x", "y")}
+    items = (args or {}).get("batch") or [args or {}]
+    for it in items:
+        if not isinstance(it, dict) or it.get("start") is None or it.get("end") is None:
+            continue
+        key = "y" if "dzy" in str(it.get("dataZoomId", "")) else "x"
+        out[key] = [float(it["start"]), float(it["end"])]
+    return out
