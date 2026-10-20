@@ -17,10 +17,23 @@ in vec2 ndc; out vec4 o;
 uniform sampler3D vol; uniform sampler2D cmap; uniform sampler2D opac; uniform sampler2D lut;
 uniform mat4 invVP; uniform vec3 bmax; uniform int mode; uniform int steps;
 uniform float nlut; uniform float density; uniform vec3 bg;
+uniform float isoU; uniform float isoA; uniform float ifaceA; uniform vec3 ifaceCol; uniform vec3 cells;
 float lk(int row, float f) {
   float x = clamp(f, 0.0, 1.0) * (nlut - 1.0); int i = int(floor(x)); int j = min(i + 1, int(nlut) - 1);
   return mix(texelFetch(lut, ivec2(i, row), 0).r, texelFetch(lut, ivec2(j, row), 0).r, x - float(i));
 }
+vec2 at(vec3 p) { return texture(vol, vec3(lk(0, p.x), lk(1, p.y), lk(2, p.z))).rg; }
+// surface normal from central differences of channel c (0: value x mask, 1: mask), in box space
+vec3 normal(vec3 p, int c, vec3 rd) {
+  vec3 h = 0.75 / cells; vec3 g;
+  g.x = at(p + vec3(h.x, 0, 0))[c] - at(p - vec3(h.x, 0, 0))[c];
+  g.y = at(p + vec3(0, h.y, 0))[c] - at(p - vec3(0, h.y, 0))[c];
+  g.z = at(p + vec3(0, 0, h.z))[c] - at(p - vec3(0, 0, h.z))[c];
+  g /= (2.0 * h * bmax);
+  float l = length(g);
+  return l > 0.0 ? -g / l : -rd;
+}
+float shade(vec3 n, vec3 rd) { return 0.35 + 0.65 * abs(dot(n, -rd)); }
 void main() {
   vec4 a = invVP * vec4(ndc, -1.0, 1.0); vec4 b = invVP * vec4(ndc, 1.0, 1.0);
   vec3 ro = a.xyz / a.w; vec3 rd = normalize(b.xyz / b.w - ro);
@@ -32,13 +45,28 @@ void main() {
   float jit = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
   float ex = dt * density * 10.0 / diag;       // opacity is "per slab 10 % of the box diagonal thick"
   vec3 C = vec3(0.0); float A = 0.0; float mx = -1.0; float sum = 0.0; float wsum = 0.0;
+  float pu = -1.0; float pg = -1.0;
   for (int k = 0; k < 4096; k++) {
     float t = tn + (float(k) + jit) * dt;
     if (t > tf) break;
     vec3 p = (ro + rd * t) / bmax;
-    vec2 s = texture(vol, vec3(lk(0, p.x), lk(1, p.y), lk(2, p.z))).rg;
-    if (s.g < 0.004) continue;
+    vec2 s = at(p);
+    if (mode == 0 && ifaceA > 0.0) {           // metal/gas interface: the mask crosses 0.5
+      if (pg >= 0.0 && (s.g - 0.5) * (pg - 0.5) < 0.0) {
+        vec3 c = ifaceCol * shade(normal(p, 1, rd), rd);
+        C += (1.0 - A) * ifaceA * c; A += (1.0 - A) * ifaceA;
+      }
+      pg = s.g;
+    }
+    if (s.g < 0.004) { pu = -1.0; continue; }
     float u = clamp((s.r / s.g * 255.0 - 1.0) / 254.0, 0.0, 1.0);
+    if (mode == 0 && isoA > 0.0) {              // iso-surface of the field: the value crosses isoU
+      if (pu >= 0.0 && s.g > 0.5 && (u - isoU) * (pu - isoU) < 0.0) {
+        vec3 c = texture(cmap, vec2(isoU, 0.5)).rgb * shade(normal(p, 0, rd), rd);
+        C += (1.0 - A) * isoA * c; A += (1.0 - A) * isoA;
+      }
+      pu = s.g > 0.5 ? u : -1.0;
+    }
     if (mode == 0) {
       float al = min(texture(opac, vec2(u, 0.5)).r * s.g, 0.999);
       float as1 = 1.0 - pow(1.0 - al, ex);
@@ -283,6 +311,11 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
       gl.uniform1f(U("nlut"), this.hdr.nlut);
       gl.uniform1f(U("density"), this.opt.density);
       gl.uniform3fv(U("bg"), bg);
+      const o = this.opt;
+      gl.uniform1f(U("isoU"), o.isoU ?? -1); gl.uniform1f(U("isoA"), o.isoOn ? (o.isoA ?? 0.85) : 0);
+      gl.uniform1f(U("ifaceA"), o.ifaceOn ? (o.ifaceA ?? 0.3) : 0);
+      gl.uniform3fv(U("ifaceCol"), cssColour("--gf-metal", "#b4bfcc"));
+      gl.uniform3fv(U("cells"), this.hdr.shape);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
       const ap = gl.getAttribLocation(p, "pos");
       gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 2, gl.FLOAT, false, 0, 0);

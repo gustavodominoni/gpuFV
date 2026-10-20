@@ -36,6 +36,7 @@ _LOADER = ("if (!window.gfVolume) { await new Promise((ok, err) => { const s = d
            "s.src = '/gpufv_vol/gf_volume.js?v=%d'; s.onload = ok; s.onerror = err; document.head.append(s); }); } "
            "return window.gfVolume.ok();")
 MODES = {0: "Blend", 1: "Maximum (X-ray)", 2: "Average"}
+GAS_3D = 0.5                                            # alpha.phase1 below this: gas, transparent with "Hide gas"
 LINE_KEYS = {"domain": "Domain", "plates": "Plates", "selection": "Selection", "slice": "Slice", "beam": "Beam"}
 
 
@@ -169,6 +170,24 @@ def view3d(ctx: Ctx) -> None:
                             whi_in = text_input(str(p.get("v3_whi") or ""), placeholder="high")
                 with ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
+                        ui.icon("layers").style("font-size:14px")
+                        ui.label("Surfaces (Blend mode)")
+                    with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:3px"):
+                        iso_sw = ui.switch("Iso-surface of the field", value=bool(p.get("v3_iso_on"))).props("dense")\
+                            .tooltip("A shaded surface where the field equals the value (e.g. T = Tsolidus: the "
+                                     "melt-pool shell). Changes stay in the browser.")
+                        with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                            iso_in = text_input(str(p.get("v3_iso") or ""), placeholder="value")
+                            ts_btn = button("Ts", tip="Solidus temperature of metal A (physicalProperties.phase1)")
+                            tl_btn = button("Tl", tip="Liquidus temperature of metal A")
+                        iso_a = ui.slider(min=0.05, max=1.0, step=0.05, value=float(p.get("v3_iso_a", 0.85)))\
+                            .props("dense label").tooltip("Opacity of the iso-surface")
+                        if_sw = ui.switch("Metal surface (interface)", value=bool(p.get("v3_if_on"))).props("dense")\
+                            .tooltip("The metal/gas interface (alpha.phase1 = 0.5), needs Hide gas")
+                        if_a = ui.slider(min=0.05, max=1.0, step=0.05, value=float(p.get("v3_if_a", 0.3)))\
+                            .props("dense label").tooltip("Opacity of the interface")
+                with ui.element("div").classes("gf-group"):
+                    with ui.element("div").classes("gf-group-title"):
                         ui.icon("palette").style("font-size:14px")
                         ui.label("Colour range")
                     with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:4px"):
@@ -256,6 +275,11 @@ def view3d(ctx: Ctx) -> None:
              "wlo": 0.0 if wlo is None else min(max((wlo - vr[0]) / span, 0.0), 1.0),
              "whi": 1.0 if whi is None else min(max((whi - vr[0]) / span, 0.0), 1.0),
              "stops": COLORMAPS[cm_sel.value], "show": {k: bool(s.value) for k, s in shows.items()}}
+        iso = num(iso_in.value)
+        o.update(isoOn=bool(iso_sw.value) and iso is not None, isoU=-1.0 if iso is None else (iso - vr[0]) / span,
+                 isoA=float(iso_a.value), ifaceOn=bool(if_sw.value), ifaceA=float(if_a.value))
+        p.update(v3_iso_on=bool(iso_sw.value), v3_iso=iso_in.value, v3_iso_a=float(iso_a.value),
+                 v3_if_on=bool(if_sw.value), v3_if_a=float(if_a.value))
         p.update(v3_mode=o["mode"], v3_min=float(min_op.value), v3_zero=bool(zero_sw.value), v3_max=o["maxOp"],
                  v3_gamma=o["gamma"], v3_dens=float(dens.value), v3_wlo=wlo_in.value, v3_whi=whi_in.value,
                  v3_cmap=cm_sel.value, **{f"v3_show_{k}": bool(s.value) for k, s in shows.items()})
@@ -337,7 +361,8 @@ def view3d(ctx: Ctx) -> None:
         if hide or charts.is_ratio_field(field):
             try:
                 a = read_field(case / tname / "alpha.phase1").scalar(g.n_cells)
-                hidden = charts.gas_cells(a) if a.size == g.n_cells else None
+                # metal where alpha.phase1 >= 0.5 (Field preview's 1e-6 masks ratio fields only in pure gas)
+                hidden = charts.gas_cells(a, GAS_3D) if a.size == g.n_cells else None
             except (OSError, FieldFormatError, ValueError) as e:
                 note = f" alpha.phase1 not readable ({e}): gas not hidden."
         return raw, hidden, note
@@ -524,8 +549,29 @@ def view3d(ctx: Ctx) -> None:
     t_sel.on_value_change(on_time)
     f_sel.on_value_change(on_field)
     gas_sw.on_value_change(lambda _: ui.timer(0.01, load, once=True))
-    for w in (mode_tg, cm_sel, zero_sw, *shows.values(), min_op, max_op, gamma, dens):
+    for w in (mode_tg, cm_sel, zero_sw, *shows.values(), min_op, max_op, gamma, dens, iso_sw, iso_a, if_sw, if_a):
         w.on_value_change(push_opts)
+    iso_in.on("keydown.enter", push_opts)
+    iso_in.on("blur", push_opts)
+
+    def material(key: str) -> float | None:
+        from ..adapter.foamdict import FoamDict
+        try:
+            return FoamDict.from_file(case / "constant" / "physicalProperties.phase1").get_float(key)
+        except (OSError, ValueError):
+            return None
+
+    def iso_preset(key: str) -> None:
+        v = material(key)
+        if v is None:
+            ui.notify(f"{key} not found in constant/physicalProperties.phase1", type="warning")
+            return
+        iso_in.value = f"{v:g}"
+        iso_sw.value = True
+        push_opts()
+
+    ts_btn.on_click(lambda: iso_preset("Tsolidus"))
+    tl_btn.on_click(lambda: iso_preset("Tliquidus"))
     for w in (wlo_in, whi_in):
         w.on("keydown.enter", push_opts)
         w.on("blur", push_opts)
