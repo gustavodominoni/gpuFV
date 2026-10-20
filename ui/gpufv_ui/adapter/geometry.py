@@ -795,13 +795,15 @@ class SetFields:
         return METAL_B_FIELD in self.defaults_d or any(METAL_B_FIELD in b.values_d for b in self.boxes)
 
     def render(self, boxes_m: dict[int, tuple[list[float], list[float]]], *, removed: frozenset[int] | set[int] = frozenset(),
-               added: list[NewRegion] | tuple = ()) -> str:
+               added: list[NewRegion] | tuple = (), two_metals: bool = False) -> str:
         """New box corners in metres (setFields uses mesh coordinates, no
         convertToMeters); unchanged numbers keep their spelling. `removed`:
         region indices whose whole region is deleted; `added`: regions
         appended at the end of the list (applied last by setFields). When a
         region sets alpha.metalB and defaultFieldValues does not, it gets
-        'volScalarFieldValue alpha.metalB 0'."""
+        'volScalarFieldValue alpha.metalB 0'. two_metals: the case has
+        constant/physicalProperties.metalB, so a new metal-A region also
+        writes alpha.metalB 0."""
         repl: list[tuple[int, int, str]] = []
         for b in self.boxes:
             if b.index in removed:
@@ -826,7 +828,7 @@ class SetFields:
         if added:
             if self.regions_close < 0:
                 raise GeometryError(f"setFieldsDict: {self.reason or 'no regions list'}: regions cannot be added")
-            two = self.has_metal_b or any(r.metal == "B" for r in added)
+            two = two_metals or self.has_metal_b or any(r.metal == "B" for r in added)
             blocks = []
             for r in added:
                 for a in range(3):
@@ -894,6 +896,23 @@ def setfields_cells(lo_m: list[float], hi_m: list[float], n: list[int], grading:
                     if vals[f] > 0.5:
                         out[f] += (i1 - i0) * (j1 - j0) * (k1 - k0)
     return out
+
+
+METAL_B_STEP_FACTOR = 1.2
+
+
+def metal_split(counts: dict[str, int]) -> tuple[int, int]:
+    """(metal A cells, metal B cells) from setfields_cells: alpha.phase1 is
+    all the metal, alpha.metalB the part of it that is metal B."""
+    b = int(counts.get(METAL_B_FIELD, 0))
+    return max(0, int(counts.get(METAL_FIELD, 0)) - b), b
+
+
+def metal_b_factor(new_has_b: bool, measured_with_b: bool) -> float:
+    """Cost factor of two metals on the time per step (estimate: +20 %; gpuFV
+    measured +6..17 %). Applied only when the new case has metal B and the
+    measured rate comes from a case WITHOUT it."""
+    return METAL_B_STEP_FACTOR if new_has_b and not measured_with_b else 1.0
 
 
 def _squash(s: str) -> str:

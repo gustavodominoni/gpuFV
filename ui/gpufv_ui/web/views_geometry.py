@@ -20,8 +20,8 @@ import numpy as np
 from nicegui import run, ui
 
 from ..adapter import geometry as geo
-from ..adapter import meshgen
-from ..adapter.foamdict import FoamDict
+from ..adapter import meshgen, metalb
+from ..adapter.foamdict import NEW_FILE, FoamDict
 from ..adapter.launcher import LaunchError
 from ..adapter.logparse import sample_steps
 from ..config import expand
@@ -63,6 +63,8 @@ class Draft:
     plate_to_wall: bool = False
     bands: dict[int, geo.Band] = field(default_factory=dict)   # axes with a fine band (n, g derived)
     errors: dict[str, str] = field(default_factory=dict)
+    added: list[geo.NewRegion] = field(default_factory=list)   # regions added here (metres), appended last
+    removed: set[int] = field(default_factory=set)             # region indices deleted from the file
 
 
 def _stat_sig(*paths: Path) -> tuple:
@@ -148,6 +150,8 @@ def _changed(d: Draft, src: Source) -> bool:
         return any(abs(x - y) > TOL * max(1.0, abs(x), abs(y)) for x, y in zip(a, b))
     if diff(d.lo, bm.lo_mm) or diff(d.hi, bm.hi_mm) or d.n != bm.n \
             or not all(geo.grading_close(x, y) for x, y in zip(d.g, bm.grades)):
+        return True
+    if d.added or d.removed:
         return True
     for b in sf.boxes if sf else []:
         lo, hi = d.boxes.get(b.index, (b.lo_m, b.hi_m))
@@ -328,8 +332,8 @@ class Page:
                     if lo < (xa + xb) / 2 < hi:
                         centre = (xa + xb) / 2
                     width = max(width, (xb - xa) + 8 * beam.a / geo.MM)
-            elif a == 1 and d.boxes:
-                top = min(lo_m[1] for lo_m, _ in d.boxes.values()) / geo.MM
+            elif a == 1 and self._plate_boxes():
+                top = min(lo_m[1] for lo_m, _ in self._plate_boxes()) / geo.MM
                 if lo < top < hi:
                     centre = top
             elif a == 2:
@@ -432,48 +436,177 @@ class Page:
         self.refresh()
 
     def _plate_group(self) -> None:
-        d, sf, bm = self.d, self.sf, self.bm
         with group("Metal plate (system/setFieldsDict)", "layers"):
-            if sf is None:
-                ui.label("No system/setFieldsDict: the case gets no metal region from the UI (the start fields are "
-                         "used as they are).").classes("gf-note")
-                return
-            if sf.reason:
-                ui.label(f"setFieldsDict: {sf.reason}").classes("gf-note")
-            if sf.defaults:
-                ui.label(f"Default: {sf.defaults}").classes("gf-note gf-mono")
-            if not sf.boxes:
-                ui.label("No boxToCell region: nothing to edit here.").classes("gf-note")
-            for b in sf.boxes:
-                ub = geo.unbounded_axes(b.lo_m, b.hi_m, bm.lo_m, bm.hi_m)
-                ui.label(f"boxToCell region {b.index + 1}: {b.values}").classes("gf-note gf-mono q-mt-xs")
-                with ui.element("div").classes("gf-grid").style(
-                        "grid-template-columns:64px repeat(2,minmax(70px,1fr)) minmax(120px,2fr)"):
-                    for h in ("Axis", "Min [mm]", "Max [mm]", ""):
-                        ui.label(h).classes("h")
-                    lo, hi = d.boxes[b.index]
-                    for a in range(3):
-                        ui.label(AXES[a]).classes("ax")
-                        if ub[a]:
-                            ui.label("whole domain").classes("d")
-                            ui.label(DASH).classes("d")
-                            ui.label(f"unbounded: {geo.fmt_num(lo[a])} .. {geo.fmt_num(hi[a])} m in the file, "
-                                     f"kept as written").classes("u")
-                            continue
-                        self._num_input(f"b{b.index}lo{a}", geo.fmt_num(lo[a] / geo.MM),
-                                        lambda e, i=b.index, a=a: self.on_box(e, i, "lo", a), enabled=self.editable)
-                        wall = a == 1
-                        self._num_input(f"b{b.index}hi{a}", geo.fmt_num(hi[a] / geo.MM),
-                                        lambda e, i=b.index, a=a: self.on_box(e, i, "hi", a),
-                                        enabled=self.editable and not (wall and d.plate_to_wall))
-                        note = {0: "", 1: "top = plate surface (beam side); bottom", 2: ""}[a]
-                        ui.label(note).classes("u")
-            if sf.boxes and self.editable:
-                cb = ui.checkbox("Keep the plate on the y-max wall (its bottom follows the domain)",
-                                 value=d.plate_to_wall).props("dense").classes("q-mt-xs")
-                cb.on_value_change(self.on_plate_to_wall)
-            for o in sf.others:
-                ui.label(o).classes("gf-note")
+            self.plate_box = ui.element("div")
+            self._plate_rows()
+
+    def _plate_rows(self) -> None:
+        """(Re)build the region rows: after an add/remove the rows and their
+        input keys (rg<id><lo|hi><axis>) are made again."""
+        for k in [k for k in self.inputs if k.startswith("rg")]:
+            self.inputs.pop(k)
+        for k in [k for k in self.d.errors if k.startswith("rg")]:
+            self.d.errors.pop(k)
+        self.plate_box.clear()
+        with self.plate_box:
+            self._plate_body()
+
+    @staticmethod
+    def _chip(metal: str) -> None:
+        fill = {"A": "var(--gf-metal)", "B": "var(--gf-metalB)"}.get(metal, "transparent")
+        ui.label(geo.METAL_NAMES.get(metal, metal)).classes("gf-chip").style(
+            f"background:{fill};border:1px solid var(--gf-text2);border-radius:8px;padding:0 8px;"
+            f"font-size:11px;color:var(--gf-text);width:fit-content")
+
+    def _region_box(self, rid: str, lo: list[float], hi: list[float], ub: list[bool] | None = None) -> None:
+        d = self.d
+        with ui.element("div").classes("gf-grid").style(
+                "grid-template-columns:64px repeat(2,minmax(70px,1fr)) minmax(120px,2fr)"):
+            for h in ("Axis", "Min [mm]", "Max [mm]", ""):
+                ui.label(h).classes("h")
+            for a in range(3):
+                ui.label(AXES[a]).classes("ax")
+                if ub and ub[a]:
+                    ui.label("whole domain").classes("d")
+                    ui.label(DASH).classes("d")
+                    ui.label(f"unbounded: {geo.fmt_num(lo[a])} .. {geo.fmt_num(hi[a])} m in the file, "
+                             f"kept as written").classes("u")
+                    continue
+                self._num_input(f"rg{rid}lo{a}", geo.fmt_num(lo[a] / geo.MM),
+                                lambda e, r=rid, a=a: self.on_box(e, r, "lo", a), enabled=self.editable)
+                self._num_input(f"rg{rid}hi{a}", geo.fmt_num(hi[a] / geo.MM),
+                                lambda e, r=rid, a=a: self.on_box(e, r, "hi", a),
+                                enabled=self.editable and not (a == 1 and d.plate_to_wall))
+                ui.label({0: "", 1: "top = plate surface (beam side); bottom", 2: ""}[a]).classes("u")
+
+    def _plate_body(self) -> None:
+        d, sf, bm = self.d, self.sf, self.bm
+        if sf is None:
+            ui.label("No system/setFieldsDict: the case gets no metal region from the UI (the start fields are "
+                     "used as they are).").classes("gf-note")
+            return
+        if sf.reason:
+            ui.label(f"setFieldsDict: {sf.reason}").classes("gf-note")
+        if sf.defaults:
+            ui.label(f"Default: {sf.defaults}").classes("gf-note gf-mono")
+        if not sf.boxes and not d.added:
+            ui.label("No boxToCell region: nothing to edit here.").classes("gf-note")
+        else:
+            ui.label("setFields applies the regions in this order: a later region overrides an earlier one where "
+                     "they overlap.").classes("gf-note")
+        order = 0
+        for b in sf.boxes:
+            if b.index in d.removed:
+                with ui.row().classes("items-center q-mt-xs").style("gap:8px"):
+                    ui.label(f"Region {b.index + 1} (removed)").classes("gf-muted").style(
+                        "text-decoration:line-through")
+                    button("Restore", lambda i=b.index: self.restore_region(i), icon="undo", tip="Keep this region")
+                continue
+            order += 1
+            ub = geo.unbounded_axes(b.lo_m, b.hi_m, bm.lo_m, bm.hi_m)
+            with ui.row().classes("items-center q-mt-xs").style("gap:8px"):
+                ui.label(f"{order}.").style("font-weight:600")
+                self._chip(b.metal)
+                ui.label(b.values).classes("gf-note gf-mono")
+                if self.editable:
+                    button("Remove", lambda i=b.index: self.remove_region(i), icon="delete",
+                           tip="Delete this boxToCell region from the new setFieldsDict")
+            lo, hi = d.boxes[b.index]
+            self._region_box(str(b.index), lo, hi, ub)
+        for j, r in enumerate(d.added):
+            order += 1
+            with ui.row().classes("items-center q-mt-xs").style("gap:8px"):
+                ui.label(f"{order}.").style("font-weight:600")
+                self._chip(r.metal)
+                ui.label("added here (appended to the regions list)").classes("gf-note")
+                button("Remove", lambda j=j: self.drop_added(j), icon="delete", tip="Do not add this region")
+            self._region_box(f"n{j}", r.lo, r.hi)
+        if self.editable and (sf.boxes or d.added):
+            cb = ui.checkbox("Keep the plate on the y-max wall (its bottom follows the domain)",
+                             value=d.plate_to_wall).props("dense").classes("q-mt-xs")
+            cb.on_value_change(self.on_plate_to_wall)
+        if self.editable and sf.regions_close >= 0:
+            with ui.row().classes("q-mt-xs"):
+                with button("Add plate region", icon="add_circle_outline",
+                            tip="Append a boxToCell region: metal A (alpha.phase1) or metal B (alpha.phase1 and "
+                                "alpha.metalB)"):
+                    with ui.menu():
+                        ui.menu_item("Metal A", lambda: self.add_region("A"))
+                        ui.menu_item("Metal B", lambda: self.add_region("B"))
+        for o in sf.others:
+            ui.label(o).classes("gf-note")
+
+    # -- region editing
+    def _first_box(self) -> tuple[list[float], list[float]] | None:
+        boxes = self._plate_boxes()
+        return boxes[0] if boxes else None
+
+    def _default_box(self, metal: str) -> tuple[list[float], list[float]]:
+        """A new region's box: the first plate's box (the lower half of the domain without one); metal B
+        starts at the beam axis HS_bg and runs to the x-max wall."""
+        d = self.d
+        lo_d, hi_d = _metres(d)
+        first = self._first_box()
+        if first is not None:
+            lo, hi = list(first[0]), list(first[1])
+        else:
+            lo, hi = list(lo_d), list(hi_d)
+            lo[1] = (lo_d[1] + hi_d[1]) / 2
+        if d.plate_to_wall:
+            hi[1] = hi_d[1]
+        if metal == "B":
+            try:
+                bg = self._beam({}).bg
+            except (ValueError, OSError):
+                bg = 0.0
+            if not lo_d[0] < bg < hi_d[0]:
+                bg = (lo_d[0] + hi_d[0]) / 2
+            lo[0], hi[0] = bg, hi_d[0]
+        return lo, hi
+
+    def add_region(self, metal: str) -> None:
+        lo, hi = self._default_box(metal)
+        self.d.added.append(geo.NewRegion(metal, lo, hi))
+        self._plate_rows()
+        self.refresh()
+
+    def drop_added(self, j: int) -> None:
+        if 0 <= j < len(self.d.added):
+            self.d.added.pop(j)
+        self._plate_rows()
+        self.refresh()
+
+    def remove_region(self, i: int) -> None:
+        self.d.removed.add(i)
+        self._plate_rows()
+        self.refresh()
+
+    def restore_region(self, i: int) -> None:
+        self.d.removed.discard(i)
+        self._plate_rows()
+        self.refresh()
+
+    def _regions(self) -> list[tuple[str, list[float], list[float], dict[str, float]]]:
+        """(metal, lo, hi, values) of the regions as setFields applies them: the kept ones, then the added."""
+        d, sf = self.d, self.sf
+        out = []
+        for b in sf.boxes if sf else []:
+            if b.index not in d.removed:
+                lo, hi = d.boxes[b.index]
+                out.append((b.metal, lo, hi, b.values_d))
+        two = self._has_props() or bool(sf and sf.has_metal_b) or any(r.metal == "B" for r in d.added)
+        for r in d.added:
+            out.append((r.metal, r.lo, r.hi, {f: float(v) for f, v in geo.metal_values(r.metal, two)}))
+        return out
+
+    def _plate_boxes(self) -> list[tuple[list[float], list[float]]]:
+        """The boxes of the metal regions (A, B); all the regions when none fills metal."""
+        regs = self._regions()
+        metal = [(lo, hi) for k, lo, hi, _ in regs if k in ("A", "B")]
+        return metal or [(lo, hi) for _, lo, hi, _ in regs]
+
+    def _has_props(self) -> bool:
+        return (self.ctx.case / metalb.PROPS).exists() or self.ctx.pending.get((metalb.PROPS, NEW_FILE)) is not None
 
     def _patch_group(self) -> None:
         bm = self.bm
@@ -583,12 +716,17 @@ class Page:
             hi = list(hi)
             hi[1] = d.hi[1] * geo.MM
             d.boxes[i] = (lo, hi)
-            self._set_input(f"b{i}hi1", geo.fmt_num(d.hi[1]))
+            self._set_input(f"rg{i}hi1", geo.fmt_num(d.hi[1]))
+        for j, r in enumerate(d.added):
+            r.hi = list(r.hi)
+            r.hi[1] = d.hi[1] * geo.MM
+            self._set_input(f"rgn{j}hi1", geo.fmt_num(d.hi[1]))
 
-    def on_box(self, e, i: int, kind: str, a: int) -> None:
+    def on_box(self, e, rid: str, kind: str, a: int) -> None:
+        """rid: str(index) of a region in the file, "n<j>" of an added one."""
         if self.busy:
             return
-        key = f"b{i}{kind}{a}"
+        key = f"rg{rid}{kind}{a}"
         try:
             v = float((e.value or "").strip())
             if not math.isfinite(v):
@@ -597,15 +735,19 @@ class Page:
             self._mark(key, "not a number")
             return self.refresh()
         self._mark(key, None)
-        lo, hi = (list(x) for x in self.d.boxes[i])
-        (lo if kind == "lo" else hi)[a] = v * geo.MM
-        self.d.boxes[i] = (lo, hi)
+        if rid.startswith("n"):
+            r = self.d.added[int(rid[1:])]
+            (r.lo if kind == "lo" else r.hi)[a] = v * geo.MM
+        else:
+            lo, hi = (list(x) for x in self.d.boxes[int(rid)])
+            (lo if kind == "lo" else hi)[a] = v * geo.MM
+            self.d.boxes[int(rid)] = (lo, hi)
         self.refresh()
 
     def on_plate_to_wall(self, e) -> None:
         self.d.plate_to_wall = bool(e.value)
-        for i in self.d.boxes:
-            inp = self.inputs.get(f"b{i}hi1")
+        for rid in [str(i) for i in self.d.boxes] + [f"n{j}" for j in range(len(self.d.added))]:
+            inp = self.inputs.get(f"rg{rid}hi1")
             if inp is not None:
                 inp.disable() if self.d.plate_to_wall else inp.enable()
         if self.d.plate_to_wall:
@@ -659,10 +801,12 @@ class Page:
             geo.validate_box(d.lo, d.hi, d.n, d.g)
         except geo.GeometryError as e:
             errs.append(f"Domain {e}")
-        for i, (lo, hi) in d.boxes.items():
+        boxes = [(f"Plate box {i + 1}", lo, hi) for i, (lo, hi) in d.boxes.items() if i not in d.removed]
+        boxes += [(f"Added region {j + 1}", r.lo, r.hi) for j, r in enumerate(d.added)]
+        for name, lo, hi in boxes:
             for a in range(3):
                 if not hi[a] > lo[a]:
-                    errs.append(f"Plate box {i + 1}, {AXES[a]}: max must be larger than min")
+                    errs.append(f"{name}, {AXES[a]}: max must be larger than min")
         max_cells = int(self.cfg.get("mesh.max_cells", 20_000_000))
         if d.n[0] * d.n[1] * d.n[2] > max_cells:
             errs.append(f"{d.n[0] * d.n[1] * d.n[2]:,} cells is above mesh.max_cells ({max_cells:,})")
@@ -715,8 +859,9 @@ class Page:
         docs: dict[str, FoamDict | None] = {}
         beam = self._beam(docs)
         end_time = _pending_float(ctx, docs, "system/controlDict", "endTime")
-        plates_m = list(d.boxes.values())
-        plates_mm = [([v / geo.MM for v in lo], [v / geo.MM for v in hi]) for lo, hi in plates_m]
+        regs = self._regions()
+        plates_m = self._plate_boxes()
+        plates_mm = [([v / geo.MM for v in lo], [v / geo.MM for v in hi], kind) for kind, lo, hi, _ in regs]
         names = _side_names(bm)
         self.schem.clear()
         with self.schem:
@@ -730,9 +875,11 @@ class Page:
         est, basis_dt, basis_sps = self._estimate(docs, lo_m, hi_m)
         self.est_box.clear()
         with self.est_box:
-            self._estimates(est, basis_dt, basis_sps, end_time, lo_m, hi_m, plates_m)
+            self._estimates(est, basis_dt, basis_sps, end_time, lo_m, hi_m, regs)
         checks = geo.beam_checks(lo_m, hi_m, d.n, d.g, plates_m, beam, end_time, src_lo_m=bm.lo_m,
                                  src_hi_m=bm.hi_m)
+        checks += geo.metal_checks(lo_m, hi_m, d.n, d.g, [(k, lo, hi) for k, lo, hi, _ in regs],
+                                   has_props=self._has_props())
         checks += self._mesh_checks(est, beam)
         order = {"crit": 0, "warn": 1, "info": 2, "ok": 3}
         self.chk_box.clear()
@@ -775,9 +922,12 @@ class Page:
         return est, dtm.basis, basis_sps
 
     def _estimates(self, est: geo.Estimate, basis_dt: str, basis_sps: str, end_time: float | None,
-                   lo_m: list[float], hi_m: list[float], plates_m: list) -> None:
-        d, bm = self.d, self.bm
-        metal = sum(geo.cells_in_box(lo_m, hi_m, d.n, d.g, blo, bhi) for blo, bhi in plates_m) if plates_m else None
+                   lo_m: list[float], hi_m: list[float], regs: list) -> None:
+        d, bm, sf = self.d, self.bm, self.sf
+        counts = self._counts(lo_m, hi_m, regs)
+        two = any(k == "B" for k, *_ in regs)
+        n_a, n_b = geo.metal_split(counts) if counts is not None else (0, 0)
+        factor = geo.metal_b_factor(two, self._measured_with_b())
         sizes = " · ".join(f"{AXES[a]} {self._fmt(est.size_min[a] * 1e6)}"
                            + (f"..{self._fmt(est.size_max[a] * 1e6)}"
                               if est.size_max[a] - est.size_min[a] > 1e-12 * est.size_max[a] else "")
@@ -788,8 +938,14 @@ class Page:
             ("Cell size [µm]", sizes),
             ("Largest cell aspect ratio", f"{aspect:.3g}"),
         ]
-        if metal is not None:
-            rows.append(("Metal cells (plate)", f"{metal:,} ({metal / est.cells:.0%} of the cells)"))
+        if counts is not None:
+            tip = ("cells whose centre is in the regions, in setFields order (later regions override earlier ones)"
+                   + ("; only the boxToCell regions are counted" if sf is not None and sf.others else ""))
+            if two:
+                rows.append(("Metal A cells", f"{n_a:,} ({n_a / est.cells:.0%} of the cells)", tip))
+                rows.append(("Metal B cells", f"{n_b:,} ({n_b / est.cells:.0%} of the cells)", tip))
+            else:
+                rows.append(("Metal cells (plate)", f"{n_a + n_b:,} ({(n_a + n_b) / est.cells:.0%} of the cells)", tip))
         rows.append(("Time step", f"≈ {fsci(est.dt)} s (this case ≈ {fsci(est.dt_src)} s)", basis_dt))
         if end_time:
             steps = end_time / est.dt if est.dt > 0 else math.nan
@@ -797,10 +953,21 @@ class Page:
             rows.append(("Steps to endTime", f"≈ {steps:,.0f} (this case ≈ {steps_src:,.0f}; endTime "
                          f"{end_time * 1e3:.4g} ms)"))
             if est.s_per_step:
-                run_s = steps * est.s_per_step
+                sps = est.s_per_step * factor
+                run_s = steps * sps
                 src_s = steps_src * (self.src.s_per_step or est.s_per_step / est.cells_ratio)
-                rows.append(("GPU time per step", f"≈ {est.s_per_step * 1e3:.0f} ms", basis_sps))
-                rows.append(("Run time to endTime", f"≈ {fdur(run_s)} (this case ≈ {fdur(src_s)})",
+                if factor != 1.0:
+                    basis_sps += (f"; × {factor:g} for two metals (about +{(factor - 1) * 100:.0f} % per step, an "
+                                  f"estimate: gpuFV measured +6..17 %)")
+                    note = f" (× {factor:g}, two metals)"
+                elif two:
+                    basis_sps += "; no two-metals factor: the rate was measured on a case that already has metal B"
+                    note = ""
+                else:
+                    note = ""
+                rows.append(("GPU time per step", f"≈ {sps * 1e3:.0f} ms{note}", basis_sps))
+                rows.append(("Run time to endTime", f"≈ {fdur(run_s)} (this case ≈ {fdur(src_s)})"
+                             + (f", incl. × {factor:g} for metal B" if factor != 1.0 else ""),
                              "steps × time per step; the time step varies during a run, so this is a rough guide"))
         rows.append(("Cost per simulated ms", f"≈ {est.cost_ratio:.3g}× this case",
                      "cells ratio × time-step ratio"))
@@ -813,6 +980,21 @@ class Page:
         ui.label("Estimates scale this case's measured run (or gpuFV's reference run) with the cell count and the "
                  "smallest cell (Courant-limited time step, capped by maxDeltaT). Hover a row for its basis.")\
             .classes("gf-muted q-mt-xs").style("font-size:11px")
+
+    def _measured_with_b(self) -> bool:
+        """Was the s/step figure (or the reference) taken on a case that already has metal B?"""
+        return bool(self.src.s_per_step) and (self.ctx.case / metalb.PROPS).exists()
+
+    def _counts(self, lo_m: list[float], hi_m: list[float], regs: list) -> dict[str, int] | None:
+        """Cells above 0.5 per field after setFields (defaults, then the regions in order)."""
+        sf = self.sf
+        if sf is None or not regs:
+            return None
+        try:
+            return geo.setfields_cells(lo_m, hi_m, self.d.n, self.d.g, sf.defaults_d,
+                                       [(v, lo, hi) for _, lo, hi, v in regs])
+        except (ValueError, ZeroDivisionError, OverflowError):
+            return None
 
     def _mesh_checks(self, est: geo.Estimate, beam: geo.Beam) -> list[geo.Check]:
         d, cfg = self.d, self.cfg
@@ -851,8 +1033,8 @@ class Page:
                                       + (": fewer than 3, the spot is under-resolved." if lvl == "warn" else ".")))
             band = d.bands.get(0)
             yband = d.bands.get(1)
-            if yband is not None and d.boxes and "bandw1" not in d.errors:
-                top = min(lo[1] for lo, _ in d.boxes.values()) / geo.MM
+            if yband is not None and self._plate_boxes() and "bandw1" not in d.errors:
+                top = min(lo[1] for lo, _ in self._plate_boxes()) / geo.MM
                 y0, y1 = yband.centre - yband.width / 2, yband.centre + yband.width / 2
                 if not y0 - 1e-9 <= top <= y1 + 1e-9:
                     out.append(geo.Check("warn", f"The plate surface y = {top:.4g} mm is outside the fine y band "
@@ -860,7 +1042,7 @@ class Page:
             if band is not None and "bandw0" not in d.errors:
                 a0 = max(d.lo[0], band.centre - band.width / 2)
                 a1 = min(d.hi[0], band.centre + band.width / 2)
-                surf = min((lo[1] for lo, _ in d.boxes.values()), default=lo_m[1])
+                surf = min((lo[1] for lo, _ in self._plate_boxes()), default=lo_m[1])
                 w = beam.radius(surf) / geo.MM
                 s0, s1 = xa / geo.MM - w, xb / geo.MM + w
                 if s0 < a0 - 1e-9 or s1 > a1 + 1e-9:
@@ -879,7 +1061,8 @@ class Page:
         bm_text = bm.render(d.lo, d.hi, d.n, d.g)
         if sf is None:
             return bm_text, None
-        sf_text = sf.render(dict(d.boxes)) if sf.boxes else sf.text
+        sf_text = sf.render(dict(d.boxes), removed=frozenset(d.removed), added=list(d.added),
+                            two_metals=self._has_props()) if sf.boxes or d.added else sf.text
         return bm_text, sf_text
 
     def show_diff(self) -> None:
@@ -1018,12 +1201,19 @@ class Page:
                              f"({d.n[0] * d.n[1] * d.n[2]:,} cells)...")
         busy.open()
         lo_m, hi_m = _metres(d)
+        regs = self._regions()
+        expected_cells = None
+        if sf_text is not None and self.sf is not None and not self.sf.others:     # non-box regions cannot be counted
+            counts = self._counts(lo_m, hi_m, regs)
+            if counts is not None:
+                keep = [geo.METAL_FIELD] + ([geo.METAL_B_FIELD] if any(k == "B" for k, *_ in regs) else [])
+                expected_cells = {f: counts[f] for f in keep}
         try:
             res = await run.io_bound(meshgen.generate_case, src, dest, cfg, blockmesh_text=bm_text,
                                      setfields_text=sf_text, expected=(lo_m, hi_m, list(d.n), list(d.g)),
-                                     plate_boxes_m=list(d.boxes.values()), edits=edits, env=dict(ctx.env_overrides),
+                                     plate_boxes_m=self._plate_boxes(), edits=edits, env=dict(ctx.env_overrides),
                                      note=f"generated from {src.name} in Setup > Geometry & mesh",
-                                     initial_from=initial_from)
+                                     initial_from=initial_from, expected_cells=expected_cells)
         finally:
             busy.close()
         for line in res.log:
@@ -1044,7 +1234,10 @@ class Page:
                 rows = [("Folder", str(res.dest) + ("" if res.ok else " (removed)"))]
                 if res.cells is not None:
                     rows.append(("Cells", f"{res.cells:,}"))
-                if res.metal_cells is not None:
+                for fname, (got, exp) in res.field_cells.items():
+                    match = "" if got == exp else f" — expected {exp:,}"
+                    rows.append((f"{fname} cells after setFields", f"{got:,}{match}"))
+                if res.metal_cells is not None and not res.field_cells:
                     match = "" if res.metal_cells == res.expected_metal else f" — expected {res.expected_metal:,}"
                     rows.append(("Metal cells after setFields", f"{res.metal_cells:,}{match}"))
                 if res.check_mesh:

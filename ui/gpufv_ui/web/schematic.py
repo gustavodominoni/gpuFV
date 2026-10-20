@@ -54,12 +54,26 @@ def beam_envelope(beam: geo.Beam, c_lo: float, c_hi: float, y0: float, y1: float
     return out
 
 
+PLATE_FILL = {"A": "var(--gf-metal)", "B": "var(--gf-metalB)"}
+LEGEND_H = 13          # extra bottom margin for the metal legend
+
+
+def _plate(p) -> tuple[list[float], list[float], str]:
+    """(lo, hi) or (lo, hi, kind) -> (lo, hi, kind); no kind = metal A."""
+    return (p[0], p[1], p[2] if len(p) > 2 and p[2] else "A")
+
+
 def domain_svg(*, view: str, lo_mm: list[float], hi_mm: list[float], n: list[int], grading: list[geo.Grading],
-               plates_mm: list[tuple[list[float], list[float]]], beam: geo.Beam | None = None,
+               plates_mm: list, beam: geo.Beam | None = None,
                end_time: float | None = None, side_names: dict[str, str] | None = None,
                width: float = W, max_height: float = H_MAX) -> str:
     """view: "side" (z horizontal) or "section" (x horizontal); y downwards.
-    Lengths in mm; the beam in SI units (as in fvSolution)."""
+    Lengths in mm; the beam in SI units (as in fvSolution). plates_mm: the
+    setFields regions in order, (lo, hi) or (lo, hi, kind) with kind "A"
+    (default) or "B" (metal B); other kinds (gas, other fields) are not
+    drawn. Later regions are drawn over earlier ones, as setFields applies
+    them; a legend is added when both metals are drawn."""
+    plates = [_plate(p) for p in plates_mm]
     h_ax = 2 if view == "side" else 0
     v_ax = 1
     lh, lv = hi_mm[h_ax] - lo_mm[h_ax], hi_mm[v_ax] - lo_mm[v_ax]
@@ -74,7 +88,12 @@ def domain_svg(*, view: str, lo_mm: list[float], hi_mm: list[float], n: list[int
         sy = H_MIN / lv
         to_scale = False
     bw, bh = lh * sx, lv * sy
-    width, height = M_L + bw + M_R, M_T + bh + M_B
+
+    def inside(blo: list[float], bhi: list[float]) -> bool:
+        return not any(min(bhi[a], hi_mm[a]) <= max(blo[a], lo_mm[a]) for a in range(3))
+    drawn_kinds = {k for blo, bhi, k in plates if k in PLATE_FILL and inside(blo, bhi)}
+    legend = len(drawn_kinds) > 1
+    width, height = M_L + bw + M_R, M_T + bh + M_B + (LEGEND_H if legend else 0)
 
     def X(v: float) -> float:
         return M_L + (v - lo_mm[h_ax]) * sx
@@ -98,14 +117,14 @@ def domain_svg(*, view: str, lo_mm: list[float], hi_mm: list[float], n: list[int
         f'style="fill:var(--gf-gas)"/>',
     ]
     top_metal: float | None = None
-    for blo, bhi in plates_mm:
-        if any(min(bhi[a], hi_mm[a]) <= max(blo[a], lo_mm[a]) for a in range(3)):
+    for blo, bhi, kind in plates:
+        if kind not in PLATE_FILL or not inside(blo, bhi):
             continue
         x0, x1 = clip_h(blo[h_ax]), clip_h(bhi[h_ax])
         y0, y1 = clip_v(blo[v_ax]), clip_v(bhi[v_ax])
         top_metal = y0 if top_metal is None else min(top_metal, y0)
         out.append(f'<rect x="{_f(X(x0))}" y="{_f(Y(y0))}" width="{_f((x1 - x0) * sx)}" '
-                   f'height="{_f((y1 - y0) * sy)}" style="fill:var(--gf-metal)"/>')
+                   f'height="{_f((y1 - y0) * sy)}" style="fill:{PLATE_FILL[kind]}"/>')
     # mesh lines (at most ~40 per axis; every k-th when finer)
     for ax, horizontal in ((h_ax, True), (v_ax, False)):
         e = geo.axis_edges(lo_mm[ax], hi_mm[ax], int(n[ax]), grading[ax])
@@ -225,5 +244,15 @@ def domain_svg(*, view: str, lo_mm: list[float], hi_mm: list[float], n: list[int
                            f'transform="rotate(-90 {_f(x)} {_f(yc)})" {text2}>{escape(names[key])}</text>')
     if not to_scale:
         out.append(f'<text x="{_f(M_L + bw)}" y="{_f(M_T - 4)}" text-anchor="end" {muted}>depth not to scale</text>')
+    if legend:
+        ly = M_T + bh + M_B + 6
+        x = M_L
+        out.append('<g class="gf-legend">')
+        for kind, name in (("A", "metal A"), ("B", "metal B")):
+            out.append(f'<rect x="{_f(x)}" y="{_f(ly - 8)}" width="9" height="9" '
+                       f'style="fill:{PLATE_FILL[kind]};stroke:var(--gf-text2);stroke-width:.5"/>')
+            out.append(f'<text x="{_f(x + 13)}" y="{_f(ly)}" {text2}>{name}</text>')
+            x += 13 + 5.6 * len(name) + 12
+        out.append("</g>")
     out.append("</svg>")
     return "".join(out)
