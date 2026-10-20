@@ -188,6 +188,22 @@ def view3d(ctx: Ctx) -> None:
                             .props("dense label").tooltip("Opacity of the interface")
                 with ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
+                        ui.icon("content_cut").style("font-size:14px")
+                        ui.label("Clip")
+                    with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:3px"):
+                        with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                            clip_ax = ui.toggle({"": "Off", "x": "x", "y": "y", "z": "z"},
+                                                value=p.get("v3_clip_ax", "") if p.get("v3_clip_ax") in ("", "x", "y", "z")
+                                                else "").props("dense no-caps unelevated size=sm toggle-color=primary")\
+                                .style("font-size:11px").tooltip("Cut the block with a plane normal to this axis")
+                            clip_keep = ui.toggle({"above": "keep ≥", "below": "keep ≤"},
+                                                  value=p.get("v3_clip_keep", "above"))\
+                                .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
+                        clip_pos = ui.slider(min=0.0, max=1.0, step=0.005, value=float(p.get("v3_clip_pos", 0.5)))\
+                            .props("dense").tooltip("Position of the cut along the axis")
+                        clip_lbl = ui.label("").classes("gf-mono").style("font-size:11px")
+                with ui.element("div").classes("gf-group"):
+                    with ui.element("div").classes("gf-group-title"):
                         ui.icon("palette").style("font-size:14px")
                         ui.label("Colour range")
                     with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:4px"):
@@ -278,6 +294,16 @@ def view3d(ctx: Ctx) -> None:
         iso = num(iso_in.value)
         o.update(isoOn=bool(iso_sw.value) and iso is not None, isoU=-1.0 if iso is None else (iso - vr[0]) / span,
                  isoA=float(iso_a.value), ifaceOn=bool(if_sw.value), ifaceA=float(if_a.value))
+        ax = clip_ax.value or ""
+        if ax:
+            e = g.edges(ax) * scale
+            cv = float(e[0] + float(clip_pos.value) * (e[-1] - e[0]))
+            o["clip"] = {"axis": ax, "value": cv, "keep": clip_keep.value}
+            clip_lbl.text = f"{ax} = {cv:.4g} mm, keep {'≥' if clip_keep.value == 'above' else '≤'}"
+        else:
+            o["clip"] = None
+            clip_lbl.text = ""
+        p.update(v3_clip_ax=ax, v3_clip_keep=clip_keep.value, v3_clip_pos=float(clip_pos.value))
         p.update(v3_iso_on=bool(iso_sw.value), v3_iso=iso_in.value, v3_iso_a=float(iso_a.value),
                  v3_if_on=bool(if_sw.value), v3_if_a=float(if_a.value))
         p.update(v3_mode=o["mode"], v3_min=float(min_op.value), v3_zero=bool(zero_sw.value), v3_max=o["maxOp"],
@@ -549,7 +575,8 @@ def view3d(ctx: Ctx) -> None:
     t_sel.on_value_change(on_time)
     f_sel.on_value_change(on_field)
     gas_sw.on_value_change(lambda _: ui.timer(0.01, load, once=True))
-    for w in (mode_tg, cm_sel, zero_sw, *shows.values(), min_op, max_op, gamma, dens, iso_sw, iso_a, if_sw, if_a):
+    for w in (mode_tg, cm_sel, zero_sw, *shows.values(), min_op, max_op, gamma, dens, iso_sw, iso_a, if_sw, if_a,
+              clip_ax, clip_keep, clip_pos):
         w.on_value_change(push_opts)
     iso_in.on("keydown.enter", push_opts)
     iso_in.on("blur", push_opts)

@@ -18,6 +18,7 @@ uniform sampler3D vol; uniform sampler2D cmap; uniform sampler2D opac; uniform s
 uniform mat4 invVP; uniform vec3 bmax; uniform int mode; uniform int steps;
 uniform float nlut; uniform float density; uniform vec3 bg;
 uniform float isoU; uniform float isoA; uniform float ifaceA; uniform vec3 ifaceCol; uniform vec3 cells;
+uniform int clipAxis; uniform float clipPos; uniform float clipSide;
 float lk(int row, float f) {
   float x = clamp(f, 0.0, 1.0) * (nlut - 1.0); int i = int(floor(x)); int j = min(i + 1, int(nlut) - 1);
   return mix(texelFetch(lut, ivec2(i, row), 0).r, texelFetch(lut, ivec2(j, row), 0).r, x - float(i));
@@ -50,6 +51,7 @@ void main() {
     float t = tn + (float(k) + jit) * dt;
     if (t > tf) break;
     vec3 p = (ro + rd * t) / bmax;
+    if (clipAxis >= 0 && (p[clipAxis] - clipPos) * clipSide < 0.0) { pu = -1.0; pg = -1.0; continue; }
     vec2 s = at(p);
     if (mode == 0 && ifaceA > 0.0) {           // metal/gas interface: the mask crosses 0.5
       if (pg >= 0.0 && (s.g - 0.5) * (pg - 0.5) < 0.0) {
@@ -132,7 +134,7 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
     return [parseInt(h.slice(0, 2), 16) / 255, parseInt(h.slice(2, 4), 16) / 255, parseInt(h.slice(4, 6), 16) / 255];
   }
   function cssColour(name, fallback) {
-    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    const v = getComputedStyle(document.body).getPropertyValue(name).trim();      // dark tokens live on <body>
     return v && v.startsWith("#") ? hex(v) : hex(fallback);
   }
 
@@ -156,6 +158,7 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
       this.setCmap(this.opt.stops); this.setOpacity();
       this.mouse();
       new ResizeObserver(() => this.draw()).observe(canvas);
+      new MutationObserver(() => this.draw()).observe(document.body, { attributes: true, attributeFilter: ["class"] });
     }
     program(vs, fs) {
       const gl = this.gl, p = gl.createProgram();
@@ -316,6 +319,15 @@ precision mediump float; uniform vec4 col; out vec4 o; void main() { o = col; }`
       gl.uniform1f(U("ifaceA"), o.ifaceOn ? (o.ifaceA ?? 0.3) : 0);
       gl.uniform3fv(U("ifaceCol"), cssColour("--gf-metal", "#b4bfcc"));
       gl.uniform3fv(U("cells"), this.hdr.shape);
+      // clip: o.clip = {axis: 'x'|'y'|'z', value (display units), keep: 'above'|'below'} -> box space
+      let ca = -1, cp = 0, cs = 1;
+      if (o.clip && "xyz".includes(o.clip.axis)) {
+        ca = "xyz".indexOf(o.clip.axis);
+        const h = this.hdr, fl = h.flip === o.clip.axis, L = h.hi[ca] - h.lo[ca];
+        cp = fl ? (h.hi[ca] - o.clip.value) / L : (o.clip.value - h.lo[ca]) / L;
+        cs = (o.clip.keep === "below" ? -1 : 1) * (fl ? -1 : 1);
+      }
+      gl.uniform1i(U("clipAxis"), ca); gl.uniform1f(U("clipPos"), cp); gl.uniform1f(U("clipSide"), cs);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
       const ap = gl.getAttribLocation(p, "pos");
       gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 2, gl.FLOAT, false, 0, 0);
