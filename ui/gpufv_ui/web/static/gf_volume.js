@@ -41,9 +41,33 @@ bool clipped(vec3 p) {
   for (int a = 0; a < 3; a++) if (clipOn[a] > 0.5 && (p[a] - clipPos[a]) * clipSide[a] < 0.0) return true;
   return false;
 }
+// the ray's state, front to back: composited colour / coverage of the layers (and of Blend's medium), the
+// maximum / minimum shown so far (Maximum), the open opacity-weighted sum of Average
+vec3 C; float A; float mx; float mn; float sum; float wsum; float exa;
+// Average: close the stretch of the ray before a layer (its mean colour, its coverage) and start a new one
+void flush() {
+  if (wsum > 0.0) {
+    float cov = 1.0 - exp(-3.0 * wsum * exa);
+    C += (1.0 - A) * cov * texture(cmap, vec2(sum / wsum, 0.5)).rgb; A += (1.0 - A) * cov;
+  }
+  sum = 0.0; wsum = 0.0;
+}
+// a layer the ray meets (a slice, the iso-surface, the metal surface): colour c, opacity a, field value uL
+// (-1: the metal surface, which has none). Blend: composited in place. Average: drawn over what lies behind
+// it, under the mean of the stretch in front. Maximum: "the highest value wins": it shows only if nothing
+// shown in front of it is hotter (with Invert: colder); the metal surface only if nothing is shown in front.
+// A tie within 1 % of the colour range goes to the layer: the maximum of many cold samples in front is a hair
+// above the cold value on a slice, which would otherwise let what lies behind the slice show through it
+void layer(vec3 c, float a, float uL) {
+  if (mode == 1) {
+    bool none = mx < 0.0;
+    if (!(uL < 0.0 ? none : (invOp == 1 ? uL <= mn + 0.01 : uL >= mx - 0.01))) return;
+  } else if (mode == 2) flush();
+  C += (1.0 - A) * a * c; A += (1.0 - A) * a;
+}
 // slices (ParaView's Slice): every slice plane the ray has reached by t, nearest first, at full colour; the
 // clips do not cut them, hidden cells (gas) stay transparent. ts: the ray parameter of each plane, 1e30 = done
-void slices(float t, inout vec3 ts, inout vec3 C, inout float A, vec3 ro, vec3 rd) {
+void slices(float t, inout vec3 ts, vec3 ro, vec3 rd) {
   for (int k = 0; k < 3; k++) {
     int b = -1; float tb = t;
     for (int a = 0; a < 3; a++) if (ts[a] <= tb) { tb = ts[a]; b = a; }
@@ -52,7 +76,7 @@ void slices(float t, inout vec3 ts, inout vec3 C, inout float A, vec3 ro, vec3 r
     vec2 s = at((ro + rd * tb) / bmax);
     if (s.g < 0.5) continue;
     float u = clamp((s.r / s.g * 255.0 - 1.0) / 254.0, 0.0, 1.0);
-    C += (1.0 - A) * sliceA * texture(cmap, vec2(u, 0.5)).rgb; A += (1.0 - A) * sliceA;
+    layer(texture(cmap, vec2(u, 0.5)).rgb, sliceA, u);
   }
 }
 void main() {
@@ -69,8 +93,8 @@ void main() {
   // size of the plate around it (it was 10 % of the box diagonal, which washed small pools out)
   float hc = pow(bmax.x * bmax.y * bmax.z / (cells.x * cells.y * cells.z), 1.0 / 3.0);
   float ex = dt * density / (2.0 * hc);
-  float exa = dt * density * 10.0 / diag;      // Average: coverage per slab 10 % of the box diagonal
-  vec3 C = vec3(0.0); float A = 0.0; float mx = -1.0; float mn = 2.0; float sum = 0.0; float wsum = 0.0;
+  exa = dt * density * 10.0 / diag;            // Average: coverage per slab 10 % of the box diagonal
+  C = vec3(0.0); A = 0.0; mx = -1.0; mn = 2.0; sum = 0.0; wsum = 0.0;
   float pu = -1.0; float pg = -1.0;
   vec3 ts = vec3(1e30);
   for (int a = 0; a < 3; a++) {
@@ -80,28 +104,24 @@ void main() {
   }
   for (int k = 0; k < 4096; k++) {
     float t = tn + (float(k) + jit) * dt;
-    slices(min(t, tf), ts, C, A, ro, rd);
+    slices(min(t, tf), ts, ro, rd);
     if (t > tf || A > 0.985) break;
     if (volOn == 0) continue;
     vec3 p = (ro + rd * t) / bmax;
     if (clipped(p)) { pu = -1.0; pg = -1.0; continue; }
     vec2 s = at(p);
-    if (mode == 0 && ifaceA > 0.0) {           // metal/gas interface: the mask crosses 0.5
-      if (pg >= 0.0 && (s.g - 0.5) * (pg - 0.5) < 0.0) {
-        vec3 c = ifaceCol * shade(normal(p, 1, rd), rd);
-        C += (1.0 - A) * ifaceA * c; A += (1.0 - A) * ifaceA;
-      }
+    if (ifaceA > 0.0) {                          // metal/gas interface: the mask crosses 0.5
+      if (pg >= 0.0 && (s.g - 0.5) * (pg - 0.5) < 0.0) layer(ifaceCol * shade(normal(p, 1, rd), rd), ifaceA, -1.0);
       pg = s.g;
     }
     if (s.g < 0.004) { pu = -1.0; continue; }
     float u = clamp((s.r / s.g * 255.0 - 1.0) / 254.0, 0.0, 1.0);
-    if (mode == 0 && isoA > 0.0) {              // iso-surface of the field: the value crosses isoU
-      if (pu >= 0.0 && s.g > 0.5 && (u - isoU) * (pu - isoU) < 0.0) {
-        vec3 c = texture(cmap, vec2(isoU, 0.5)).rgb * shade(normal(p, 0, rd), rd);
-        C += (1.0 - A) * isoA * c; A += (1.0 - A) * isoA;
-      }
+    if (isoA > 0.0) {                            // iso-surface of the field: the value crosses isoU
+      if (pu >= 0.0 && s.g > 0.5 && (u - isoU) * (pu - isoU) < 0.0)
+        layer(texture(cmap, vec2(isoU, 0.5)).rgb * shade(normal(p, 0, rd), rd), isoA, isoU);
       pu = s.g > 0.5 ? u : -1.0;
     }
+    if (A > 0.985) break;
     if (mode == 0) {
       float al = min(texture(opac, vec2(u, 0.5)).r * s.g, 0.999);
       float as1 = 1.0 - pow(1.0 - al, ex);
@@ -113,20 +133,16 @@ void main() {
       float w = texture(opac, vec2(u, 0.5)).r * s.g; sum += u * w; wsum += w;
     }
   }
-  if (mode == 0 || volOn == 0) { o = vec4(C + (1.0 - A) * bg, 1.0); return; }
-  // Maximum / Average have no depth: the slices (C, A) are laid over the image
   vec3 res = bg;
-  if (mode == 1) {
+  if (mode == 1 && volOn == 1) {
+    // the colour map at full strength (an X-ray / MIP image) of the whole ray, under the layers that won; the
+    // opacity curve only decides which values count (window, min opacity 0)
     float u = invOp == 1 ? (mn > 1.0 ? -1.0 : mn) : mx;
-    // the colour map at full strength (an X-ray / MIP image); the opacity curve only decides which values count
-    // (window, min opacity 0), so the light background no longer washes the colours out
     if (u >= 0.0) res = texture(cmap, vec2(u, 0.5)).rgb;
-  } else if (wsum > 0.0) {
-    // average: the colour is the mean of the samples the opacity curve shows (a high-opacity region dominates,
-    // the window and "invert" apply); the coverage grows with how much of the ray they fill
-    float cov = 1.0 - exp(-3.0 * wsum * exa);
-    res = mix(bg, texture(cmap, vec2(sum / wsum, 0.5)).rgb, cov);
   }
+  // average: each stretch between layers is the mean of the samples the opacity curve shows (a high-opacity
+  // region dominates, the window and "invert" apply); its coverage grows with how much of the ray they fill
+  if (mode == 2) flush();
   o = vec4(C + (1.0 - A) * res, 1.0);
 }`;
 
@@ -455,7 +471,8 @@ void main() {
         gl.disable(gl.BLEND);
         for (const l of locs) gl.disableVertexAttribArray(l);
       }
-      if (!this.lines.length) return;
+      const sl = (o.slices || []).filter(s => "xyz".includes(s.axis));
+      if (!this.lines.length && !sl.length) return;
       const lp = this.lprog; gl.useProgram(lp);
       gl.uniformMatrix4fv(gl.getUniformLocation(lp, "VP"), false, VP);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.lbuf);
@@ -467,6 +484,24 @@ void main() {
         if (show[s.key] === false) continue;
         gl.uniform4fv(gl.getUniformLocation(lp, "col"), s.col);
         gl.drawArrays(gl.LINES, s.start, s.count);
+      }
+      if (sl.length) {                 // the outline of each slice plane (a cold slice in X-ray is black on black)
+        const v = [];
+        for (const s of sl) {
+          const i = "xyz".indexOf(s.axis), j = (i + 1) % 3, k = (i + 2) % 3, c = [];
+          for (const [a, b] of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
+            const q = this.hdr.lo.slice();
+            q[i] = s.value; q[j] = a ? this.hdr.hi[j] : this.hdr.lo[j]; q[k] = b ? this.hdr.hi[k] : this.hdr.lo[k];
+            c.push(this.toWorld(q));
+          }
+          for (let m = 0; m < 4; m++) v.push(...c[m], ...c[(m + 1) % 4]);
+        }
+        if (!this.slbuf) this.slbuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.slbuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
+        gl.vertexAttribPointer(al, 3, gl.FLOAT, false, 0, 0);
+        gl.uniform4fv(gl.getUniformLocation(lp, "col"), [...cssColour("--gf-muted", "#7b7f86"), 1]);
+        gl.drawArrays(gl.LINES, 0, v.length / 3);
       }
       gl.disable(gl.BLEND); gl.disableVertexAttribArray(al);
     }

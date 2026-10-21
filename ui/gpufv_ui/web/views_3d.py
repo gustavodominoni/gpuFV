@@ -157,7 +157,9 @@ def view3d(ctx: Ctx) -> None:
                 .tooltip("Blend: opacity follows the value (low faint, high opaque). Maximum: the highest value "
                          "along each ray, like an X-ray image (the lowest with Invert). Average: the mean along the "
                          "ray of what the opacity curve shows (window, contrast and Invert apply), so the region you "
-                         "highlight sets the colour.")
+                         "highlight sets the colour. Slices and surfaces sit at their depth in every mode: in "
+                         "Maximum one shows where nothing hotter lies in front of it (with Invert: nothing colder), "
+                         "in Average the mean of the stretch in front covers it.")
             gas_sw = ui.switch("Hide gas", value=bool(p.get("v3_gas", True))).props("dense")\
                 .tooltip("Cells with alpha.phase1 < 0.5 are transparent")
         # the canvas fills the page height; every control is in the right column, which scrolls on its own
@@ -209,7 +211,7 @@ def view3d(ctx: Ctx) -> None:
                 with ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("layers").style("font-size:14px")
-                        ui.label("Surfaces (Blend mode)")
+                        ui.label("Surfaces")
                     with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:3px"):
                         iso_sw = ui.switch("Iso-surface of the field", value=bool(p.get("v3_iso_on"))).props("dense")\
                             .tooltip("A shaded surface where the field equals the value (e.g. T = Tsolidus: the "
