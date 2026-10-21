@@ -229,17 +229,44 @@ def view3d(ctx: Ctx) -> None:
                         ui.icon("content_cut").style("font-size:14px")
                         ui.label("Clip")
                     with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:3px"):
-                        with ui.row().classes("no-wrap items-center").style("gap:4px"):
-                            clip_ax = ui.toggle({"": "Off", "x": "x", "y": "y", "z": "z"},
-                                                value=p.get("v3_clip_ax", "") if p.get("v3_clip_ax") in ("", "x", "y", "z")
-                                                else "").props("dense no-caps unelevated size=sm toggle-color=primary")\
-                                .style("font-size:11px").tooltip("Cut the block with a plane normal to this axis")
-                            clip_keep = ui.toggle({"above": "keep ≥", "below": "keep ≤"},
-                                                  value=p.get("v3_clip_keep", "above"))\
-                                .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
-                        clip_pos = ui.slider(min=0.0, max=1.0, step=0.005, value=float(p.get("v3_clip_pos", 0.5)))\
-                            .props("dense").tooltip("Position of the cut along the axis")
-                        clip_lbl = ui.label("").classes("gf-mono").style("font-size:11px")
+                        # one cutting plane per axis, any of them on at once (a box cut-out with two or three)
+                        saved = p.get("v3_clips") if isinstance(p.get("v3_clips"), dict) else {}
+                        clips: dict[str, tuple[Any, Any, Any, Any]] = {}
+                        for a in "xyz":
+                            c = saved.get(a) or ({"on": True, "keep": p.get("v3_clip_keep", "above"),
+                                                  "pos": p.get("v3_clip_pos", 0.5)} if p.get("v3_clip_ax") == a else {})
+                            with ui.row().classes("no-wrap items-center").style("gap:6px"):
+                                c_on = ui.switch(a, value=bool(c.get("on"))).props("dense")\
+                                    .tooltip(f"Cut the block with a plane normal to {a}")
+                                c_keep = ui.toggle({"above": "keep ≥", "below": "keep ≤"},
+                                                   value=c.get("keep") if c.get("keep") in ("above", "below") else "above")\
+                                    .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
+                                c_lbl = ui.label("").classes("gf-mono").style("font-size:11px")
+                            c_pos = ui.slider(min=0.0, max=1.0, step=0.005, value=float(c.get("pos", 0.5)))\
+                                .props("dense").tooltip(f"Position of the {a} cut")
+                            clips[a] = (c_on, c_keep, c_pos, c_lbl)
+                with ui.element("div").classes("gf-group"):
+                    with ui.element("div").classes("gf-group-title"):
+                        ui.icon("view_agenda").style("font-size:14px")
+                        ui.label("Slices")
+                    with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:3px"):
+                        saved = p.get("v3_slices") if isinstance(p.get("v3_slices"), dict) else {}
+                        slices: dict[str, tuple[Any, Any, Any]] = {}
+                        for a in "xyz":
+                            c = saved.get(a) or {}
+                            with ui.row().classes("no-wrap items-center").style("gap:6px"):
+                                s_on = ui.switch(a, value=bool(c.get("on"))).props("dense")\
+                                    .tooltip(f"A plane normal to {a} coloured by the field (like ParaView's Slice); "
+                                             "the clips do not cut it, gas stays transparent with Hide gas")
+                                s_lbl = ui.label("").classes("gf-mono").style("font-size:11px")
+                            s_pos = ui.slider(min=0.0, max=1.0, step=0.005, value=float(c.get("pos", 0.5)))\
+                                .props("dense").tooltip(f"Position of the {a} slice")
+                            slices[a] = (s_on, s_pos, s_lbl)
+                        ui.label("Slice opacity").classes("gf-muted").style("font-size:11px")
+                        sl_a = ui.slider(min=0.1, max=1.0, step=0.05, value=float(p.get("v3_sl_a", 1.0)))\
+                            .props("dense label")
+                        ui.label("Show volume off (View): only the slices.").classes("gf-muted")\
+                            .style("font-size:10.5px")
                 with ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("palette").style("font-size:14px")
@@ -267,6 +294,8 @@ def view3d(ctx: Ctx) -> None:
                                        tip={"iso": "Reset to the iso view", "front": "Look along z (cross-section)",
                                             "side": "Look along x (side)", "top": "Look down onto the surface"}[name])
                         shows = {}
+                        s_vol = ui.switch("Show volume", value=bool(p.get("v3_s_vol", True))).props("dense")\
+                            .tooltip("Off: only the slices, streamlines and outlines")
                         for k, lbl in LINE_KEYS.items():
                             shows[k] = ui.switch(lbl, value=bool(p.get(f"v3_show_{k}", True))).props("dense")
                         button("PNG", lambda: js(f"gfVolume.png('{cid}', '{case.name}_3d.png')"), icon="image",
@@ -308,8 +337,6 @@ def view3d(ctx: Ctx) -> None:
                         ui.label("Opacity").classes("gf-muted")
                         s_alpha = ui.slider(min=0.1, max=1.0, step=0.05, value=float(p.get("v3_s_alpha", 0.85)))\
                             .props("dense label").style("width:120px")
-                        s_vol = ui.switch("Show volume", value=bool(p.get("v3_s_vol", True))).props("dense")\
-                            .tooltip("Off: only the lines (and the outlines)")
                         s_cbar = ui.html("", sanitize=False).style("width:260px")
                     s_status = ui.label("").classes("gf-muted")
                 with group("Play over time", "play_circle", classes="w-full"):
@@ -377,16 +404,25 @@ def view3d(ctx: Ctx) -> None:
         iso = num(iso_in.value)
         o.update(isoOn=bool(iso_sw.value) and iso is not None, isoU=-1.0 if iso is None else unit(iso),
                  isoA=float(iso_a.value), ifaceOn=bool(if_sw.value), ifaceA=float(if_a.value))
-        ax = clip_ax.value or ""
-        if ax:
-            e = g.edges(ax) * scale
-            cv = float(e[0] + float(clip_pos.value) * (e[-1] - e[0]))
-            o["clip"] = {"axis": ax, "value": cv, "keep": clip_keep.value}
-            clip_lbl.text = f"{ax} = {cv:.4g} mm, keep {'≥' if clip_keep.value == 'above' else '≤'}"
-        else:
-            o["clip"] = None
-            clip_lbl.text = ""
-        p.update(v3_clip_ax=ax, v3_clip_keep=clip_keep.value, v3_clip_pos=float(clip_pos.value))
+        def along(a: str, f: float) -> float:      # slider fraction -> position along the axis (display units)
+            e = g.edges(a) * scale
+            return float(e[0] + f * (e[-1] - e[0]))
+        o["clips"], o["slices"] = [], []
+        for a, (c_on, c_keep, c_pos, c_lbl) in clips.items():
+            cv = along(a, float(c_pos.value))
+            c_lbl.text = f"{a} = {cv:.4g} mm" if c_on.value else ""
+            if c_on.value:
+                o["clips"].append({"axis": a, "value": cv, "keep": c_keep.value})
+        for a, (s_on, s_pos, s_lbl) in slices.items():
+            sv = along(a, float(s_pos.value))
+            s_lbl.text = f"{a} = {sv:.4g} mm" if s_on.value else ""
+            if s_on.value:
+                o["slices"].append({"axis": a, "value": sv})
+        o["sliceA"] = float(sl_a.value)
+        p.update(v3_clips={a: {"on": bool(c[0].value), "keep": c[1].value, "pos": float(c[2].value)}
+                           for a, c in clips.items()},
+                 v3_slices={a: {"on": bool(s[0].value), "pos": float(s[1].value)} for a, s in slices.items()},
+                 v3_sl_a=float(sl_a.value), v3_clip_ax="")
         o.update(volume=bool(s_vol.value), salpha=float(s_alpha.value), animate=bool(s_anim.value),
                  aspeed=float(s_aspeed.value), sstops=COLORMAPS[s_cm.value])
         p.update(v3_s_vol=bool(s_vol.value), v3_s_alpha=float(s_alpha.value), v3_s_anim=bool(s_anim.value),
@@ -804,7 +840,7 @@ def view3d(ctx: Ctx) -> None:
     f_sel.on_value_change(on_field)
     gas_sw.on_value_change(lambda _: ui.timer(0.01, load, once=True))
     for w in (mode_tg, cm_sel, zero_sw, inv_sw, *shows.values(), min_op, max_op, gamma, dens, iso_sw, iso_a, if_sw, if_a,
-              clip_ax, clip_keep, clip_pos):
+              *(w for c in clips.values() for w in c[:3]), *(w for s in slices.values() for w in s[:2]), sl_a):
         w.on_value_change(push_opts)
     iso_in.on("keydown.enter", push_opts)
     iso_in.on("blur", push_opts)

@@ -18,7 +18,8 @@ uniform sampler3D vol; uniform sampler2D cmap; uniform sampler2D opac; uniform s
 uniform mat4 invVP; uniform vec3 bmax; uniform int mode; uniform int steps;
 uniform float nlut; uniform float density; uniform vec3 bg;
 uniform float isoU; uniform float isoA; uniform float ifaceA; uniform vec3 ifaceCol; uniform vec3 cells;
-uniform int clipAxis; uniform float clipPos; uniform float clipSide; uniform int invOp;
+uniform vec3 clipOn; uniform vec3 clipPos; uniform vec3 clipSide; uniform int invOp;
+uniform vec3 sliceOn; uniform vec3 slicePos; uniform float sliceA; uniform int volOn;
 float lk(int row, float f) {
   float x = clamp(f, 0.0, 1.0) * (nlut - 1.0); int i = int(floor(x)); int j = min(i + 1, int(nlut) - 1);
   return mix(texelFetch(lut, ivec2(i, row), 0).r, texelFetch(lut, ivec2(j, row), 0).r, x - float(i));
@@ -35,6 +36,25 @@ vec3 normal(vec3 p, int c, vec3 rd) {
   return l > 0.0 ? -g / l : -rd;
 }
 float shade(vec3 n, vec3 rd) { return 0.35 + 0.65 * abs(dot(n, -rd)); }
+// a box-space point removed by one of the clip planes (one per axis, any number on)
+bool clipped(vec3 p) {
+  for (int a = 0; a < 3; a++) if (clipOn[a] > 0.5 && (p[a] - clipPos[a]) * clipSide[a] < 0.0) return true;
+  return false;
+}
+// slices (ParaView's Slice): every slice plane the ray has reached by t, nearest first, at full colour; the
+// clips do not cut them, hidden cells (gas) stay transparent. ts: the ray parameter of each plane, 1e30 = done
+void slices(float t, inout vec3 ts, inout vec3 C, inout float A, vec3 ro, vec3 rd) {
+  for (int k = 0; k < 3; k++) {
+    int b = -1; float tb = t;
+    for (int a = 0; a < 3; a++) if (ts[a] <= tb) { tb = ts[a]; b = a; }
+    if (b < 0) return;
+    ts[b] = 1e30;
+    vec2 s = at((ro + rd * tb) / bmax);
+    if (s.g < 0.5) continue;
+    float u = clamp((s.r / s.g * 255.0 - 1.0) / 254.0, 0.0, 1.0);
+    C += (1.0 - A) * sliceA * texture(cmap, vec2(u, 0.5)).rgb; A += (1.0 - A) * sliceA;
+  }
+}
 void main() {
   vec4 a = invVP * vec4(ndc, -1.0, 1.0); vec4 b = invVP * vec4(ndc, 1.0, 1.0);
   vec3 ro = a.xyz / a.w; vec3 rd = normalize(b.xyz / b.w - ro);
@@ -52,11 +72,19 @@ void main() {
   float exa = dt * density * 10.0 / diag;      // Average: coverage per slab 10 % of the box diagonal
   vec3 C = vec3(0.0); float A = 0.0; float mx = -1.0; float mn = 2.0; float sum = 0.0; float wsum = 0.0;
   float pu = -1.0; float pg = -1.0;
+  vec3 ts = vec3(1e30);
+  for (int a = 0; a < 3; a++) {
+    if (sliceOn[a] < 0.5 || abs(rd[a]) < 1e-9) continue;
+    float t = (slicePos[a] * bmax[a] - ro[a]) / rd[a];
+    if (t >= tn && t <= tf) ts[a] = t;
+  }
   for (int k = 0; k < 4096; k++) {
     float t = tn + (float(k) + jit) * dt;
-    if (t > tf) break;
+    slices(min(t, tf), ts, C, A, ro, rd);
+    if (t > tf || A > 0.985) break;
+    if (volOn == 0) continue;
     vec3 p = (ro + rd * t) / bmax;
-    if (clipAxis >= 0 && (p[clipAxis] - clipPos) * clipSide < 0.0) { pu = -1.0; pg = -1.0; continue; }
+    if (clipped(p)) { pu = -1.0; pg = -1.0; continue; }
     vec2 s = at(p);
     if (mode == 0 && ifaceA > 0.0) {           // metal/gas interface: the mask crosses 0.5
       if (pg >= 0.0 && (s.g - 0.5) * (pg - 0.5) < 0.0) {
@@ -85,20 +113,21 @@ void main() {
       float w = texture(opac, vec2(u, 0.5)).r * s.g; sum += u * w; wsum += w;
     }
   }
-  if (mode == 0) { o = vec4(C + (1.0 - A) * bg, 1.0); return; }
+  if (mode == 0 || volOn == 0) { o = vec4(C + (1.0 - A) * bg, 1.0); return; }
+  // Maximum / Average have no depth: the slices (C, A) are laid over the image
+  vec3 res = bg;
   if (mode == 1) {
     float u = invOp == 1 ? (mn > 1.0 ? -1.0 : mn) : mx;
-    if (u < 0.0) { o = vec4(bg, 1.0); return; }
     // the colour map at full strength (an X-ray / MIP image); the opacity curve only decides which values count
     // (window, min opacity 0), so the light background no longer washes the colours out
-    o = vec4(texture(cmap, vec2(u, 0.5)).rgb, 1.0);
-    return;
+    if (u >= 0.0) res = texture(cmap, vec2(u, 0.5)).rgb;
+  } else if (wsum > 0.0) {
+    // average: the colour is the mean of the samples the opacity curve shows (a high-opacity region dominates,
+    // the window and "invert" apply); the coverage grows with how much of the ray they fill
+    float cov = 1.0 - exp(-3.0 * wsum * exa);
+    res = mix(bg, texture(cmap, vec2(sum / wsum, 0.5)).rgb, cov);
   }
-  // average: the colour is the mean of the samples the opacity curve shows (a high-opacity region dominates,
-  // the window and "invert" apply); the coverage grows with how much of the ray they fill
-  if (wsum <= 0.0) { o = vec4(bg, 1.0); return; }
-  float cov = 1.0 - exp(-3.0 * wsum * exa);
-  o = vec4(mix(bg, texture(cmap, vec2(sum / wsum, 0.5)).rgb, cov), 1.0);
+  o = vec4(C + (1.0 - A) * res, 1.0);
 }`;
 
   const LVS = `#version 300 es
@@ -380,20 +409,29 @@ void main() {
       gl.uniform1f(U("ifaceA"), o.ifaceOn ? (o.ifaceA ?? 0.3) : 0);
       gl.uniform3fv(U("ifaceCol"), cssColour("--gf-metal", "#b4bfcc"));
       gl.uniform3fv(U("cells"), this.hdr.shape);
-      // clip: o.clip = {axis: 'x'|'y'|'z', value (display units), keep: 'above'|'below'} -> box space
-      let ca = -1, cp = 0, cs = 1;
-      if (o.clip && "xyz".includes(o.clip.axis)) {
-        ca = "xyz".indexOf(o.clip.axis);
-        const h = this.hdr, fl = h.flip === o.clip.axis, L = h.hi[ca] - h.lo[ca];
-        cp = fl ? (h.hi[ca] - o.clip.value) / L : (o.clip.value - h.lo[ca]) / L;
-        cs = (o.clip.keep === "below" ? -1 : 1) * (fl ? -1 : 1);
+      // clips: [{axis: 'x'|'y'|'z', value (display units), keep: 'above'|'below'}], slices: [{axis, value}]
+      // -> box space (the flipped depth axis runs the other way)
+      const hd = this.hdr;
+      const boxPos = (i, v) => { const L = hd.hi[i] - hd.lo[i]; return hd.flip === "xyz"[i] ? (hd.hi[i] - v) / L : (v - hd.lo[i]) / L; };
+      const cOn = [0, 0, 0], cPos = [0, 0, 0], cSide = [1, 1, 1], sOn = [0, 0, 0], sPos = [0, 0, 0];
+      for (const c of o.clips || (o.clip ? [o.clip] : [])) {
+        const i = "xyz".indexOf(c.axis);
+        if (i < 0) continue;
+        cOn[i] = 1; cPos[i] = boxPos(i, c.value);
+        cSide[i] = (c.keep === "below" ? -1 : 1) * (hd.flip === c.axis ? -1 : 1);
+      }
+      for (const s of o.slices || []) {
+        const i = "xyz".indexOf(s.axis);
+        if (i >= 0) { sOn[i] = 1; sPos[i] = boxPos(i, s.value); }
       }
       gl.uniform1i(U("invOp"), o.invert ? 1 : 0);
-      gl.uniform1i(U("clipAxis"), ca); gl.uniform1f(U("clipPos"), cp); gl.uniform1f(U("clipSide"), cs);
+      gl.uniform3fv(U("clipOn"), cOn); gl.uniform3fv(U("clipPos"), cPos); gl.uniform3fv(U("clipSide"), cSide);
+      gl.uniform3fv(U("sliceOn"), sOn); gl.uniform3fv(U("slicePos"), sPos); gl.uniform1f(U("sliceA"), o.sliceA ?? 1);
+      gl.uniform1i(U("volOn"), o.volume !== false ? 1 : 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
       const ap = gl.getAttribLocation(p, "pos");
       gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 2, gl.FLOAT, false, 0, 0);
-      if (o.volume !== false) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      if (o.volume !== false || sOn.some(x => x)) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disableVertexAttribArray(ap);
       if (this.scount && o.streams !== false) {
         const sp = this.sprog, S = n => gl.getUniformLocation(sp, n);
