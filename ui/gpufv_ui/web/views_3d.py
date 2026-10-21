@@ -23,7 +23,8 @@ from nicegui import app, run, ui
 from ..adapter import streamlines as stl
 from ..adapter import vectors
 from ..adapter import volume as vo
-from ..adapter.fields import FieldFormatError, read_field, scalar_fields_in, structured_grid, time_dirs
+from ..adapter.fields import (FieldFormatError, field_exists, read_field, scalar_fields_in, structured_grid,
+                              time_dirs)
 from . import charts
 from .common import banner, button, fbytes, group, text_input
 from .context import Ctx
@@ -326,7 +327,7 @@ def view3d(ctx: Ctx) -> None:
                         s_alpha = ui.slider(min=0.1, max=1.0, step=0.05, value=float(p.get("v3_s_alpha", 0.85)))\
                             .props("dense label").style("width:120px")
                         s_cbar = ui.html("", sanitize=False).style("width:260px")
-                    s_status = ui.label("").classes("gf-muted")
+                    s_status = ui.label("").classes("gf-muted").style("overflow-wrap:anywhere")
                 with group("Play over time", "play_circle", classes="w-full"):
                     with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
                         ui.label("From").classes("gf-muted")
@@ -343,7 +344,7 @@ def view3d(ctx: Ctx) -> None:
                                      tip="Builds the volume at every chosen time with one colour range, downloads them once; "
                                          "then playback runs in the browser")
                         pstop = button("Cancel", icon="stop", tip="Stop after the current time")
-                        pstatus = ui.label("").classes("gf-muted")
+                        pstatus = ui.label("").classes("gf-muted").style("overflow-wrap:anywhere")
                     pbar = ui.element("div").classes("gf-progress w-full").style("display:none")
                     with pbar:
                         pfill = ui.element("div")
@@ -645,10 +646,19 @@ def view3d(ctx: Ctx) -> None:
             return
         i0, i1 = tnames.index(pt0.value), tnames.index(pt1.value)
         chosen = tnames[min(i0, i1):max(i0, i1) + 1]
+        # times without the field (e.g. 0/ has only the initial fields, no epsilon1) are skipped, not fatal
+        missing = [t for t in chosen if not field_exists(case / t / field)]
+        chosen = [t for t in chosen if t not in missing]
+        if not chosen:
+            pstatus.text = f"{field} is not written at any of the chosen times."
+            return
         names, every = vo.pick_frames(chosen, int(pevery.value or 1), 2 * g.n_cells)
         p.update(v3_from=pt0.value, v3_to=pt1.value, v3_every=int(pevery.value or 1))
         note = f" (every {every}: the frames must fit in {fbytes(vo.FRAMES_CAP)})" \
             if every > int(pevery.value or 1) else ""
+        if missing:
+            note += (f"; skipped {len(missing)} time{'s' if len(missing) > 1 else ''} without {field}: "
+                     + ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else ""))
         try:
             ok = await ui.run_javascript(_LOADER % int(time.time() // 60), timeout=15)
         except Exception as e:
