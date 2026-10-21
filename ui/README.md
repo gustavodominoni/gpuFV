@@ -113,6 +113,24 @@ folder:
 The new case starts from t = 0 and has run.sh, a `.foam` file and
 `origin.json` like every case the UI creates.
 
+**Fine bands** (one per axis) can have a **core**: a finer uniform middle,
+e.g. a joint gap, with the band's cells shrinking towards it at most the
+band's growth. **Patches**: each side of the block can be moved to another
+patch (Side → patch), e.g. the bottom (y max) to the top's atmosphere for an
+open bottom; a patch left without a side is removed from the new
+blockMeshDict (OpenFOAM ignores its entries in the field files).
+
+**Butt joint...** (Metal plate group) sets up two plates side by side along
+the beam path with a gas gap, gas above and below, in one go: plate
+thickness, gap, gas layers, domain half width, gap centre (HS_bg), the cell
+in the gap, a pool band around it (its width and cell), the cell through the
+plates and the growth; optionally the x > gap plate is metal B and the
+bottom is open. It sets the domain's x and y, the x band (gap = core), the y
+band (the plates) and replaces the plate regions; review, then Generate new
+case. The defaults reproduce the solver session's
+`LasSim_1(test)_butt_gap0.05mm_t1mm` case (102 × 48 instead of its
+hand-made 94 × 46 cells across: one growth, 1.05, for the gap and the walls).
+
 All the **estimates** are marked as estimates. Hover a row to see what it
 is based on:
 

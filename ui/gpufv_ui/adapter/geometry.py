@@ -291,11 +291,20 @@ def max_size_in(edges: np.ndarray, a: float, b: float) -> float:
 @dataclass
 class Band:
     """A fine band of uniform cells on one axis, cells growing geometrically
-    (at most `growth` from one cell to the next) towards both walls. mm/µm."""
+    (at most `growth` from one cell to the next) towards both walls. mm/µm.
+    An optional core (e.g. a joint gap) in the middle of the band has finer
+    cells still; inside the band the cells shrink towards it (at most
+    `growth` too)."""
     centre: float          # mm
     width: float           # mm
     cell_um: float         # cell size in the band [µm]
     growth: float          # max neighbour size ratio in the sides (>= 1)
+    core_width: float = 0.0    # mm, 0 = no core
+    core_um: float = 0.0       # cell size in the core [µm]
+
+    @property
+    def has_core(self) -> bool:
+        return self.core_width > 0 and self.core_um > 0
 
 
 @dataclass
@@ -308,6 +317,8 @@ class BandGrading:
     q: tuple[float, float]               # actual neighbour ratio of the low / high side
     lo_band: float = 0.0                 # band edges [mm] (clipped to the domain)
     hi_band: float = 0.0
+    core_cells: int = 0                  # cells in the core (0: no core)
+    core_cell: float = 0.0               # mm
 
 
 def _side(length: float, h: float, growth: float) -> tuple[int, float]:
@@ -333,40 +344,103 @@ def _side(length: float, h: float, growth: float) -> tuple[int, float]:
     return m, 0.5 * (a + b)
 
 
+def _towards(length: float, hc: float, h: float, growth: float, tiny: float) -> tuple[list[Section], float]:
+    """Sections leading away from a core of cell hc over `length`: cells
+    growing (at most `growth`) up to h, then uniform h. Returns the sections
+    (from the core outwards, ratio = last/first) and the outermost cell."""
+    if length <= tiny:
+        return [], hc
+    k = math.ceil(math.log(h / hc) / math.log(growth) - 1e-9) if growth > 1.0 + 1e-12 else 0
+    if k < 1:                                  # no room to grow: straight to h
+        nu = max(1, round(length / h))
+        return [(length, float(nu), 1.0)], length / nu
+    q = (h / hc) ** (1.0 / k)
+    lt = hc * q * (q ** k - 1.0) / (q - 1.0)   # hc*q .. hc*q^k (= h)
+    if lt >= length - tiny:                    # the band ends while the cells still grow
+        m, q2 = _side(length, hc, growth)
+        return [(length, float(m), q2 ** (m - 1) if m > 1 else 1.0)], hc * q2 ** m
+    nu = max(1, round((length - lt) / h))
+    return [(lt, float(k), q ** (k - 1)), (length - lt, float(nu), 1.0)], (length - lt) / nu
+
+
 def band_grading(lo: float, hi: float, band: Band) -> BandGrading:
     """Sections for blockMesh (lengths in mm and cell counts as weights:
     blockMesh normalises both)."""
     if not (band.width > 0 and band.cell_um > 0 and band.growth >= 1.0) or not all(
-            math.isfinite(v) for v in (band.centre, band.width, band.cell_um, band.growth)):
+            math.isfinite(v) for v in (band.centre, band.width, band.cell_um, band.growth, band.core_width,
+                                       band.core_um)):
         raise GeometryError("band: width and cell size > 0, growth >= 1")
     length = hi - lo
     a0, a1 = max(lo, band.centre - band.width / 2), min(hi, band.centre + band.width / 2)
     if a1 - a0 <= 1e-9 * length:
         raise GeometryError("band: outside the domain")
     h = band.cell_um / 1e3
-    nb = max(1, round((a1 - a0) / h))
-    hb = (a1 - a0) / nb
+    tiny = 1e-9 * length
+    core_cells, core_cell = 0, 0.0
+    if band.has_core:
+        if band.core_um >= band.cell_um:
+            raise GeometryError("band: the core cell must be smaller than the band cell")
+        c0, c1 = max(a0, band.centre - band.core_width / 2), min(a1, band.centre + band.core_width / 2)
+        if c1 - c0 <= tiny:
+            raise GeometryError("band: the core is outside the band")
+        core_cells = max(1, round((c1 - c0) / (band.core_um / 1e3)))
+        core_cell = (c1 - c0) / core_cells
+        low, e_lo = _towards(c0 - a0, core_cell, h, band.growth, tiny)
+        high, e_hi = _towards(a1 - c1, core_cell, h, band.growth, tiny)
+        inner = [(ln, n, 1.0 / r) for ln, n, r in reversed(low)] + [(c1 - c0, float(core_cells), 1.0)] + high
+        hb = h
+    else:
+        nb = max(1, round((a1 - a0) / h))
+        hb = e_lo = e_hi = (a1 - a0) / nb
+        inner = [(a1 - a0, float(nb), 1.0)]
     secs: list[Section] = []
-    cells = [0, nb, 0]
+    cells = [0, int(sum(s[1] for s in inner)), 0]
     largest = [0.0, 0.0]
     qs = [1.0, 1.0]
-    tiny = 1e-9 * length
     if a0 - lo > tiny:
-        m, q = _side(a0 - lo, hb, band.growth)
+        m, q = _side(a0 - lo, e_lo, band.growth)
         secs.append((a0 - lo, float(m), q ** -(m - 1) if m > 1 else 1.0))
-        cells[0], largest[0], qs[0] = m, hb * q ** m, q
-    secs.append((a1 - a0, float(nb), 1.0))
+        cells[0], largest[0], qs[0] = m, e_lo * q ** m, q
+    secs += inner
     if hi - a1 > tiny:
-        m, q = _side(hi - a1, hb, band.growth)
+        m, q = _side(hi - a1, e_hi, band.growth)
         secs.append((hi - a1, float(m), q ** (m - 1) if m > 1 else 1.0))
-        cells[2], largest[1], qs[1] = m, hb * q ** m, q
+        cells[2], largest[1], qs[1] = m, e_hi * q ** m, q
     return BandGrading(sum(cells), tuple(secs), (cells[0], cells[1], cells[2]), hb, (largest[0], largest[1]),
-                       (qs[0], qs[1]), a0, a1)
+                       (qs[0], qs[1]), a0, a1, core_cells, core_cell)
+
+
+def _core_band_from(lo: float, hi: float, n: int, g: tuple[Section, ...]) -> Band | None:
+    """A band with a core as band_grading writes it: walls shrinking towards the band, (uniform band cells,)
+    cells shrinking into the uniform core, and the mirror image above it; 5 or 7 sections."""
+    r = [s[2] for s in g]
+
+    def one(v: float) -> bool:
+        return _close(v, 1.0, 1e-9)
+    if len(g) == 5 and r[0] < 1 and r[1] < 1 and one(r[2]) and r[3] > 1 and r[4] > 1:
+        b0, b1, core = 1, 3, 2
+    elif len(g) == 7 and r[0] < 1 and one(r[1]) and r[2] < 1 and one(r[3]) and r[4] > 1 and one(r[5]) and r[6] > 1:
+        b0, b1, core = 1, 5, 3
+    else:
+        return None
+    e = axis_edges(lo, hi, n, g)
+    cells = section_cells(n, g)
+    at = [sum(cells[:k]) for k in range(len(g) + 1)]
+    a0, a1, c0, c1 = e[at[b0]], e[at[b1 + 1]], e[at[core]], e[at[core + 1]]
+    tidy = 1e-9 * (hi - lo)
+
+    def rd(v: float) -> float:
+        return round(round(v / tidy) * tidy, 12)
+    return Band(rd((a0 + a1) / 2), rd(a1 - a0), round(float(e[at[b0] + 1] - e[at[b0]]) * 1e3, 6),
+                round(max_neighbour_ratio(e), 6), rd(c1 - c0), round(float(c1 - c0) / cells[core] * 1e3, 6))
 
 
 def band_from(lo: float, hi: float, n: int, g: Grading) -> Band | None:
     """The Band a multi-section grading looks like (one uniform section,
-    shrinking towards it from below, growing above it), or None."""
+    shrinking towards it from below, growing above it; or such a band with a
+    finer core), or None."""
+    if is_sections(g) and len(g) in (5, 7) and n >= len(g):
+        return _core_band_from(lo, hi, n, g)
     if not is_sections(g) or len(g) > 3 or n < len(g):
         return None
     mids = [i for i, s in enumerate(g) if _close(s[2], 1.0, 1e-9)]
@@ -388,6 +462,61 @@ def band_from(lo: float, hi: float, n: int, g: Grading) -> Band | None:
     return Band(r((a0 + a1) / 2), r(a1 - a0), round(hb * 1e3, 6), round(growth, 6))
 
 
+# -- joint templates -------------------------------------------------------------------
+
+@dataclass
+class ButtJoint:
+    """Two plates side by side along the beam path (x = centre), a gas gap
+    between them, gas above (the beam side, y min) and below. mm / µm."""
+    thickness: float = 1.0
+    gap: float = 0.05              # 0: the plates touch
+    gas_above: float = 1.0
+    gas_below: float = 1.0         # 0: the plates sit on the y-max wall
+    half_width: float = 2.5        # domain x = centre +- half_width
+    centre: float = 0.0            # x of the gap centre (the beam axis HS_bg)
+    gap_um: float = 12.5           # cells across the gap
+    pool_width: float = 2.4        # fine x band around the gap (the melt pool)
+    pool_um: float = 70.0          # its cells
+    plate_um: float = 50.0         # y cells through the plate thickness
+    growth: float = 1.05           # max neighbour ratio (into the gap and towards the walls)
+    metal_b: bool = False          # the x > centre plate is metal B (dissimilar joint)
+    open_bottom: bool = True       # the y-max side joins the top's (atmosphere) patch
+
+
+@dataclass
+class JointLayout:
+    lo: list[float]                # mm, x and y (z is kept)
+    hi: list[float]
+    bands: dict[int, Band]
+    regions: list[tuple[str, list[float], list[float]]]     # (metal, lo, hi) in metres, z from z_lo_m..z_hi_m
+
+
+def butt_joint_layout(j: ButtJoint, z_lo_m: float, z_hi_m: float) -> JointLayout:
+    vals = (j.thickness, j.gap, j.gas_above, j.gas_below, j.half_width, j.centre, j.gap_um, j.pool_width,
+            j.pool_um, j.plate_um, j.growth)
+    if not all(math.isfinite(v) for v in vals):
+        raise GeometryError("butt joint: every value must be a number")
+    if j.thickness <= 0 or j.half_width <= 0 or j.pool_um <= 0 or j.plate_um <= 0:
+        raise GeometryError("butt joint: thickness, half width and cell sizes must be > 0")
+    if j.gap < 0 or j.gas_above < 0 or j.gas_below < 0:
+        raise GeometryError("butt joint: gap and gas layers must be >= 0")
+    if j.growth < 1:
+        raise GeometryError("butt joint: growth must be >= 1")
+    if j.gap > 0 and not 0 < j.gap_um < j.pool_um:
+        raise GeometryError("butt joint: the gap cell must be > 0 and smaller than the pool-band cell")
+    if not j.gap < j.pool_width <= 2 * j.half_width:
+        raise GeometryError("butt joint: the pool band must be wider than the gap and fit in the domain")
+    c, hw, g = j.centre, j.half_width, j.gap
+    y0, y1 = j.gas_above, j.gas_above + j.thickness
+    lo, hi = [c - hw, 0.0], [c + hw, y1 + j.gas_below]
+    xb = Band(c, j.pool_width, j.pool_um, j.growth, g if g > 0 else 0.0, j.gap_um if g > 0 else 0.0)
+    yb = Band((y0 + y1) / 2, j.thickness, j.plate_um, j.growth)
+    m = MM
+    regions = [("A", [lo[0] * m, y0 * m, z_lo_m], [(c - g / 2) * m, y1 * m, z_hi_m]),
+               ("B" if j.metal_b else "A", [(c + g / 2) * m, y0 * m, z_lo_m], [hi[0] * m, y1 * m, z_hi_m])]
+    return JointLayout(lo, hi, {0: xb, 1: yb}, regions)
+
+
 # -- blockMeshDict -------------------------------------------------------------------
 
 @dataclass
@@ -395,6 +524,11 @@ class Patch:
     name: str
     type: str
     sides: list[str] = field(default_factory=list)    # e.g. ["y min"]
+    # spans in the text: each face (side, start, end), the whole entry's lines, the ")" closing its faces list
+    faces: list[tuple[str, int, int]] = field(default_factory=list)
+    start: int = -1
+    end: int = -1
+    faces_close: int = -1
 
 
 @dataclass
@@ -461,9 +595,11 @@ class BlockMesh:
         a, b, c = self.n
         return a * b * c
 
-    def render(self, lo_mm: list[float], hi_mm: list[float], cells: list[int], grading: list[Grading]) -> str:
+    def render(self, lo_mm: list[float], hi_mm: list[float], cells: list[int], grading: list[Grading],
+               sides: dict[str, str] | None = None) -> str:
         """The dictionary with new extents/cells/grading: only the numbers
-        that change are rewritten, in the file's own units."""
+        that change are rewritten, in the file's own units. sides: block sides
+        moved to another patch (see side_edits)."""
         if not self.editable:
             raise GeometryError(f"blockMeshDict is read-only here: {self.reason}")
         validate_box(lo_mm, hi_mm, cells, grading)
@@ -479,7 +615,10 @@ class BlockMesh:
                 repl.append((self.cells[a].start, self.cells[a].end, str(int(cells[a]))))
             if not grading_close(self.grading[a].value, grading[a]):
                 repl.append((self.grading[a].start, self.grading[a].end, grading_text(grading[a])))
-        # a vertex shared by... (cannot be: 8 distinct labels) -> no overlapping spans
+        # a vertex shared by... (cannot be: 8 distinct labels) -> no overlapping spans; the boundary edits are
+        # after the blocks
+        if sides:
+            repl += side_edits(self, sides)
         return _apply(self.text, repl)
 
 
@@ -670,25 +809,101 @@ def _patches(text: str, fd: FoamDict, bm: BlockMesh) -> list[Patch]:
     e = fd.find("boundary")
     if e is None or e.is_block:
         return []
+    off = e.value_start
     clean = strip_comments(text[e.value_start:e.value_end])
     out: list[Patch] = []
     pos = {label: i for i, label in enumerate(bm.hex)}
     for m in re.finditer(r"(\w[\w.:-]*)\s*\{([^{}]*)\}", clean):
-        name, body = m.group(1), m.group(2)
+        name, body, b0 = m.group(1), m.group(2), m.start(2)
         t = re.search(r"\btype\s+(\w+)\s*;", body)
-        sides: list[str] = []
+        p = Patch(name, t.group(1) if t else "?")
         for f in re.finditer(r"\(\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\)", body):
             labels = [int(x) for x in f.groups()]
+            side = ""
             if all(lb in pos for lb in labels):
                 bits = [CORNERS[pos[lb]] for lb in labels]
                 for a in range(3):
                     vals = {b[a] for b in bits}
                     if len(vals) == 1:
-                        s = f"{AXES[a]} {'max' if vals.pop() else 'min'}"
-                        if s not in sides:
-                            sides.append(s)
-        out.append(Patch(name, t.group(1) if t else "?", sides))
+                        side = f"{AXES[a]} {'max' if vals.pop() else 'min'}"
+                        if side not in p.sides:
+                            p.sides.append(side)
+            p.faces.append((side, off + b0 + f.start(), off + b0 + f.end()))
+        fl = re.search(r"\bfaces\s*\(", body)
+        if fl:                                 # the ")" that closes the faces list
+            depth, k = 0, fl.end() - 1
+            while k < len(body):
+                depth += {"(": 1, ")": -1}.get(body[k], 0)
+                if depth == 0:
+                    p.faces_close = off + b0 + k
+                    break
+                k += 1
+        s0 = off + m.start(1)
+        p.start = text.rfind("\n", 0, s0) + 1
+        nl = text.find("\n", off + m.end())
+        p.end = len(text) if nl < 0 else nl + 1
+        out.append(p)
     return out
+
+
+def _line_or_span(text: str, a: int, b: int) -> tuple[int, int]:
+    """[a, b) widened to its whole line when nothing else is on it."""
+    ls = text.rfind("\n", 0, a) + 1
+    le = text.find("\n", b)
+    le = len(text) if le < 0 else le
+    if not text[ls:a].strip() and not text[b:le].strip():
+        return ls, min(len(text), le + 1)
+    return a, b
+
+
+def side_edits(bm: "BlockMesh", sides: dict[str, str]) -> list[tuple[int, int, str]]:
+    """Text replacements that move block sides to other patches: sides maps
+    e.g. "y max" -> "atmosphere". A patch left without faces is removed (its
+    entries in the field files are then ignored by OpenFOAM)."""
+    names = {p.name: i for i, p in enumerate(bm.patches)}
+    owner: dict[str, list[tuple[int, int, int]]] = {}
+    for i, p in enumerate(bm.patches):
+        for s, a, b in p.faces:
+            if s:
+                owner.setdefault(s, []).append((i, a, b))
+    left = {i: len(p.faces) for i, p in enumerate(bm.patches)}
+    gone: dict[int, list[tuple[int, int]]] = {}
+    ins: dict[int, list[str]] = {}
+    for s, target in sides.items():
+        if s not in owner:
+            raise GeometryError(f"side {s}: no face of the block's boundary is on it")
+        if target not in names:
+            raise GeometryError(f"side {s}: no patch named {target}")
+        ti = names[target]
+        if bm.patches[ti].faces_close < 0:
+            raise GeometryError(f"patch {target}: its faces list is not understood")
+        for i, a, b in owner[s]:
+            if i != ti:
+                left[i] -= 1
+                gone.setdefault(i, []).append((a, b))
+                ins.setdefault(ti, []).append(bm.text[a:b])
+    repl: list[tuple[int, int, str]] = []
+    for i, spans in gone.items():
+        p = bm.patches[i]
+        if left[i] == 0 and i not in ins:
+            repl.append((p.start, p.end, ""))
+        else:
+            repl += [(*_line_or_span(bm.text, a, b), "") for a, b in spans]
+    for ti, faces in ins.items():
+        p, t = bm.patches[ti], bm.text
+        close = p.faces_close
+        ls = t.rfind("\n", 0, close) + 1
+        if p.faces:                            # indent like the patch's own faces
+            a = p.faces[0][1]
+            ind = t[t.rfind("\n", 0, a) + 1:a]
+            ind = ind if not ind.strip() else "            "
+        else:
+            ind = t[ls:close] + "    " if not t[ls:close].strip() else "            "
+        if not t[ls:close].strip():
+            repl.append((ls, ls, "".join(f"{ind}{f}\n" for f in faces)))
+        else:
+            repl.append((close, close, "".join(f" {f}" for f in faces) + " "))
+    return repl
 
 
 def read_blockmesh(case: Path) -> BlockMesh | None:

@@ -65,6 +65,7 @@ class Draft:
     errors: dict[str, str] = field(default_factory=dict)
     added: list[geo.NewRegion] = field(default_factory=list)   # regions added here (metres), appended last
     removed: set[int] = field(default_factory=set)             # region indices deleted from the file
+    sides: dict[str, str] = field(default_factory=dict)        # block side -> another patch (e.g. an open bottom)
 
 
 def _stat_sig(*paths: Path) -> tuple:
@@ -131,11 +132,12 @@ def _pending_float(ctx: Ctx, docs: dict[str, FoamDict | None], rel: str, path: s
     return d.get_float(path) if d else None
 
 
-def _side_names(bm: geo.BlockMesh) -> dict[str, str]:
+def _side_names(bm: geo.BlockMesh, moved: dict[str, str] | None = None) -> dict[str, str]:
     out: dict[str, str] = {}
     for p in bm.patches:
         for s in p.sides:
             out[s] = f"{out[s]} / {p.name}" if s in out else p.name
+    out.update(moved or {})
     return out
 
 
@@ -151,7 +153,7 @@ def _changed(d: Draft, src: Source) -> bool:
     if diff(d.lo, bm.lo_mm) or diff(d.hi, bm.hi_mm) or d.n != bm.n \
             or not all(geo.grading_close(x, y) for x, y in zip(d.g, bm.grades)):
         return True
-    if d.added or d.removed:
+    if d.added or d.removed or d.sides:
         return True
     for b in sf.boxes if sf else []:
         lo, hi = d.boxes.get(b.index, (b.lo_m, b.hi_m))
@@ -282,16 +284,20 @@ class Page:
         around the beam track), growing geometrically towards both walls."""
         d = self.d
         ui.label("Fine band: uniform cells in a band, growing towards both walls (blockMesh multi-section "
-                 "grading; sets the axis's cells and grading)").classes("gf-muted q-mt-sm").style("font-size:11px")
+                 "grading; sets the axis's cells and grading). An optional core in its middle (e.g. a joint gap) "
+                 "gets finer cells still; the band's cells shrink towards it.").classes("gf-muted q-mt-sm")\
+            .style("font-size:11px")
         with ui.element("div").classes("gf-grid").style(
-                "grid-template-columns:64px 34px repeat(4,minmax(62px,1fr)) minmax(150px,2fr)"):
-            for h in ("Axis", "On", "Centre [mm]", "Width [mm]", "Cell [µm]", "Max growth", "Result"):
+                "grid-template-columns:64px 34px repeat(6,minmax(54px,1fr)) minmax(150px,2fr)"):
+            for h in ("Axis", "On", "Centre [mm]", "Width [mm]", "Cell [µm]", "Max growth", "Core [mm]",
+                      "Core cell [µm]", "Result"):
+                wrap = "white-space:normal;line-height:1.15"     # narrow columns: the headers take two lines
                 if "µ" in h:     # the headers are upper-cased, and an upper-case µ is a Greek M ("MM")
-                    name, unit = h.split(" ", 1)
+                    name, unit = h.rsplit(" ", 1)
                     ui.html(f'{esc(name)} <span style="text-transform:none">{esc(unit)}</span>', sanitize=False)\
-                        .classes("h")
+                        .classes("h").style(wrap)
                 else:
-                    ui.label(h).classes("h")
+                    ui.label(h).classes("h").style(wrap)
             for a in range(3):
                 band = d.bands.get(a) or self._band_default(a)
                 with ui.element("div").classes("ax"):
@@ -311,7 +317,10 @@ class Page:
                                        ("w", band.width, "band width (clipped to the domain)"),
                                        ("h", band.cell_um, "cell size in the band (rounded to whole cells)"),
                                        ("r", band.growth, "largest size ratio of neighbouring cells outside the "
-                                                          "band (1.05 .. 1.15 is typical; above 1.2 costs accuracy)")):
+                                                          "band (1.05 .. 1.15 is typical; above 1.2 costs accuracy)"),
+                                       ("k", band.core_width, "width of a finer core in the middle of the band, e.g. "
+                                                              "a joint gap (0: none)"),
+                                       ("u", band.core_um, "cell size in the core (smaller than the band cell)")):
                     self._num_input(f"band{kind}{a}", self._fmt(val), lambda e, a=a, k=kind: self.on_band(e, a, k),
                                     enabled=on).tooltip(tip)
                 self.band_labels.append(ui.label("").classes("u").style(
@@ -385,13 +394,13 @@ class Page:
         if on:
             band = self._band_default(a)
             vals = {}
-            for kind in "cwhr":
+            for kind in "cwhrku":
                 try:
                     vals[kind] = float((self.inputs[f"band{kind}{a}"].value or "").strip())
                 except (KeyError, ValueError):
                     pass
             d.bands[a] = geo.Band(vals.get("c", band.centre), vals.get("w", band.width), vals.get("h", band.cell_um),
-                                  vals.get("r", band.growth))
+                                  vals.get("r", band.growth), vals.get("k", 0.0), vals.get("u", 0.0))
             self._apply_band(a)
         else:
             d.bands.pop(a, None)
@@ -400,13 +409,13 @@ class Page:
             self._set_input(f"n{a}", str(d.n[a]))
             self._set_input(f"g{a}", geo.grading_text(d.g[a]))
             self.band_labels[a].text = ""
-            for kind in "cwhr":
+            for kind in "cwhrku":
                 self._mark(f"band{kind}{a}", None)
         for key in (f"n{a}", f"g{a}"):
             inp = self.inputs.get(key)
             if inp is not None:
                 inp.disable() if on else inp.enable()
-        for kind in "cwhr":
+        for kind in "cwhrku":
             inp = self.inputs.get(f"band{kind}{a}")
             if inp is not None:
                 inp.enable() if on else inp.disable()
@@ -426,12 +435,16 @@ class Page:
         if kind in "wh" and v <= 0:
             self._mark(key, "must be > 0")
             return self.refresh()
+        if kind in "ku" and v < 0:
+            self._mark(key, "must be >= 0 (0: no core)")
+            return self.refresh()
         if kind == "r" and v < 1:
             self._mark(key, "must be >= 1")
             return self.refresh()
         self._mark(key, None)
         b = self.d.bands[a]
-        setattr(b, {"c": "centre", "w": "width", "h": "cell_um", "r": "growth"}[kind], v)
+        setattr(b, {"c": "centre", "w": "width", "h": "cell_um", "r": "growth", "k": "core_width",
+                    "u": "core_um"}[kind], v)
         self._apply_band(a)
         self.refresh()
 
@@ -533,6 +546,9 @@ class Page:
                     with ui.menu():
                         ui.menu_item("Metal A", lambda: self.add_region("A"))
                         ui.menu_item("Metal B", lambda: self.add_region("B"))
+                button("Butt joint...", self.butt_joint, icon="vertical_split",
+                       tip="Two plates side by side with a gap along the beam path, gas above and below: sets the "
+                           "domain, the x and y bands (a finer core in the gap) and the plate regions in one go")
         for o in sf.others:
             ui.label(o).classes("gf-note")
 
@@ -618,6 +634,117 @@ class Page:
                            f"<td>{esc(', '.join(p.sides) or DASH)}</td></tr>" for p in bm.patches)
             ui.html(f"<table class='gf-plain'><tr><th>Patch</th><th>Type</th><th>Side(s)</th></tr>{rows}</table>",
                     sanitize=False)
+            # each side of the block in one patch: a side can join another patch, e.g. the bottom (y max) the
+            # atmosphere of the top for an open bottom; the side then gets that patch's boundary conditions
+            single = {}
+            for p in bm.patches:
+                for s, *_ in p.faces:
+                    if s:
+                        single.setdefault(s, set()).add(p.name)
+            sides = [s for s in (f"{a} {m}" for a in AXES for m in ("min", "max")) if len(single.get(s, ())) == 1]
+            if not sides or not self.editable:
+                return
+            names = [p.name for p in bm.patches]
+            ui.label("Side → patch: a side moved to another patch gets that patch's boundary conditions; a "
+                     "patch left without a side is removed (its entries in the field files are then ignored).")\
+                .classes("gf-muted q-mt-sm").style("font-size:11px")
+            self.side_sel: dict[str, ui.select] = {}
+            with ui.element("div").classes("gf-grid").style("grid-template-columns:64px minmax(140px,1fr) 1fr"):
+                for h in ("Side", "Patch", ""):
+                    ui.label(h).classes("h")
+                for s in sides:
+                    own = next(iter(single[s]))
+                    ui.label(s).classes("ax")
+                    sel = ui.select(names, value=self.d.sides.get(s, own))\
+                        .props("dense outlined options-dense").classes("gf-input")
+                    sel.on_value_change(lambda e, s=s, own=own: self.on_side(s, own, e.value))
+                    self.side_sel[s] = sel
+                    ui.label({"y min": "top: the beam side", "y max": "bottom"}.get(s, "")).classes("u")
+
+    JOINT_FIELDS = (("thickness", "Plate thickness", "mm", ""),
+                    ("gap", "Gap", "mm", "0: the plates touch"),
+                    ("gas_above", "Gas above", "mm", "the beam side (y min)"),
+                    ("gas_below", "Gas below", "mm", "0: the plates sit on the bottom wall"),
+                    ("half_width", "Domain half width", "mm", "each side of the gap centre (x)"),
+                    ("centre", "Gap centre x", "mm", "the beam axis, HS_bg"),
+                    ("gap_um", "Cell in the gap", "µm", "x, a finer core of the pool band"),
+                    ("pool_width", "Pool band width", "mm", "x, around the gap: keep the melt pool inside"),
+                    ("pool_um", "Cell in the pool band", "µm", "x"),
+                    ("plate_um", "Cell through the plates", "µm", "y"),
+                    ("growth", "Max growth", "", "neighbour cell ratio into the gap and towards the walls"))
+
+    async def butt_joint(self) -> None:
+        d, bm = self.d, self.bm
+        j = geo.ButtJoint(half_width=round((d.hi[0] - d.lo[0]) / 2, 6))
+        try:
+            bg = self._beam({}).bg / geo.MM
+            j.centre = round(bg, 6) if d.lo[0] < bg < d.hi[0] else round((d.lo[0] + d.hi[0]) / 2, 6)
+        except (ValueError, OSError):
+            j.centre = round((d.lo[0] + d.hi[0]) / 2, 6)
+        if j.centre - j.half_width < d.lo[0] - TOL or j.centre + j.half_width > d.hi[0] + TOL:
+            j.half_width = round(min(j.centre - d.lo[0], d.hi[0] - j.centre), 6)
+        top = next((p.name for p in bm.patches if "y min" in p.sides), None)
+        inputs: dict[str, ui.input] = {}
+        with dialog_frame("Butt joint", "vertical_split", "640px") as (dlg, body, foot):
+            with body:
+                ui.label("Two plates side by side along the beam path, a gas gap between them, gas above and below. "
+                         "Sets the domain's x and y, the x band (with the gap as its finer core), the y band (the "
+                         "plate thickness) and replaces the plate regions; z, materials, laser and solver settings "
+                         "stay. Review the result on the page, then Generate new case.").classes("gf-note")
+                with ui.element("div").classes("gf-form"):
+                    for key, label, unit, hint in self.JOINT_FIELDS:
+                        ui.label(label).classes("lbl")
+                        inputs[key] = text_input(geo.fmt_num(getattr(j, key)))
+                        ui.label(unit).classes("unit")
+                        ui.label(hint).classes("orig")
+                mb = ui.checkbox("The x > gap plate is metal B (dissimilar joint; needs metal B in Setup > "
+                                 "Materials)", value=j.metal_b).props("dense")
+                ob = ui.checkbox(f"Open bottom: the y-max side joins {top or 'the top patch'} (gas below > 0)",
+                                 value=j.open_bottom and top is not None).props("dense")
+                if top is None:
+                    ob.disable()
+            with foot:
+                button("Cancel", lambda: dlg.submit(None))
+                button("Apply", lambda: dlg.submit("ok"), primary=True)
+        if await dlg != "ok":
+            return
+        try:
+            for key, label, *_ in self.JOINT_FIELDS:
+                setattr(j, key, float((inputs[key].value or "").strip()))
+        except ValueError:
+            ui.notify(f"{label}: not a number", type="warning")
+            return
+        j.metal_b, j.open_bottom = bool(mb.value), bool(ob.value)
+        try:
+            lay = geo.butt_joint_layout(j, d.lo[2] * geo.MM, d.hi[2] * geo.MM)
+            grads = {a: geo.band_grading(lay.lo[a], lay.hi[a], b) for a, b in lay.bands.items()}
+        except geo.GeometryError as e:
+            ui.notify(str(e), type="warning", multi_line=True)
+            return
+        for a in (0, 1):
+            d.lo[a], d.hi[a] = lay.lo[a], lay.hi[a]
+            d.bands[a] = lay.bands[a]
+            d.n[a], d.g[a] = grads[a].n, grads[a].grading
+        d.removed = {b.index for b in self.sf.boxes} if self.sf else set()
+        d.added = [geo.NewRegion(m, lo, hi) for m, lo, hi in lay.regions]
+        d.plate_to_wall = j.gas_below <= 0
+        if j.open_bottom and j.gas_below > 0 and top is not None:
+            own = next((p.name for p in bm.patches if "y max" in p.sides), None)
+            if own != top:
+                d.sides["y max"] = top
+        else:
+            d.sides.pop("y max", None)
+        d.errors.clear()
+        self.ctx.go("geometry")               # the page again, from this draft
+
+    def on_side(self, side: str, own: str, patch: str | None) -> None:
+        if self.busy or not patch:
+            return
+        if patch == own:
+            self.d.sides.pop(side, None)
+        else:
+            self.d.sides[side] = patch
+        self.refresh()
 
     # -------------------------------------------------------------- helpers
     @staticmethod
@@ -862,7 +989,7 @@ class Page:
         regs = self._regions()
         plates_m = self._plate_boxes()
         plates_mm = [([v / geo.MM for v in lo], [v / geo.MM for v in hi], kind) for kind, lo, hi, _ in regs]
-        names = _side_names(bm)
+        names = _side_names(bm, d.sides)
         self.schem.clear()
         with self.schem:
             ui.label("Side view (beam travel along z) and cross-section (x), depth y downwards; mesh lines: every "
@@ -1058,7 +1185,7 @@ class Page:
     # -------------------------------------------------------------- outputs
     def _texts(self) -> tuple[str, str | None]:
         d, bm, sf = self.d, self.bm, self.sf
-        bm_text = bm.render(d.lo, d.hi, d.n, d.g)
+        bm_text = bm.render(d.lo, d.hi, d.n, d.g, sides=d.sides)
         if sf is None:
             return bm_text, None
         sf_text = sf.render(dict(d.boxes), removed=frozenset(d.removed), added=list(d.added),
