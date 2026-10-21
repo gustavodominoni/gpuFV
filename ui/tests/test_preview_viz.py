@@ -20,7 +20,8 @@ def _opts(**kw):
 # -- colour maps ------------------------------------------------------------------------------
 
 def test_colormaps_and_aliases():
-    assert len(COLORMAPS) == 12
+    assert len(COLORMAPS) == 17
+    assert all(COLORMAPS[k][0] >= "#f0" for k in COLORMAPS if k.startswith("White-"))   # whiteish low end
     assert all("(" not in k for k in COLORMAPS)
     assert all(len(v) >= 5 and all(c.startswith("#") for c in v) for v in COLORMAPS.values())
     for old, new in COLORMAP_ALIASES.items():

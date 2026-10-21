@@ -251,6 +251,10 @@ def view3d(ctx: Ctx) -> None:
                         with ui.row().classes("no-wrap").style("gap:4px"):
                             apply_btn = button("Apply", icon="check", tip="Rebuild with this range (Enter too)")
                             reset_btn = button("Data range", icon="restart_alt", tip="Min/max of the visible cells")
+                        log_sw = ui.switch("Log scale", value=bool(p.get("v3_log"))).props("dense")\
+                            .tooltip("Colours (and the opacity curve) spread over log10 of the value: for fields "
+                                     "spanning decades (velocity, pressure, a ratio). A low end <= 0 is raised to the "
+                                     f"smallest positive value, at most {vo.LOG_DECADES} decades below the top.")
                         cbar = ui.html("", sanitize=False)
                 with ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
@@ -339,7 +343,7 @@ def view3d(ctx: Ctx) -> None:
                     pctl.set_visibility(False)
         pctl.move(left_slot)
 
-    state: dict[str, Any] = {"loaded": False, "vrange": None, "gen": 0, "player": False}
+    state: dict[str, Any] = {"loaded": False, "vrange": None, "log": False, "gen": 0, "player": False}
     prog = {"done": 0, "total": 0, "busy": False, "cancel": threading.Event()}
 
     def js(code: str) -> None:
@@ -359,17 +363,19 @@ def view3d(ctx: Ctx) -> None:
 
     def opts() -> dict[str, Any]:
         vr = state["vrange"] or (0.0, 1.0)
-        span = (vr[1] - vr[0]) or 1.0
+
+        def unit(v: float) -> float:             # a value -> its place in the colour range (log or linear)
+            return float(vo.to_unit(v, vr[0], vr[1], state["log"]))
         wlo, whi = num(wlo_in.value), num(whi_in.value)
         p["v3_inv"] = bool(inv_sw.value)
         o = {"mode": int(mode_tg.value or 0), "invert": bool(inv_sw.value),
              "minOp": 0.0 if zero_sw.value else float(min_op.value),
              "maxOp": float(max_op.value), "gamma": float(gamma.value), "density": float(10 ** float(dens.value)),
-             "wlo": 0.0 if wlo is None else min(max((wlo - vr[0]) / span, 0.0), 1.0),
-             "whi": 1.0 if whi is None else min(max((whi - vr[0]) / span, 0.0), 1.0),
+             "wlo": 0.0 if wlo is None else min(max(unit(wlo), 0.0), 1.0),
+             "whi": 1.0 if whi is None else min(max(unit(whi), 0.0), 1.0),
              "stops": COLORMAPS[cm_sel.value], "show": {k: bool(s.value) for k, s in shows.items()}}
         iso = num(iso_in.value)
-        o.update(isoOn=bool(iso_sw.value) and iso is not None, isoU=-1.0 if iso is None else (iso - vr[0]) / span,
+        o.update(isoOn=bool(iso_sw.value) and iso is not None, isoU=-1.0 if iso is None else unit(iso),
                  isoA=float(iso_a.value), ifaceOn=bool(if_sw.value), ifaceA=float(if_a.value))
         ax = clip_ax.value or ""
         if ax:
@@ -397,7 +403,8 @@ def view3d(ctx: Ctx) -> None:
         grad = ", ".join(f"{c} {100 * i / (len(stops) - 1):.0f}%" for i, c in enumerate(stops))
         cbar.content = (f"<div style='height:12px;border-radius:2px;background:linear-gradient(90deg, {grad})'></div>"
                         f"<div style='display:flex;justify-content:space-between;font-size:11px' class='gf-muted'>"
-                        f"<span>{vr[0]:.5g}</span><span>{unit}</span><span>{vr[1]:.5g}</span></div>")
+                        f"<span>{vr[0]:.5g}</span><span>{unit}{' (log)' if state['log'] else ''}</span>"
+                        f"<span>{vr[1]:.5g}</span></div>")
 
     def push_opts(_=None) -> None:
         if state["loaded"]:
@@ -481,13 +488,13 @@ def view3d(ctx: Ctx) -> None:
                 note = f" alpha.phase1 not readable ({e}): gas not hidden."
         return raw, hidden, note
 
-    def build(tname: str, field: str, hide: bool, rng: list[float] | None):
+    def build(tname: str, field: str, hide: bool, rng: list[float] | None, log: bool):
         t0 = time.perf_counter()
         raw, hidden, note = read_masked(tname, field, hide)
         vis = raw if hidden is None else raw[~hidden]
         dmin, dmax = charts.data_range(vis)
         vmin, vmax = (float(rng[0]), float(rng[1])) if rng else (dmin, dmax)
-        vol = vo.build_volume(g, raw, vmin=vmin, vmax=vmax, hidden=hidden, scale=scale, flip=flip)
+        vol = vo.build_volume(g, raw, vmin=vmin, vmax=vmax, hidden=hidden, scale=scale, flip=flip, log=log)
         return vol, (dmin, dmax), time.perf_counter() - t0, note
 
     async def load() -> None:
@@ -513,13 +520,15 @@ def view3d(ctx: Ctx) -> None:
             return
         msg.text = f"Reading {field} at t = {tname} s ..."
         try:
-            vol, drange, secs, note = await run.io_bound(build, tname, field, bool(gas_sw.value), p.get("v3_range"))
+            vol, drange, secs, note = await run.io_bound(build, tname, field, bool(gas_sw.value), p.get("v3_range"),
+                                                         bool(log_sw.value))
         except (OSError, FieldFormatError, ValueError) as e:
             msg.text = f"Not available: {e}"
             return
         if mine != state["gen"]:
             return
         state["vrange"] = (vol.vmin, vol.vmax)
+        state["log"] = vol.log
         state["unit"] = UNITS.get(field, "")
         vmin_in.value, vmax_in.value = f"{vol.vmin:.6g}", f"{vol.vmax:.6g}"
         tok = _stash(vol.data)
@@ -575,10 +584,11 @@ def view3d(ctx: Ctx) -> None:
                 await trace_streams()
         ui.timer(0.01, again, once=True)
 
-    def build_frames(names: list[str], field: str, hide: bool, rng: list[float] | None):
+    def build_frames(names: list[str], field: str, hide: bool, rng: list[float] | None, log: bool):
         """All the chosen times as one byte string (one colour range: the user's, else min/max over all frames)."""
         n, cancel = len(names), prog["cancel"]
         prog.update(done=0, total=n if rng else 2 * n)
+        pmin = np.inf
         if rng:
             vmin, vmax = float(rng[0]), float(rng[1])
         else:
@@ -587,17 +597,22 @@ def view3d(ctx: Ctx) -> None:
                 if cancel.is_set():
                     return None
                 raw, hidden, _ = read_masked(t, field, hide)
-                lo, hi = charts.data_range(raw if hidden is None else raw[~hidden])
+                vis = raw if hidden is None else raw[~hidden]
+                lo, hi = charts.data_range(vis)
                 vmin, vmax = min(vmin, lo), max(vmax, hi)
+                if log and np.any(vis > 0):          # the smallest positive value, for a log range
+                    pmin = min(pmin, float(vis[vis > 0].min()))
                 prog["done"] += 1
+        if log:
+            vmin, vmax = vo.log_range(vmin, vmax, [pmin] if np.isfinite(pmin) else None)
         parts = []
         for t in names:
             if cancel.is_set():
                 return None
             raw, hidden, _ = read_masked(t, field, hide)
-            parts.append(vo.quantise(raw, vmin, vmax, hidden))
+            parts.append(vo.quantise(raw, vmin, vmax, hidden, log))
             prog["done"] += 1
-        geo = vo.build_volume(g, np.zeros(g.n_cells), vmin=vmin, vmax=vmax, scale=scale, flip=flip)
+        geo = vo.build_volume(g, np.zeros(g.n_cells), vmin=vmin, vmax=vmax, scale=scale, flip=flip, log=log)
         return b"".join(parts), geo
 
     async def preload() -> None:
@@ -623,7 +638,8 @@ def view3d(ctx: Ctx) -> None:
         pstop.enable()
         pbar.style("display:block")
         try:
-            res = await run.io_bound(build_frames, names, field, bool(gas_sw.value), p.get("v3_range"))
+            res = await run.io_bound(build_frames, names, field, bool(gas_sw.value), p.get("v3_range"),
+                                     bool(log_sw.value))
         except (OSError, FieldFormatError, ValueError) as e:
             res = None
             pstatus.text = f"Not available: {e}"
@@ -650,7 +666,7 @@ def view3d(ctx: Ctx) -> None:
         except Exception as e:
             pstatus.text = f"Playback failed in the browser: {e}"
             return
-        state.update(loaded=True, player=True, vrange=(geo.vmin, geo.vmax), unit=UNITS.get(field, ""))
+        state.update(loaded=True, player=True, vrange=(geo.vmin, geo.vmax), log=geo.log, unit=UNITS.get(field, ""))
         vmin_in.value, vmax_in.value = f"{geo.vmin:.6g}", f"{geo.vmax:.6g}"
         push_opts()
         pctl.set_visibility(True)
@@ -818,4 +834,9 @@ def view3d(ctx: Ctx) -> None:
         w.on("keydown.enter", apply_range)
     apply_btn.on_click(apply_range)
     reset_btn.on_click(reset_range)
+
+    def on_log(e) -> None:                      # the bytes change: rebuild (a log range keeps the user's top)
+        p["v3_log"] = bool(e.value)
+        ui.timer(0.01, load, once=True)
+    log_sw.on_value_change(on_log)
     ui.timer(0.2, load, once=True)

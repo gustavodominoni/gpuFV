@@ -32,6 +32,34 @@ def test_quantise_flat_range_does_not_divide_by_zero():
     assert b[:, 0].tolist() == [1, 1]
 
 
+def test_quantise_log_spreads_decades_evenly():
+    b = np.frombuffer(vo.quantise([1.0, 10.0, 100.0, 0.0, -5.0, 1e4], 1.0, 100.0, log=True), np.uint8).reshape(-1, 2)
+    assert b[:, 0].tolist() == [1, 128, 255, 1, 1, 255]          # 10 is mid-range; <= 0 and above clamp
+    assert b[:, 1].tolist() == [255] * 6
+
+
+def test_to_unit_linear_and_log():
+    assert vo.to_unit(2.5, 0.0, 10.0) == pytest.approx(0.25)
+    assert vo.to_unit(100.0, 1.0, 1e4, log=True) == pytest.approx(0.5)
+    assert vo.to_unit(0.0, 1.0, 1e4, log=True) == -np.inf
+
+
+def test_log_range_raises_a_low_end_at_or_below_zero():
+    assert vo.log_range(2.0, 50.0) == (2.0, 50.0)
+    assert vo.log_range(0.0, 50.0, [0.0, -3.0, 0.4, 7.0]) == (0.4, 50.0)              # smallest positive value
+    lo, hi = vo.log_range(0.0, 1.0, [1e-12, 0.5])                                     # at most LOG_DECADES below
+    assert hi == 1.0 and lo == pytest.approx(10.0 ** -vo.LOG_DECADES)
+    assert vo.log_range(-1.0, -0.5) == (1e-12, 1e-6)                                  # nothing positive
+
+
+def test_build_volume_log_uses_the_raised_range():
+    g = grid()
+    vals = np.linspace(0.0, 1e3, g.n_cells)                     # the first cell is 0
+    vol = vo.build_volume(g, vals, vmin=0.0, vmax=1e3, log=True)
+    assert vol.log and vol.vmin == pytest.approx(vals[1]) and vol.vmax == 1e3
+    assert vo.header(vol)["log"] is True
+
+
 def test_axis_lookup_uniform_is_identity():
     lut = vo.axis_lookup(np.linspace(0, 1, 11), n_lut=101)
     assert np.allclose(lut, np.linspace(0, 1, 101), atol=1e-6)

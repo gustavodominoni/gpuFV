@@ -41,6 +41,14 @@ COLORMAPS = {
     "Blue-red": ["#053061", "#2166ac", "#4393c3", "#92c5de", "#d1e5f0", "#f7f7f7", "#fddbc7", "#f4a582", "#d6604d",
                  "#b2182b", "#67001f"],        # RdBu reversed: blue low, red high
     "Grey": ["#000000", "#404040", "#808080", "#bfbfbf", "#ffffff"],
+    # white (or near white) at the low end: cold metal fades into a light page, the hot part stands out
+    "White-red": ["#fff5f0", "#fee0d2", "#fcbba1", "#fc9272", "#fb6a4a", "#ef3b2c", "#cb181d", "#a50f15", "#67000d"],
+    "White-yellow-red": ["#ffffff", "#ffffcc", "#ffeda0", "#fed976", "#feb24c", "#fd8d3c", "#fc4e2a", "#e31a1c",
+                         "#bd0026", "#800026"],
+    "White-blue": ["#f7fbff", "#deebf7", "#c6dbef", "#9ecae1", "#6baed6", "#4292c6", "#2171b5", "#08519c", "#08306b"],
+    "White-heat": ["#ffffff", "#fff2a0", "#ffd34d", "#ff9f1a", "#e85d04", "#b5280d", "#6e0e0a", "#1a0000"],
+    "White-rainbow": ["#ffffff", "#b4c8ff", "#3c64ff", "#00b4ff", "#00dc8c", "#b4f000", "#ffc800", "#ff6400",
+                      "#d20000", "#780000"],
 }
 COLORMAP_ALIASES = {"Blue (sequential)": "Blue", "Rainbow (classic CFD)": "Rainbow", "RdBu": "Blue-red",
                     "Gray": "Grey", "Coolwarm": "Cool-warm"}
