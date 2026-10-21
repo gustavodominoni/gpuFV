@@ -36,7 +36,8 @@ _VOL: OrderedDict[str, bytes] = OrderedDict()           # download token -> RG8 
 _LOADER = ("if (!window.gfVolume) { await new Promise((ok, err) => { const s = document.createElement('script'); "
            "s.src = '/gpufv_vol/gf_volume.js?v=%d'; s.onload = ok; s.onerror = err; document.head.append(s); }); } "
            "return window.gfVolume.ok();")
-MODES = {0: "Blend", 1: "Maximum (X-ray)", 2: "Average"}
+MODES = {0: "Blend", 1: "Maximum (X-ray)", 2: "Average (weighted)"}
+TEMP_FIELDS = {"T", "Temperature", "Tmax", "TSolidus", "TLiquidus"}      # Ts / Tl iso buttons
 GAS_3D = 0.5                                            # alpha.phase1 below this: gas, transparent with "Hide gas"
 SEEDS = {"beam": "Near the beam (± 0.5 mm)", "fast": "Fastest cells (whole phase)",
          "selection": "Selection box (Field preview)", "uniform": "Uniform random"}
@@ -129,7 +130,7 @@ def view3d(ctx: Ctx) -> None:
     g = structured_grid(case)
     times = time_dirs(case)
     p = ctx.prefs
-    with ui.element("div").classes("gf-ws-fill").style("height:auto;min-height:100%"):
+    with ui.element("div").classes("gf-ws-fill").style("height:100%;min-height:560px;overflow:hidden"):
         if g is None:
             banner("The 3-D view needs a single-block structured mesh: not available for this case.", "info")
             return
@@ -153,17 +154,25 @@ def view3d(ctx: Ctx) -> None:
                 .props("dense outlined options-dense").classes("gf-input").style("width:120px")
             mode_tg = ui.toggle(MODES, value=int(p.get("v3_mode", 0)) if p.get("v3_mode") in MODES else 0)\
                 .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")\
-                .tooltip("Blend: opacity follows the value (low faint, high opaque). Maximum: the brightest value "
-                         "along each ray, like an X-ray image. Average: the mean along the ray.")
+                .tooltip("Blend: opacity follows the value (low faint, high opaque). Maximum: the highest value "
+                         "along each ray, like an X-ray image (the lowest with Invert). Average: the mean along the "
+                         "ray of what the opacity curve shows (window, contrast and Invert apply), so the region you "
+                         "highlight sets the colour.")
             gas_sw = ui.switch("Hide gas", value=bool(p.get("v3_gas", True))).props("dense")\
                 .tooltip("Cells with alpha.phase1 < 0.5 are transparent")
-        with ui.row().classes("w-full no-wrap items-stretch").style("gap:6px"):
-            with ui.element("div").classes("gf-chart-box").style("flex:1;min-width:0;position:relative"):
-                canvas = ui.element("canvas").style("width:100%;height:68vh;min-height:420px;display:block;"
-                                                    "cursor:grab;touch-action:none")
-                msg = ui.label("").classes("gf-muted").style("position:absolute;left:10px;top:8px;font-size:11px;"
-                                                             "pointer-events:none")
-            with ui.element("div").style("width:230px;flex-shrink:0;display:flex;flex-direction:column;gap:6px"):
+        # the canvas fills the page height; every control is in the right column, which scrolls on its own
+        with ui.row().classes("w-full no-wrap items-stretch").style("gap:6px;flex:1;min-height:0"):
+            with ui.element("div").style("flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:4px"):
+                with ui.element("div").classes("gf-chart-box").style("flex:1;min-height:380px;position:relative"):
+                    canvas = ui.element("canvas").style("position:absolute;inset:0;width:100%;height:100%;"
+                                                        "display:block;cursor:grab;touch-action:none")
+                    msg = ui.label("").classes("gf-muted").style("position:absolute;left:10px;top:8px;"
+                                                                 "font-size:11px;pointer-events:none")
+                left_slot = ui.element("div").classes("w-full")          # the playback bar goes here
+                info = ui.label("").classes("gf-muted").style("font-size:11px")
+            cid = f"c{canvas.id}"
+            with ui.element("div").style("width:320px;flex-shrink:0;display:flex;flex-direction:column;gap:6px;"
+                                         "overflow-y:auto;min-height:0;padding-right:2px"):
                 with ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("opacity").style("font-size:14px")
@@ -178,6 +187,9 @@ def view3d(ctx: Ctx) -> None:
                                     "Opacity of the lowest value: small but not 0, so the outline of the data shows")
                         zero_sw = ui.switch("Min opacity 0", value=bool(p.get("v3_zero"))).props("dense")\
                             .tooltip("Low values fully transparent")
+                        inv_sw = ui.switch("Invert (low values opaque)", value=bool(p.get("v3_inv"))).props("dense")\
+                            .tooltip("Swaps the opacity ramp, to find the low values (e.g. a cold spot). In Maximum "
+                                     "mode it shows the minimum along each ray instead.")
                         max_op = sl("Max opacity (high values)", "v3_max", 0.05, 1.0, 0.01, 0.9,
                                     "Opacity of the highest value")
                         gamma = sl("Contrast", "v3_gamma", 0.2, 6.0, 0.1, 1.5,
@@ -252,75 +264,74 @@ def view3d(ctx: Ctx) -> None:
                         ui.label("Drag: rotate · right-drag or Shift-drag: pan · wheel: zoom. "
                                  "The depth axis (y) points down, like Field preview.")\
                             .classes("gf-muted").style("font-size:10.5px")
-        info = ui.label("").classes("gf-muted")
-        cid = f"c{canvas.id}"
-        with group("Streamlines (Stream Tracer)", "air", classes="w-full"):
-            with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
-                ui.label("Vector").classes("gf-muted")
-                s_vec = ui.select([], value=None).props("dense outlined options-dense").classes("gf-input")\
-                    .style("width:110px")
-                ui.label("Seeds").classes("gf-muted")
-                s_seed = ui.select(SEEDS, value=p.get("v3_s_seed", "beam") if p.get("v3_s_seed") in SEEDS else "beam")\
-                    .props("dense outlined options-dense").classes("gf-input").style("width:230px")\
-                    .tooltip("Where the lines start: random cells of the phase, more where the flow is fast, near "
-                             "the beam (the vapour plume out of the keyhole), anywhere in the phase, in the Field "
-                             "preview's selection box, or uniformly")
-                s_n = ui.number(value=int(p.get("v3_s_n", 400)), min=10, max=5000, step=50, precision=0)\
-                    .props("dense outlined").classes("gf-input").style("width:80px").tooltip("Number of seeds")
-                s_phase = ui.toggle({"gas": "Gas", "metal": "Metal", "all": "Both"},
-                                    value=p.get("v3_s_phase", "gas") if p.get("v3_s_phase") in ("gas", "metal", "all")
-                                    else "gas").props("dense no-caps unelevated size=sm toggle-color=primary")\
-                    .style("font-size:11px").tooltip("Lines stay in this phase (they stop at alpha.phase1 = 0.5)")
-                ui.label("Colour by").classes("gf-muted")
-                s_col = ui.toggle({"speed": "Speed", "field": "Volume field"}, value=p.get("v3_s_col", "speed"))\
-                    .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
-                s_cm = ui.select(list(COLORMAPS), value=colormap_name(p.get("v3_s_cm") or "Viridis"))\
-                    .props("dense outlined options-dense").classes("gf-input").style("width:110px")
-                s_go = button("Trace", icon="timeline", primary=True,
-                              tip="Integrates the streamlines at this time (both directions from each seed)")
-                s_clear = button("Clear", icon="clear", tip="Remove the streamlines")
-            with ui.row().classes("items-center no-wrap").style("gap:10px;flex-wrap:wrap"):
-                s_anim = ui.switch("Animate", value=bool(p.get("v3_s_anim", True))).props("dense")\
-                    .tooltip("Dashes move along the lines at the flow's relative speed")
-                ui.label("Speed").classes("gf-muted")
-                s_aspeed = ui.slider(min=0.1, max=4.0, step=0.1, value=float(p.get("v3_s_aspeed", 1.0)))\
-                    .props("dense label").style("width:120px")
-                ui.label("Opacity").classes("gf-muted")
-                s_alpha = ui.slider(min=0.1, max=1.0, step=0.05, value=float(p.get("v3_s_alpha", 0.85)))\
-                    .props("dense label").style("width:120px")
-                s_vol = ui.switch("Show volume", value=bool(p.get("v3_s_vol", True))).props("dense")\
-                    .tooltip("Off: only the lines (and the outlines)")
-                s_cbar = ui.html("", sanitize=False).style("width:260px")
-            s_status = ui.label("").classes("gf-muted")
-        with group("Play over time", "play_circle", classes="w-full"):
-            with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
-                ui.label("From").classes("gf-muted")
-                pt0 = ui.select(tnames, value=p.get("v3_from") if p.get("v3_from") in tnames else tnames[0])\
-                    .props("dense outlined options-dense").classes("gf-input").style("width:110px")
-                ui.label("to").classes("gf-muted")
-                pt1 = ui.select(tnames, value=p.get("v3_to") if p.get("v3_to") in tnames else tnames[-1])\
-                    .props("dense outlined options-dense").classes("gf-input").style("width:110px")
-                ui.label("every").classes("gf-muted")
-                pevery = ui.number(value=int(p.get("v3_every", 1)), min=1, max=1000, step=1, precision=0)\
-                    .props("dense outlined").classes("gf-input").style("width:70px")
-                ui.label("time(s)").classes("gf-muted")
-                pgo = button("Preload frames", icon="download", primary=True,
-                             tip="Builds the volume at every chosen time with one colour range, downloads them once; "
-                                 "then playback runs in the browser")
-                pstop = button("Cancel", icon="stop", tip="Stop after the current time")
-                pstatus = ui.label("").classes("gf-muted")
-            pbar = ui.element("div").classes("gf-progress w-full").style("display:none")
-            with pbar:
-                pfill = ui.element("div")
-            pctl = ui.element("div").classes("gf-play w-full")
-            with pctl:
-                ui.html(transport_html(cid), sanitize=False)
-                with ui.row().classes("items-center no-wrap").style("gap:10px;flex-wrap:wrap"):
-                    ui.label("Speed [frames/s]").classes("gf-muted")
-                    pfps = ui.slider(min=1, max=30, step=1, value=int(p.get("v3_fps", 5))).props("dense label")\
-                        .style("width:160px")
-                    ploop = ui.switch("Loop", value=bool(p.get("v3_loop", True))).props("dense")
-            pctl.set_visibility(False)
+                with group("Streamlines (Stream Tracer)", "air", classes="w-full"):
+                    with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
+                        ui.label("Vector").classes("gf-muted")
+                        s_vec = ui.select([], value=None).props("dense outlined options-dense").classes("gf-input")\
+                            .style("width:110px")
+                        ui.label("Seeds").classes("gf-muted")
+                        s_seed = ui.select(SEEDS, value=p.get("v3_s_seed", "beam") if p.get("v3_s_seed") in SEEDS else "beam")\
+                            .props("dense outlined options-dense").classes("gf-input").style("width:230px")\
+                            .tooltip("Where the lines start: random cells of the phase, more where the flow is fast, near "
+                                     "the beam (the vapour plume out of the keyhole), anywhere in the phase, in the Field "
+                                     "preview's selection box, or uniformly")
+                        s_n = ui.number(value=int(p.get("v3_s_n", 400)), min=10, max=5000, step=50, precision=0)\
+                            .props("dense outlined").classes("gf-input").style("width:80px").tooltip("Number of seeds")
+                        s_phase = ui.toggle({"gas": "Gas", "metal": "Metal", "all": "Both"},
+                                            value=p.get("v3_s_phase", "gas") if p.get("v3_s_phase") in ("gas", "metal", "all")
+                                            else "gas").props("dense no-caps unelevated size=sm toggle-color=primary")\
+                            .style("font-size:11px").tooltip("Lines stay in this phase (they stop at alpha.phase1 = 0.5)")
+                        ui.label("Colour by").classes("gf-muted")
+                        s_col = ui.toggle({"speed": "Speed", "field": "Volume field"}, value=p.get("v3_s_col", "speed"))\
+                            .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
+                        s_cm = ui.select(list(COLORMAPS), value=colormap_name(p.get("v3_s_cm") or "Viridis"))\
+                            .props("dense outlined options-dense").classes("gf-input").style("width:110px")
+                        s_go = button("Trace", icon="timeline", primary=True,
+                                      tip="Integrates the streamlines at this time (both directions from each seed)")
+                        s_clear = button("Clear", icon="clear", tip="Remove the streamlines")
+                    with ui.row().classes("items-center no-wrap").style("gap:10px;flex-wrap:wrap"):
+                        s_anim = ui.switch("Animate", value=bool(p.get("v3_s_anim", True))).props("dense")\
+                            .tooltip("Dashes move along the lines at the flow's relative speed")
+                        ui.label("Speed").classes("gf-muted")
+                        s_aspeed = ui.slider(min=0.1, max=4.0, step=0.1, value=float(p.get("v3_s_aspeed", 1.0)))\
+                            .props("dense label").style("width:120px")
+                        ui.label("Opacity").classes("gf-muted")
+                        s_alpha = ui.slider(min=0.1, max=1.0, step=0.05, value=float(p.get("v3_s_alpha", 0.85)))\
+                            .props("dense label").style("width:120px")
+                        s_vol = ui.switch("Show volume", value=bool(p.get("v3_s_vol", True))).props("dense")\
+                            .tooltip("Off: only the lines (and the outlines)")
+                        s_cbar = ui.html("", sanitize=False).style("width:260px")
+                    s_status = ui.label("").classes("gf-muted")
+                with group("Play over time", "play_circle", classes="w-full"):
+                    with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
+                        ui.label("From").classes("gf-muted")
+                        pt0 = ui.select(tnames, value=p.get("v3_from") if p.get("v3_from") in tnames else tnames[0])\
+                            .props("dense outlined options-dense").classes("gf-input").style("width:110px")
+                        ui.label("to").classes("gf-muted")
+                        pt1 = ui.select(tnames, value=p.get("v3_to") if p.get("v3_to") in tnames else tnames[-1])\
+                            .props("dense outlined options-dense").classes("gf-input").style("width:110px")
+                        ui.label("every").classes("gf-muted")
+                        pevery = ui.number(value=int(p.get("v3_every", 1)), min=1, max=1000, step=1, precision=0)\
+                            .props("dense outlined").classes("gf-input").style("width:70px")
+                        ui.label("time(s)").classes("gf-muted")
+                        pgo = button("Preload frames", icon="download", primary=True,
+                                     tip="Builds the volume at every chosen time with one colour range, downloads them once; "
+                                         "then playback runs in the browser")
+                        pstop = button("Cancel", icon="stop", tip="Stop after the current time")
+                        pstatus = ui.label("").classes("gf-muted")
+                    pbar = ui.element("div").classes("gf-progress w-full").style("display:none")
+                    with pbar:
+                        pfill = ui.element("div")
+                    pctl = ui.element("div").classes("gf-play w-full")
+                    with pctl:
+                        ui.html(transport_html(cid), sanitize=False)
+                        with ui.row().classes("items-center no-wrap").style("gap:10px;flex-wrap:wrap"):
+                            ui.label("Speed [frames/s]").classes("gf-muted")
+                            pfps = ui.slider(min=1, max=30, step=1, value=int(p.get("v3_fps", 5))).props("dense label")\
+                                .style("width:160px")
+                            ploop = ui.switch("Loop", value=bool(p.get("v3_loop", True))).props("dense")
+                    pctl.set_visibility(False)
+        pctl.move(left_slot)
 
     state: dict[str, Any] = {"loaded": False, "vrange": None, "gen": 0, "player": False}
     prog = {"done": 0, "total": 0, "busy": False, "cancel": threading.Event()}
@@ -344,7 +355,9 @@ def view3d(ctx: Ctx) -> None:
         vr = state["vrange"] or (0.0, 1.0)
         span = (vr[1] - vr[0]) or 1.0
         wlo, whi = num(wlo_in.value), num(whi_in.value)
-        o = {"mode": int(mode_tg.value or 0), "minOp": 0.0 if zero_sw.value else float(min_op.value),
+        p["v3_inv"] = bool(inv_sw.value)
+        o = {"mode": int(mode_tg.value or 0), "invert": bool(inv_sw.value),
+             "minOp": 0.0 if zero_sw.value else float(min_op.value),
              "maxOp": float(max_op.value), "gamma": float(gamma.value), "density": float(10 ** float(dens.value)),
              "wlo": 0.0 if wlo is None else min(max((wlo - vr[0]) / span, 0.0), 1.0),
              "whi": 1.0 if whi is None else min(max((whi - vr[0]) / span, 0.0), 1.0),
@@ -534,7 +547,15 @@ def view3d(ctx: Ctx) -> None:
         p["v3_range"] = None
         ui.timer(0.01, load, once=True)
 
+    def temp_buttons() -> None:
+        """Ts / Tl only for temperature fields (in K)."""
+        f = f_sel.value or ""
+        on = UNITS.get(f) == "K" or f in TEMP_FIELDS
+        ts_btn.set_visibility(on)
+        tl_btn.set_visibility(on)
+
     def on_field(_=None) -> None:
+        temp_buttons()
         p["v3_range"] = None
         ui.timer(0.01, load, once=True)
 
@@ -756,10 +777,11 @@ def view3d(ctx: Ctx) -> None:
 
     refresh_fields()
     refresh_vectors()
+    temp_buttons()
     t_sel.on_value_change(on_time)
     f_sel.on_value_change(on_field)
     gas_sw.on_value_change(lambda _: ui.timer(0.01, load, once=True))
-    for w in (mode_tg, cm_sel, zero_sw, *shows.values(), min_op, max_op, gamma, dens, iso_sw, iso_a, if_sw, if_a,
+    for w in (mode_tg, cm_sel, zero_sw, inv_sw, *shows.values(), min_op, max_op, gamma, dens, iso_sw, iso_a, if_sw, if_a,
               clip_ax, clip_keep, clip_pos):
         w.on_value_change(push_opts)
     iso_in.on("keydown.enter", push_opts)

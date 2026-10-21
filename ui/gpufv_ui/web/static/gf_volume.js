@@ -18,7 +18,7 @@ uniform sampler3D vol; uniform sampler2D cmap; uniform sampler2D opac; uniform s
 uniform mat4 invVP; uniform vec3 bmax; uniform int mode; uniform int steps;
 uniform float nlut; uniform float density; uniform vec3 bg;
 uniform float isoU; uniform float isoA; uniform float ifaceA; uniform vec3 ifaceCol; uniform vec3 cells;
-uniform int clipAxis; uniform float clipPos; uniform float clipSide;
+uniform int clipAxis; uniform float clipPos; uniform float clipSide; uniform int invOp;
 float lk(int row, float f) {
   float x = clamp(f, 0.0, 1.0) * (nlut - 1.0); int i = int(floor(x)); int j = min(i + 1, int(nlut) - 1);
   return mix(texelFetch(lut, ivec2(i, row), 0).r, texelFetch(lut, ivec2(j, row), 0).r, x - float(i));
@@ -45,7 +45,7 @@ void main() {
   float diag = length(bmax); float dt = diag / float(steps);
   float jit = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
   float ex = dt * density * 10.0 / diag;       // opacity is "per slab 10 % of the box diagonal thick"
-  vec3 C = vec3(0.0); float A = 0.0; float mx = -1.0; float sum = 0.0; float wsum = 0.0;
+  vec3 C = vec3(0.0); float A = 0.0; float mx = -1.0; float mn = 2.0; float sum = 0.0; float wsum = 0.0;
   float pu = -1.0; float pg = -1.0;
   for (int k = 0; k < 4096; k++) {
     float t = tn + (float(k) + jit) * dt;
@@ -74,14 +74,24 @@ void main() {
       float as1 = 1.0 - pow(1.0 - al, ex);
       C += (1.0 - A) * as1 * texture(cmap, vec2(u, 0.5)).rgb; A += (1.0 - A) * as1;
       if (A > 0.985) break;
-    } else if (mode == 1) {
-      if (s.g > 0.5) mx = max(mx, u);
-    } else { sum += u * s.g; wsum += s.g; }
+    } else if (mode == 1) {                      // maximum (minimum when the opacity is inverted)
+      if (s.g > 0.5 && texture(opac, vec2(u, 0.5)).r > 0.0) { mx = max(mx, u); mn = min(mn, u); }
+    } else {                                     // average weighted by the opacity curve
+      float w = texture(opac, vec2(u, 0.5)).r * s.g; sum += u * w; wsum += w;
+    }
   }
   if (mode == 0) { o = vec4(C + (1.0 - A) * bg, 1.0); return; }
-  float u = mode == 1 ? mx : (wsum > 0.0 ? sum / wsum : -1.0);
-  if (u < 0.0) { o = vec4(bg, 1.0); return; }
-  o = vec4(mix(bg, texture(cmap, vec2(u, 0.5)).rgb, texture(opac, vec2(u, 0.5)).r), 1.0);
+  if (mode == 1) {
+    float u = invOp == 1 ? (mn > 1.0 ? -1.0 : mn) : mx;
+    if (u < 0.0) { o = vec4(bg, 1.0); return; }
+    o = vec4(mix(bg, texture(cmap, vec2(u, 0.5)).rgb, max(texture(opac, vec2(u, 0.5)).r, 0.35)), 1.0);
+    return;
+  }
+  // average: the colour is the mean of the samples the opacity curve shows (a high-opacity region dominates,
+  // the window and "invert" apply); the coverage grows with how much of the ray they fill
+  if (wsum <= 0.0) { o = vec4(bg, 1.0); return; }
+  float cov = 1.0 - exp(-3.0 * wsum * ex);
+  o = vec4(mix(bg, texture(cmap, vec2(sum / wsum, 0.5)).rgb, cov), 1.0);
 }`;
 
   const LVS = `#version 300 es
@@ -211,7 +221,8 @@ void main() {
       const o = this.opt, px = new Uint8Array(256), span = Math.max(o.whi - o.wlo, 1e-6);
       for (let i = 0; i < 256; i++) {
         const u = i / 255;
-        const a = (u < o.wlo || u > o.whi) ? 0 : o.minOp + (o.maxOp - o.minOp) * Math.pow((u - o.wlo) / span, o.gamma);
+        const r = (u - o.wlo) / span, rr = o.invert ? 1 - r : r;           // invert: low values opaque
+        const a = (u < o.wlo || u > o.whi) ? 0 : o.minOp + (o.maxOp - o.minOp) * Math.pow(rr, o.gamma);
         px[i] = Math.round(255 * Math.min(Math.max(a, 0), 1));
       }
       this.tex2d(this.tex.opac, 256, 1, this.gl.R8, this.gl.RED, this.gl.UNSIGNED_BYTE, px, this.gl.LINEAR);
@@ -306,7 +317,11 @@ void main() {
     mouse() {
       const cv = this.cv; let last = null, btn = 0;
       cv.addEventListener("contextmenu", e => e.preventDefault());
-      cv.addEventListener("pointerdown", e => { last = [e.clientX, e.clientY]; btn = e.button === 0 && !e.shiftKey ? 0 : 1;
+      // middle button: pan, not the browser's autoscroll
+      cv.addEventListener("mousedown", e => { if (e.button === 1) e.preventDefault(); });
+      cv.addEventListener("auxclick", e => { if (e.button === 1) e.preventDefault(); });
+      cv.addEventListener("pointerdown", e => { if (e.button === 1) e.preventDefault();
+        last = [e.clientX, e.clientY]; btn = e.button === 0 && !e.shiftKey ? 0 : 1;
         cv.setPointerCapture(e.pointerId); this.moving = true; });
       cv.addEventListener("pointermove", e => {
         if (!last) return;
@@ -366,6 +381,7 @@ void main() {
         cp = fl ? (h.hi[ca] - o.clip.value) / L : (o.clip.value - h.lo[ca]) / L;
         cs = (o.clip.keep === "below" ? -1 : 1) * (fl ? -1 : 1);
       }
+      gl.uniform1i(U("invOp"), o.invert ? 1 : 0);
       gl.uniform1i(U("clipAxis"), ca); gl.uniform1f(U("clipPos"), cp); gl.uniform1f(U("clipSide"), cs);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
       const ap = gl.getAttribLocation(p, "pos");
