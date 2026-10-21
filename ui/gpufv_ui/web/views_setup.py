@@ -12,11 +12,11 @@ from __future__ import annotations
 
 from nicegui import ui
 
-from ..adapter.cases import controldict_summary, disk_usage
+from ..adapter.cases import controldict_summary, disk_usage, readonly_reason
 from ..adapter.foamdict import DictEditError, FoamDict
 from ..adapter.launcher import env_from_run_sh, render_run_sh
 from ..config import SettingSpec
-from . import actions, charts
+from . import actions, charts, cooling_ui
 from .common import (DASH, banner, button, code_block, esc, fage, fbytes, group, kv, set_error, status_html, text_input,
                      win_path)
 from .context import Ctx
@@ -338,6 +338,10 @@ def run_settings(ctx: Ctx) -> None:
                             ctx.env_overrides.pop(name, None)
                     cb.on_value_change(upd)
                     inp.on_value_change(upd)
+        with group("Cooling mode (faster cooling phase)", "ac_unit"):
+            # only .gpufv-ui/cooling.json is written: allowed while the case runs
+            cooling_ui.cooling_group(ctx.case, ctx.cfg, ctx.proc is not None,
+                                     readonly_reason(ctx.case, ctx.cfg), ctx.log)
         run_sh = ctx.case / str(ctx.cfg.get("files.run_script", "run.sh"))
         with group(f"{run_sh.name} of this case", "description"):
             if run_sh.exists():

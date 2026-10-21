@@ -20,6 +20,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..adapter import cooling as co
 from ..adapter import events as ev
 from ..adapter.cases import controldict_summary
 from ..adapter.logparse import (LogParser, LogPatterns, LogTail, StepRecord, read_chunk_at, sample_steps,
@@ -61,6 +62,10 @@ class RunStats:
     avg_sim_rate: float | None = None
     eta_s: float | None = None
     finish_at: float | None = None
+    eta_plain_s: float | None = None    # without cooling mode (set when cooling mode changes the ETA)
+    eta_note: str = ""
+    cooling_phase: str = ""             # adapter/cooling.py PHASES key; "" when cooling mode is off
+    cooling_note: str = ""
     exec_time: float | None = None      # ExecutionTime of the last step (s since process start)
     log_mtime: float | None = None
     log_size: int = 0
@@ -95,6 +100,7 @@ class RunMonitor:
         self._loop_starts_seen = 0
         self.end_time: float | None = None
         self.end_time_at = 0.0
+        self.cooling: co.State | None = None            # .gpufv-ui/cooling.json (re-read with endTime)
         self.last_access = time.time()
         self.last_poll = 0.0
         self.error = ""
@@ -119,6 +125,7 @@ class RunMonitor:
                 self.end_time = float((cd.get("endTime") or "").split()[0])
             except (ValueError, IndexError):
                 pass
+            self.cooling = co.load(self.case)
             self.end_time_at = now
         resets_before = self.tail.resets
         lines = self.tail.read_new()
@@ -306,6 +313,16 @@ class RunMonitor:
         if st.sim_rate and st.sim_rate > 0 and st.time is not None and st.end_time:
             st.eta_s = max(0.0, (st.end_time - st.time) / st.sim_rate)
             st.finish_at = time.time() + st.eta_s
+        cool = self.cooling
+        if cool is not None and cool.enabled:
+            st.cooling_phase, st.cooling_note = cool.phase or "", cool.note
+            # the run will speed up once solid: the ETA counts the larger time step from then on
+            ce = co.eta(cool, t=st.time, end=st.end_time, sim_rate=st.sim_rate, delta_t=st.delta_t,
+                        s_per_step=st.recent_s_per_step)
+            if ce is not None and ce.seconds is not None:
+                st.eta_plain_s, st.eta_note = st.eta_s, ce.note
+                st.eta_s = ce.seconds
+                st.finish_at = time.time() + ce.seconds
         if self.error:
             st.notes.append(self.error)
         return st

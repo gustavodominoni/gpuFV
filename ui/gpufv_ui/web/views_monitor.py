@@ -172,8 +172,11 @@ def kpi_html(ctx: Ctx, st: RunStats) -> str:
             "Whole current process: wall time between the first and last step / steps between"),
         kpi("Simulation speed", f"{fnum(rate_h, 4)} ms/h" if rate_h else DASH,
             f"avg {fnum(st.avg_sim_rate * 3.6e6, 4)} ms/h" if st.avg_sim_rate else "simulated ms per wall hour"),
-        kpi("ETA", fdur(st.eta_s) if running else DASH, f"finish {fclock(st.finish_at)}" if running else
-            (info.status.label if info else ""), "Remaining simulated time / recent simulated-time rate"),
+        kpi("ETA", fdur(st.eta_s) if running else DASH,
+            (f"finish {fclock(st.finish_at)}" + (f" · ❄ without cooling {fdur(st.eta_plain_s)}" if st.eta_note else ""))
+            if running else (info.status.label if info else ""),
+            (st.eta_note + " (writes not counted)") if st.eta_note else
+            "Remaining simulated time / recent simulated-time rate"),
         kpi("Wall time", fdur(st.exec_time), "ExecutionTime of the current process"),
         kpi("Log", fbytes(st.log_size), f"updated {fage(st.log_mtime)}"),
     ]

@@ -214,6 +214,51 @@ page warns that such an edit reaches the run only when `0/` is rebuilt from
   or solver output) are refused by the editor and only summarised for display.
 - New meshes are made only in new folders, with OpenFOAM's CPU tools.
 
+### Cooling mode (Setup > Run settings)
+
+Cooling mode is opt-in per run and off by default. It speeds up the cooling phase.
+
+**When it acts**
+
+1. **Laser off.** The laser goes off at `tshift + HS_Q/Q_ramp_rate`, or when the beam centre is 3·HS_a outside the domain in z, whichever comes first. If that is at or after endTime there is no cooling phase, and the setting is greyed out with the reason.
+2. **Solidified.** At the first write after the laser is off that has no molten metal cell (alpha.phase1 > 0.5 and epsilon1 > 0.5), and by default where the last 50 steps needed at most 2 epsilon iterations, the UI stops the run and raises maxDeltaT (default 2e-6 s, set at start only).
+3. **Important part done.** Once the metal's peak T is below 800 K, or a set time after solidification, the UI does the same with a coarse writeInterval (default 0.05 s). The interval is adjusted to endTime / round(endTime / coarse) so that endTime stays a write time. When both are due at the same write, one restart does both.
+
+Values are only ever raised. A setting that is already high enough needs no restart.
+
+**How a restart works**
+
+The watcher runs in the UI server's background loop every 20 s, with or without a browser. It only acts on cases whose `.gpufv-ui/cooling.json` says `enabled`, and only while their solver runs. Each action goes through these steps, and each step is saved before its side effect, so a UI restart continues it and never repeats one:
+
+1. Send `stop` (with write) through `gpuFV/commands.jsonl`.
+2. Wait until the process has exited with `run_finished: stopped`.
+3. Check that the written time directory has every file of the previous write.
+4. Back up controlDict to `.gpufv-ui/cooling-<stamp>-<id>/`.
+5. Edit controlDict as text.
+6. Resume through run.sh: the same binaries snapshot and the same options.
+7. Count the resume as confirmed once the new process has made 20 steps.
+
+**When something goes wrong**
+
+- If the resumed run doesn't appear within 3 min, or exits before 20 steps, the backup is restored and an error is shown. Nothing is retried; resume by hand.
+- If the stop crashed or wrote an incomplete time, the run is left stopped with controlDict untouched.
+
+**Logging and status**
+
+- Every step is logged to `log.run` (`[cooling] ...`) and to Messages.
+- The applied values go into `.gpufv-ui/origin.json` edits, together with the simulated time.
+- The status bar shows the phase. Properties shows the actions.
+
+**ETA**
+
+The ETA in the status bar and in Run progress counts the larger time step from the expected solidification: laser off plus pool length / beam speed. That is marked ❄, and the tooltip gives the ETA without cooling mode. Geometry & mesh shows the steps and the run time with cooling mode too. These are rough: the Courant limit can keep Δt lower, and write time is not counted.
+
+**Safety**
+
+- A run that was started without cooling mode is only stopped when "may stop and resume the running process" is confirmed in Setup.
+- DRY-RUN mode starts no action. An action begun in live mode is still finished, so a run stopped by cooling mode is always resumed.
+- The run queue and Start wait while an action is between its stop and its resume.
+
 ## Architecture
 
 ```
@@ -350,4 +395,8 @@ Still proposed (not implemented; the UI works without them):
 
 4. **Log volume**: about 2.8 KB per step (about 2 GB per full EB_3D_coarse run). An option to print the OpenFOAM-style log every N steps, with the events carrying every step, would keep logs manageable.
 6. **Melt-pool metrics in `run.json`/events** at each write (the `metrics` object in schemas/run.json), so Results need not read fields.
+8. For cooling mode:
+   - a live **`set` command for maxDeltaT** (and writeInterval), so no stop/resume is needed;
+   - the **molten-cell count and the metal peak T in the step events**, so detection doesn't need field files and isn't tied to write times;
+   - **the time a stop wrote in `status.json`/`run_finished`**, so the "complete write" check is explicit.
 7. A **GPU-free validate-only mode** (for example `gpuFVRun -validate`, reading the case without touching the device) returning structured `{dict path, severity, message}` diagnostics, so the UI can check a case or a whole sweep before queueing it while another run holds the GPU.

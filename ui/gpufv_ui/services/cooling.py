@@ -1,0 +1,391 @@
+"""The cooling-mode watcher: one tick per case every ~20 s from the server's
+background loop, with or without a browser.
+
+It acts only on cases whose .gpufv-ui/cooling.json says enabled (and, to stop
+a process, allow_restart), and only while that case's solver runs. Each
+action goes through persisted steps, saved before the side effect they
+stand for, so a UI restart carries on where it was and never repeats one:
+
+  stop_sent    'stop' (write) sent through gpuFV's command file; waiting for
+               the process to exit
+  stopped      the stop wrote a complete time directory
+  edited       controlDict backed up to .gpufv-ui/cooling-<stamp>/ and edited
+               as text
+  resume_sent  run.sh started again (same binaries snapshot, same options)
+  resumed      the new process is there; done after CONFIRM_STEPS steps
+  done | failed | cancelled
+
+A failed resume restores the backup and shows an error; nothing is retried.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from ..adapter import cooling as co
+from ..adapter import events as ev
+from ..adapter import launcher as la
+from ..adapter.foamdict import DictEditError
+from ..adapter.processes import SolverProcess, pid_alive, process_from_record, processes_by_case
+from ..config import Config
+
+STOP_RESEND_AFTER = 120.0      # no acknowledgement and not in the command file: append it again
+STOP_WARN_AFTER = 1200.0       # still running this long after the stop: say so (keeps waiting)
+CONFIRM_FALLBACK = 600.0       # resumed process alive this long without status.json steps: done
+
+
+@dataclass
+class Effects:
+    """Everything the watcher does to the outside world (fakes in tests)."""
+    procs: Callable[[], dict[Path, SolverProcess]]
+    start: Callable[[Path], la.ActionResult]
+    command: Callable[[Path, str], la.ActionResult]        # (case, command id): stop with write
+    status: Callable[[Path], ev.StatusFile | None]
+    step_events: Callable[[Path, int], list[ev.StepEvent]]
+    last_events: Callable[[Path], list[dict]]
+    alive: Callable[[int], bool] = pid_alive
+    clock: Callable[[], float] = time.time
+
+
+def default_effects(cfg: Config) -> Effects:
+    # Live always: dry-run mode keeps the watcher from STARTING an action (CoolingWatcher._check), but an
+    # action begun in live mode is finished after a UI restart (which comes back in dry-run by default):
+    # a run stopped by cooling mode is always resumed
+    def start(case: Path) -> la.ActionResult:
+        return la.start(case, cfg, dry_run=False, resume=True)
+
+    def command(case: Path, cid: str) -> la.ActionResult:
+        return la.send_command(case, cfg, "stop", {"write": True}, dry_run=False, cid=cid)
+
+    def tail(case: Path, nbytes: int) -> list[dict]:
+        sess = ev.latest_session(case, cfg)
+        return ev.last_events(ev.events_path(sess, cfg), nbytes) if sess else []
+
+    def steps(case: Path, n: int) -> list[ev.StepEvent]:
+        out = [ev.StepEvent.from_json(e) for e in tail(case, max(64 << 10, (n + 10) * 4096))
+               if e.get("type") == "step"]
+        return [s for s in out if s]
+
+    return Effects(procs=lambda: processes_by_case(cfg), start=start, command=command,
+                   status=lambda case: ev.read_status(case, cfg), step_events=steps,
+                   last_events=lambda case: tail(case, 256 << 10))
+
+
+@dataclass
+class CoolingWatcher:
+    cfg: Config
+    notify: Callable[[str, str], None]                 # (level, text): the UI messages
+    effects: Effects | None = None
+    held: set[str] = field(default_factory=set)        # cases whose action holds the GPU
+    _warned: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        if self.effects is None:
+            self.effects = default_effects(self.cfg)
+
+    # -- public -------------------------------------------------------------------
+    def holds_gpu(self) -> bool:
+        """An action is between its stop and its resume: the run queue waits."""
+        return bool(self.held)
+
+    def tick(self, cases: list[Path]) -> None:
+        procs = self.effects.procs()
+        for case in cases:
+            if not co.state_path(case).is_file():
+                self.held.discard(str(case))
+                continue
+            try:
+                self.tick_case(case, procs)
+            except Exception as e:          # one case must not stop the others
+                self.notify("error", f"{case.name}: cooling mode: {type(e).__name__}: {e}")
+
+    def tick_case(self, case: Path, procs: dict[Path, SolverProcess] | None = None) -> co.State | None:
+        # one watcher at a time per case (a second UI server skips the tick)
+        try:
+            lock = open(case / co.UI_DIR / "cooling.lock", "a")
+        except OSError:
+            return None
+        try:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return None
+            return self._tick_locked(case, procs)
+        finally:
+            lock.close()
+
+    def _tick_locked(self, case: Path, procs: dict[Path, SolverProcess] | None) -> co.State | None:
+        st = co.load(case)
+        if st is None or not st.enabled:
+            self.held.discard(str(case))
+            return st
+        procs = self.effects.procs() if procs is None else procs
+        proc = self._proc(case, procs)
+        act = st.open_action()
+        before = json.dumps(st.to_json(), sort_keys=True, default=str)
+        if act is not None:
+            self._advance(case, st, act, proc)
+        else:
+            self._check(case, st, proc)
+        if st.holds_gpu():
+            self.held.add(str(case))
+        else:
+            self.held.discard(str(case))
+        if json.dumps(st.to_json(), sort_keys=True, default=str) != before:
+            co.save(case, st)
+        return st
+
+    # -- helpers -------------------------------------------------------------------
+    def _proc(self, case: Path, procs: dict[Path, SolverProcess]) -> SolverProcess | None:
+        try:
+            key = case.resolve()
+        except OSError:
+            key = case
+        p = procs.get(key)
+        if p is None:
+            s = self.effects.status(case)
+            if s is not None and s.state == "running" and s.pid:
+                p = process_from_record(case, s.pid, s.get("host"))
+        return p
+
+    def _log(self, case: Path, st: co.State, level: str, text: str, sim_time: float | None = None) -> None:
+        st.note = text
+        self.notify(level, f"{case.name}: cooling mode: {text}")
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.effects.clock()))
+        t = f" t={sim_time:.6g}" if sim_time is not None else ""
+        try:
+            with open(case / str(self.cfg.get("files.launcher_log", "log.run")), "a") as f:
+                f.write(f"[cooling] {stamp}{t} {level}: {text}\n")
+        except OSError:
+            pass
+
+    def _once(self, case: Path, st: co.State, key: str, level: str, text: str) -> None:
+        k = f"{case}|{key}"
+        if k not in self._warned:
+            self._warned.add(k)
+            self._log(case, st, level, text)
+
+    def _set_phase(self, st: co.State) -> None:
+        applied = st.applied()
+        st.phase = "cooling" if "coarse" in applied else ("solid" if "speedup" in applied else st.phase)
+
+    # -- checking written times -------------------------------------------------------
+    def _check(self, case: Path, st: co.State, proc: SolverProcess | None) -> None:
+        if st.phase in ("finished", "failed"):
+            return
+        latest = co.latest_time(case)
+        if latest is None:
+            return
+        t, name = latest
+        lo = co.laser_off_case(case)
+        st.set_laser(lo)
+        if proc is None:
+            end = lo.end_time
+            if end is not None and t >= end * (1 - 1e-9):
+                st.phase = "finished"
+                self._log(case, st, "info", f"the run reached endTime {co.fmt(end)} s", t)
+            return
+        if name == st.checked_time:
+            return
+        if lo.t_off is None:
+            st.phase, st.checked_time = "off", name
+            return
+        s = st.settings
+        if t < lo.t_off - 1e-12:
+            st.phase, st.checked_time = "laser_on", name
+            return
+        c = co.check_time(case, name, self.cfg.get("meltpool", {}))
+        if c.error:
+            self._once(case, st, f"read-{name}", "warning", f"could not read {name}/: {c.error} (tried again later)")
+            return
+        eps_ok, eps_note = (co.eps_quiet(self.effects.step_events(case, s.eps_steps), s.eps_steps,
+                                         s.eps_max_iterations) if s.eps_check else (True, ""))
+        if c.molten_cells == 0 and eps_ok and st.solid_since is None:
+            st.solid_since = c.time
+        phase, actions, reason = co.decide(s, lo, c, eps_ok, st.applied(), st.solid_since)
+        st.phase, st.checked_time, st.last_check = phase, name, c.to_json() | {"eps": eps_note}
+        self._set_phase(st)
+        if not actions:
+            return
+        cd = co.controldict(case)
+        changes, notes = co.planned_changes(cd, actions, s)
+        now = self.effects.clock()
+        aid = f"c{len(st.actions) + 1}-{int(now)}"
+        if not changes:
+            st.actions.append(co.Action(aid, actions, c.time, reason, "done", now, now, name, notes=notes))
+            self._set_phase(st)
+            self._log(case, st, "info", f"{reason}: {'; '.join(notes) or 'nothing to change'}", c.time)
+            return
+        what = ", ".join(f"{ch.path} {ch.old} -> {ch.new}" for ch in changes)
+        if not st.allow_restart:
+            self._once(case, st, f"ask-{'+'.join(actions)}", "warning",
+                       f"{reason}: would stop, set {what} and resume, but restarts of this run are not allowed "
+                       f"(Setup > Run settings > Cooling mode)")
+            return
+        if self.cfg.dry_run:
+            self._once(case, st, f"dry-{'+'.join(actions)}", "info",
+                       f"dry run: {reason}: would stop, set {what} and resume")
+            return
+        s_ = self.effects.status(case)
+        a = co.Action(aid, actions, c.time, reason, "stop_sent", now, now, name, command_id=f"cooling-{aid}",
+                      pid=proc.pid, run_id=str(s_.get("run_id", "")) if s_ else "",
+                      changes=[ch.__dict__ for ch in changes], notes=notes)
+        st.actions.append(a)
+        co.save(case, st)                      # the step before its side effect
+        res = self.effects.command(case, a.command_id)
+        if not res.ok:
+            self._fail(case, st, a, f"could not send the stop: {res.message}", restore=False)
+            return
+        self._log(case, st, "info", f"{reason}: stopping PID {proc.pid} to set {what}", c.time)
+
+    # -- advancing an action ---------------------------------------------------------------
+    def _advance(self, case: Path, st: co.State, a: co.Action, proc: SolverProcess | None) -> None:
+        now = self.effects.clock()
+        if a.step == "stop_sent":
+            if a.pid and self.effects.alive(a.pid):
+                if now - a.updated > STOP_RESEND_AFTER and not self._stop_seen(case, a):
+                    a.updated = now
+                    self.effects.command(case, a.command_id)
+                    self._log(case, st, "warning", f"the stop was not found in the command file: sent again")
+                elif now - a.created > STOP_WARN_AFTER:
+                    self._once(case, st, f"slow-{a.id}", "warning",
+                               f"PID {a.pid} still runs {int(now - a.created)} s after the stop: waiting")
+                return
+            self._after_stop(case, st, a)
+            if a.step != "stopped":
+                return
+        if a.step == "stopped":
+            self._edit(case, st, a)
+            if a.step != "edited":
+                return
+        if a.step == "edited":
+            self._resume(case, st, a)
+            return
+        if a.step == "resume_sent":
+            if proc is not None and proc.pid != a.pid:
+                a.step, a.new_pid, a.updated = "resumed", proc.pid, now
+                self._log(case, st, "info", f"resumed as PID {proc.pid}")
+            elif a.resume_at is not None and now - a.resume_at > co.RESUME_TIMEOUT:
+                self._fail(case, st, a, f"the resumed run did not start within {co.RESUME_TIMEOUT:.0f} s")
+            return
+        if a.step == "resumed":
+            s = self.effects.status(case)
+            new_run = s is not None and str(s.get("run_id", "")) not in ("", a.run_id)
+            steps = s.get("steps_done") if s else None
+            if new_run and isinstance(steps, (int, float)) and steps >= co.CONFIRM_STEPS:
+                self._done(case, st, a, f"resumed run {s.get('run_id')} is past {co.CONFIRM_STEPS} steps")
+            elif proc is None or (a.new_pid and not self.effects.alive(a.new_pid)):
+                self._fail(case, st, a, "the resumed run exited before making "
+                                        f"{co.CONFIRM_STEPS} steps (see {self.cfg.get('files.log')})")
+            elif now - a.updated > CONFIRM_FALLBACK:
+                self._done(case, st, a, f"PID {a.new_pid} has been running for {int(now - a.updated)} s")
+
+    def _stop_seen(self, case: Path, a: co.Action) -> bool:
+        try:
+            if a.command_id in (case / str(self.cfg.get("files.command_file", "gpuFV/commands.jsonl"))).read_text():
+                return True
+        except OSError:
+            pass
+        return any(e.get("type") == "command" and e.get("id") == a.command_id for e in self.effects.last_events(case))
+
+    def _after_stop(self, case: Path, st: co.State, a: co.Action) -> None:
+        finished = [e for e in self.effects.last_events(case) if e.get("type") == "run_finished"]
+        reason = finished[-1].get("reason") if finished else None
+        if reason == "end_time":
+            a.step, a.updated = "cancelled", self.effects.clock()
+            st.phase = "finished"
+            self._log(case, st, "info", "the run reached endTime before the stop: nothing changed")
+            return
+        if reason != "stopped":
+            self._fail(case, st, a, f"gpuFV exited without a clean stop (run_finished: {reason or 'none'}): "
+                                    "controlDict not changed, not resumed", restore=False)
+            return
+        latest = co.latest_time(case)
+        if latest is None or latest[0] < a.sim_time - 1e-12:
+            self._fail(case, st, a, "the stop wrote no time directory: not resumed", restore=False)
+            return
+        why = co.complete_write(case, latest[1], a.trigger_name)
+        if why:
+            self._fail(case, st, a, f"the stop did not write a complete time directory ({why}): not resumed",
+                       restore=False)
+            return
+        a.step, a.stopped_time, a.updated = "stopped", latest[1], self.effects.clock()
+        self._log(case, st, "info", f"stopped; {latest[1]}/ written and complete", latest[0])
+
+    def _edit(self, case: Path, st: co.State, a: co.Action) -> None:
+        now = self.effects.clock()
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+        bdir = case / co.UI_DIR / f"cooling-{stamp}-{a.id}"
+        src = case / "system" / "controlDict"
+        try:
+            bdir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, bdir / "controlDict")
+            a.backup = str(bdir.relative_to(case))
+            cd = co.controldict(case)
+            co.apply_changes(cd, [co.DictChange(**ch) for ch in a.changes])
+            cd.save()
+        except (OSError, DictEditError) as e:
+            self._fail(case, st, a, f"controlDict edit failed: {e}", restore=bool(a.backup))
+            return
+        a.step, a.updated = "edited", now
+        self._record_origin(case, a)
+        what = ", ".join(f"{ch['path']} {ch['new']}" for ch in a.changes)
+        self._log(case, st, "info", f"controlDict: {what} (backup {a.backup}/controlDict)", a.sim_time)
+
+    def _resume(self, case: Path, st: co.State, a: co.Action) -> None:
+        procs = self.effects.procs()
+        other = next((p for k, p in procs.items() if str(k) != str(case.resolve())), None)
+        if other is not None:
+            self._once(case, st, f"gpu-{a.id}", "warning",
+                       f"waiting for the GPU (PID {other.pid}, {other.case}) to resume")
+            return
+        a.step, a.resume_at, a.updated = "resume_sent", self.effects.clock(), self.effects.clock()
+        co.save(case, st)                      # the step before its side effect
+        res = self.effects.start(case)
+        if not res.ok or not res.executed:
+            self._fail(case, st, a, f"resume failed: {res.message}")
+            return
+        self._log(case, st, "info", "resuming with run.sh (same binaries snapshot)")
+
+    def _done(self, case: Path, st: co.State, a: co.Action, why: str) -> None:
+        a.step, a.updated = "done", self.effects.clock()
+        self._set_phase(st)
+        self._log(case, st, "info", f"{' + '.join(a.kinds)} applied: {why}")
+
+    def _fail(self, case: Path, st: co.State, a: co.Action, why: str, restore: bool = True) -> None:
+        a.step, a.error, a.updated = "failed", why, self.effects.clock()
+        st.phase = "failed"
+        if restore and a.backup:
+            try:
+                cur = case / "system" / "controlDict"
+                shutil.copy2(cur, case / a.backup / "controlDict.cooling-edited")
+                shutil.copy2(case / a.backup / "controlDict", cur)
+                why += f"; controlDict restored from {a.backup}/"
+            except OSError as e:
+                why += f"; restoring controlDict FAILED: {e}"
+        a.error = why
+        self._log(case, st, "error", why + ". Cooling mode does not retry: resume by hand (Run > Resume).")
+
+    def _record_origin(self, case: Path, a: co.Action) -> None:
+        p = case / co.UI_DIR / "origin.json"
+        try:
+            meta = json.loads(p.read_text())
+        except (OSError, ValueError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self.effects.clock()))
+        meta.setdefault("edits", [])
+        for ch in a.changes:
+            meta["edits"].append({"file": "system/controlDict", "path": ch["path"], "value": ch["new"],
+                                  "by": "cooling mode", "sim_time": a.sim_time, "at": at, "action": a.id})
+        try:
+            p.write_text(json.dumps(meta, indent=2))
+        except OSError:
+            pass

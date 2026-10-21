@@ -373,11 +373,12 @@ def stop(case: Path, cfg: Config, proc: SolverProcess | None, *, dry_run: bool) 
 
 
 def send_command(case: Path, cfg: Config, command: str, args: dict | None = None, *,
-                 dry_run: bool) -> ActionResult:
-    """Appends one JSON command (schemas/commands.json) to the case's command file."""
+                 dry_run: bool, cid: str | None = None) -> ActionResult:
+    """Appends one JSON command (schemas/commands.json) to the case's command
+    file; cid: the command's id (default ui-<ms>)."""
     rel = str(cfg.get("files.command_file", "gpuFV/commands.jsonl"))
     path = case / rel
-    obj: dict = {"id": f"ui-{int(time.time() * 1000)}", "command": command}
+    obj: dict = {"id": cid or f"ui-{int(time.time() * 1000)}", "command": command}
     if args:
         obj["args"] = args
     line = json.dumps(obj, separators=(",", ":"))

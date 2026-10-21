@@ -24,6 +24,7 @@ from ..adapter.launcher import ActionResult
 from ..adapter.logparse import LogPatterns
 from ..adapter.processes import SolverProcess, process_from_record, processes_by_case
 from ..config import Config
+from .cooling import CoolingWatcher
 from .monitor import MonitorRegistry
 from .runqueue import RunQueue
 
@@ -66,6 +67,7 @@ class AppState:
         self.started = time.time()
         self.git_commit = ""
         self.replay_case: Path | None = None
+        self.cooling = CoolingWatcher(cfg, self.message)
         for w in cfg.warnings + [f"bad log pattern {b}" for b in self.patterns.bad]:
             self.message("warning", w)
 
@@ -193,9 +195,10 @@ class AppState:
         refresh = float(self.cfg.get("server.refresh_seconds", 3.0))
         gpu_every = float(self.cfg.get("server.gpu_poll_seconds", 5.0))
         queue_every = float(self.cfg.get("launch.queue_poll_seconds", 15.0))
+        cooling_every = float(self.cfg.get("cooling.poll_seconds", 20.0))
         await asyncio.to_thread(self.refresh_git)
         await asyncio.to_thread(self.refresh_cases)
-        last_gpu = last_cases = last_queue = 0.0
+        last_gpu = last_cases = last_queue = last_cooling = 0.0
         while True:
             t0 = time.time()
             try:
@@ -208,7 +211,14 @@ class AppState:
                 if t0 - last_cases >= (30.0 if self.clients > 0 else 120.0):
                     last_cases = t0
                     await asyncio.to_thread(self.refresh_cases)
-                if t0 - last_queue >= queue_every and self.queue.auto_start:
+                if t0 - last_cooling >= cooling_every:
+                    # cooling mode: with or without a browser (it stops and resumes runs)
+                    last_cooling = t0
+                    with self.cases_lock:
+                        paths = [c.path for c in self.cases]
+                    await asyncio.to_thread(self.cooling.tick, paths)
+                if t0 - last_queue >= queue_every and self.queue.auto_start and not self.cooling.holds_gpu():
+                    # (a cooling-mode restart keeps the GPU between its stop and its resume)
                     last_queue = t0
                     procs = await asyncio.to_thread(self.refresh_procs)
                     res = self.queue.tick(self.cfg, procs, self.cfg.dry_run)

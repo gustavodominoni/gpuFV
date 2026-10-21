@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 from nicegui import run, ui
 
+from ..adapter import cooling as co
 from ..adapter import geometry as geo
 from ..adapter import meshgen, metalb
 from ..adapter.foamdict import NEW_FILE, FoamDict
@@ -1002,7 +1003,7 @@ class Page:
         est, basis_dt, basis_sps = self._estimate(docs, lo_m, hi_m)
         self.est_box.clear()
         with self.est_box:
-            self._estimates(est, basis_dt, basis_sps, end_time, lo_m, hi_m, regs)
+            self._estimates(est, basis_dt, basis_sps, end_time, lo_m, hi_m, regs, docs)
         checks = geo.beam_checks(lo_m, hi_m, d.n, d.g, plates_m, beam, end_time, src_lo_m=bm.lo_m,
                                  src_hi_m=bm.hi_m)
         checks += geo.metal_checks(lo_m, hi_m, d.n, d.g, [(k, lo, hi) for k, lo, hi, _ in regs],
@@ -1049,8 +1050,14 @@ class Page:
         return est, dtm.basis, basis_sps
 
     def _estimates(self, est: geo.Estimate, basis_dt: str, basis_sps: str, end_time: float | None,
-                   lo_m: list[float], hi_m: list[float], regs: list) -> None:
+                   lo_m: list[float], hi_m: list[float], regs: list, docs: dict) -> None:
         d, bm, sf = self.d, self.bm, self.sf
+        cool = co.load(self.ctx.case)
+        cooled = None
+        if cool is not None and cool.enabled and end_time:
+            # cooling mode on for this case: the laser-off time of this draft (its z extent, pending MELTING edits)
+            melt = {k: _pending_float(self.ctx, docs, "system/fvSolution", f"MELTING/{k}") for k in co.MELTING_KEYS}
+            cooled = co.cooled_steps(cool, co.laser_off(melt, end_time, (lo_m[2], hi_m[2])), end_time, est.dt)
         counts = self._counts(lo_m, hi_m, regs)
         two = any(k == "B" for k, *_ in regs)
         n_a, n_b = geo.metal_split(counts) if counts is not None else (0, 0)
@@ -1079,6 +1086,12 @@ class Page:
             steps_src = end_time / est.dt_src if est.dt_src > 0 else math.nan
             rows.append(("Steps to endTime", f"≈ {steps:,.0f} (this case ≈ {steps_src:,.0f}; endTime "
                          f"{end_time * 1e3:.4g} ms)"))
+            cool_tip = ""
+            if cooled is not None:
+                cool_tip = (f"cooling mode is on for this case: Δt {co.fmt(cool.settings.max_delta_t)} s from about "
+                            f"t = {cooled[1] * 1e3:.4g} ms (laser off + expected solidification), "
+                            f"{co.restarts(cool.settings)} restart(s) of ≈ {co.RESTART_SECONDS:.0f} s")
+                rows.append(("Steps with cooling mode", f"≈ {cooled[0]:,.0f} ({cooled[0] / steps:.0%})", cool_tip))
             if est.s_per_step:
                 sps = est.s_per_step * factor
                 run_s = steps * sps
@@ -1096,6 +1109,10 @@ class Page:
                 rows.append(("Run time to endTime", f"≈ {fdur(run_s)} (this case ≈ {fdur(src_s)})"
                              + (f", incl. × {factor:g} for metal B" if factor != 1.0 else ""),
                              "steps × time per step; the time step varies during a run, so this is a rough guide"))
+                if cooled is not None:
+                    rows.append(("Run time with cooling mode",
+                                 f"≈ {fdur(cooled[0] * sps + co.restarts(cool.settings) * co.RESTART_SECONDS)}",
+                                 cool_tip + "; the same time per step (fewer epsilon iterations make it lower)"))
         rows.append(("Cost per simulated ms", f"≈ {est.cost_ratio:.3g}× this case",
                      "cells ratio × time-step ratio"))
         kv(rows)

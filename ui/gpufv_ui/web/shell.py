@@ -16,6 +16,7 @@ from nicegui import run, ui
 import nicegui
 
 from .. import __version__
+from ..adapter import cooling as co
 from ..adapter.fields import structured_grid
 from ..adapter.logparse import read_tail_lines
 from ..config import RUNTIME_DIR
@@ -379,6 +380,21 @@ class Shell:
             kv([("End time", f"{fnum(info.end_time)} s"), ("Write interval", f"{fnum(info.write_interval)} s"),
                 ("Written times", f"{len(info.times)} (latest {info.times[-1][1] if info.times else DASH} s)"),
                 ("Start from", info.start_from or DASH)])
+            cool = co.load(info.path)
+            if cool is not None and (cool.enabled or cool.actions):
+                ui.html('<div class="gf-props-sec">Cooling mode</div>', sanitize=False)
+                rows = [("State", ("on" if cool.enabled else "off")
+                         + ("" if cool.allow_restart or not cool.enabled else " (watch only: no restarts)")),
+                        ("Phase", co.PHASES.get(cool.phase, cool.phase)),
+                        ("Laser off", f"{fnum(cool.t_off)} s" if cool.t_off is not None else cool.t_off_rule or DASH)]
+                if cool.solid_since is not None:
+                    rows.append(("Solid since", f"{fnum(cool.solid_since)} s"))
+                for a in cool.actions[-4:]:
+                    rows.append((f"t {fnum(a.sim_time)} s", f"{' + '.join(a.kinds)}: {a.step}"
+                                 + (f" ({a.error})" if a.error else "")))
+                if cool.note:
+                    rows.append(("Latest", cool.note))
+                kv(rows)
             g = structured_grid(info.path)
             if g is not None:
                 ui.html('<div class="gf-props-sec">Mesh</div>', sanitize=False)
@@ -412,7 +428,13 @@ class Shell:
                          f'<b>{fnum(st.recent_s_per_step, 3)}</b>&nbsp;s/step&nbsp;(avg {fnum(st.avg_s_per_step, 3)})'
                          f'</span>')
             if info and info.status.state in ("running", "replay"):
-                cells.append(f'<span class="cell">ETA <b>{fdur(st.eta_s)}</b>&nbsp;→ {fclock(st.finish_at)}</span>')
+                tip = (f' title="{esc(st.eta_note)}; without it {fdur(st.eta_plain_s)}"' if st.eta_note else "")
+                cells.append(f'<span class="cell"{tip}>ETA <b>{fdur(st.eta_s)}</b>&nbsp;→ {fclock(st.finish_at)}'
+                             f'{"&nbsp;❄" if st.eta_note else ""}</span>')
+            if st.cooling_phase:
+                cls = {"failed": "st-crit", "solid": "st-ok", "cooling": "st-ok"}.get(st.cooling_phase, "")
+                cells.append(f'<span class="cell {cls}" title="{esc(st.cooling_note or "cooling mode")}">'
+                             f'cooling: {esc(co.PHASES.get(st.cooling_phase, st.cooling_phase))}</span>')
         g = ctx.state.gpu[-1] if ctx.state.gpu else None
         if g is not None and g.ok:
             mem = f"{(g.mem_used or 0) / 1024:.1f}/{(g.mem_total or 0) / 1024:.1f} GiB"

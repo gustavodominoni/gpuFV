@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import math
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -207,7 +207,9 @@ def diff_html(diff: str) -> str:
 
 
 async def confirm(title: str, message: str, *, ok_label: str = "OK", danger: bool = False,
-                  details: list[str] | None = None, html_body: str | None = None) -> bool:
+                  details: list[str] | None = None, html_body: str | None = None,
+                  extra: Callable[[], None] | None = None) -> bool:
+    """extra: builds more widgets in the body (the caller reads their values after OK)."""
     with ui.dialog() as dlg, ui.card().classes("gf-dialog"):
         with ui.element("div").classes("gf-dialog-head"):
             ui.icon("warning" if danger else "help_outline").classes("st-crit" if danger else "st-run")
@@ -216,6 +218,8 @@ async def confirm(title: str, message: str, *, ok_label: str = "OK", danger: boo
             ui.label(message).classes("gf-note").style("white-space:pre-wrap")
             if html_body:
                 ui.html(html_body, sanitize=False)
+            if extra is not None:
+                extra()
             if details:
                 ui.label("Equivalent terminal command:").classes("gf-muted")
                 code_block(details)

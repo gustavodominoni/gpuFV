@@ -16,6 +16,7 @@ from ..adapter import launcher as la
 from ..adapter.cases import unsupported_files
 from ..adapter.fields import time_dirs
 from ..adapter.foamdict import DELETE_FILE, NEW_FILE, DictEditError
+from . import cooling_ui
 from .common import button, code_block, confirm, dialog_frame, diff_html, text_input, win_path
 from .context import Ctx
 
@@ -35,15 +36,28 @@ async def start(ctx: Ctx, resume: bool = False) -> None:
         return
     _, human = la.launch_commands(ctx.case, ctx.cfg)
     why = la.check_can_start(ctx.case, ctx.cfg, ctx.state.procs)
+    held = sorted(ctx.state.cooling.held - {str(ctx.case)})
+    if not why and held:
+        why = f"cooling mode is restarting {Path(held[0]).name} (stopped, about to resume): wait a minute"
     if why:
         ui.notify(f"Cannot {'resume' if resume else 'start'}: {why}", type="warning", multi_line=True)
         return
     verb = "Resume" if resume else "Start"
     warn = "".join(f"\n\nWarning: {w}" for w in unsupported_files(ctx.case, ctx.cfg))
+    cool: dict = {}
+    case = ctx.case
     if not await confirm(f"{verb} run", f"{verb} {ctx.case.name} on the GPU, detached (it keeps running when the UI "
                          f"closes). It continues from the latest written time.{warn}{_dry_tag(ctx)}",
-                         ok_label=verb, details=human):
+                         ok_label=verb, details=human, extra=lambda: cooling_ui.start_panel(case, ctx.cfg, cool)):
         return
+    if not ctx.cfg.dry_run:
+        try:
+            line = cooling_ui.apply_start_choice(case, cool)
+        except OSError as e:
+            line = ""
+            ui.notify(f"Cooling mode not saved: {e}", type="warning")
+        if line:
+            ctx.log("info", line)
     res = await run.io_bound(la.start, ctx.case, ctx.cfg, dry_run=ctx.cfg.dry_run, resume=resume)
     _report(ctx, res)
 
