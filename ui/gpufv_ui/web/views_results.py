@@ -13,7 +13,7 @@ from nicegui import run, ui
 
 from ..adapter.fields import (FieldFormatError, nearest_index, read_field, scalar_fields_in, slice_plane,
                               structured_grid, time_dirs)
-from ..adapter import timeplot
+from ..adapter import timeplot, vectors
 from ..adapter.foamdict import FoamDict
 from ..adapter.meltpool import MeltCache, MeltMetrics
 from ..config import expand
@@ -284,23 +284,6 @@ def _depth_bar(dom: tuple[float, float], rng: tuple[float, float], pos: float) -
             f"<div class='pos' style='left:{pct(pos):.2f}%'></div></div>")
 
 
-def vector_fields_in(time_dir: Path) -> list[str]:
-    """volVectorField files of a time directory (header sniffed)."""
-    out = []
-    try:
-        names = sorted(e.name for e in time_dir.iterdir() if e.is_file() and not e.name.endswith(".gz"))
-    except OSError:
-        return out
-    for n in names:
-        try:
-            with open(time_dir / n, "rb") as f:
-                if b"volVectorField" in f.read(1024):
-                    out.append(n)
-        except OSError:
-            pass
-    return out
-
-
 def _n_in(centres: np.ndarray, rng: list[float]) -> int:
     lo, hi = min(rng), max(rng)
     tol = 1e-9 * max(1.0, abs(hi - lo))
@@ -493,7 +476,7 @@ def preview(ctx: Ctx) -> None:
     def refresh_fields() -> None:
         fl = fields_for(t_sel.value)
         f_sel.set_options(fl, value=p.get("pv_field") if p.get("pv_field") in fl else (fl[0] if fl else None))
-        vl = vector_fields_in(case / t_sel.value)
+        vl = vectors.vector_choices(case / t_sel.value)
         gl_vec.set_options(vl, value=p.get("pv_gl_vec") if p.get("pv_gl_vec") in vl else
                            ("U" if "U" in vl else (vl[0] if vl else None)))
         gl_vec.set_visibility(bool(vl))
@@ -854,14 +837,7 @@ def preview(ctx: Ctx) -> None:
                  pv_gl_stride=int(gl_stride.value) if gl_stride.value else None, pv_gl_scale=float(gl_scale.value))
         if gl_sw.value and gl_vec.value:
             try:
-                vfd = await run.io_bound(read_cached, case / t_sel.value / gl_vec.value)
-                vv = np.asarray(vfd.values, float)
-                if vv.ndim != 2 or vv.shape[1] != 3:
-                    raise ValueError(f"{gl_vec.value} is not a vector field")
-                if vv.shape[0] != g.n_cells:
-                    vv = np.broadcast_to(vv[:1], (g.n_cells, 3)) if vfd.uniform else vv
-                if vv.shape[0] != g.n_cells:
-                    raise ValueError(f"{gl_vec.value}: {vv.shape[0]} values for {g.n_cells} cells")
+                vv = await run.io_bound(vectors.read_vector, case / t_sel.value, gl_vec.value, g.n_cells, read_cached)
                 ca, cb = charts.glyph_components(pl)
                 ga = None
                 if gl_phase.value != "all":
@@ -872,9 +848,12 @@ def preview(ctx: Ctx) -> None:
                                          color="#ffffff" if ctx.dark else "#111111",
                                          outline="rgba(0,0,0,0.75)" if ctx.dark else "rgba(255,255,255,0.85)")
                 opts["series"].extend(gs.series)
-                gl_note.text = (f"{gs.n} arrows, every {gs.stride} cells; max {gs.vmax:.4g} m/s; "
-                                f"1 m/s = {gs.length:.3g} {unit}, capped at 1.6 spacings "
-                                f"(in-plane {gl_vec.value}).")
+                vu = vectors.unit(gl_vec.value) or "unit"
+                gl_note.text = (f"{gs.n} arrows, every {gs.stride} cells; max {gs.vmax:.4g} {vu}; "
+                                f"1 {vu} = {gs.length:.3g} {unit}, capped at 1.6 spacings "
+                                f"(in-plane {gl_vec.value})."
+                                + (" gradT points towards hotter metal; the heat flows the other way."
+                                   if gl_vec.value == "gradT" else ""))
             except (OSError, FieldFormatError, ValueError, IndexError) as e:
                 gl_note.text = f"Arrows not available: {e}"
         last.update(geo={"xs": [float(x) for x in hx], "ys": [float(y) for y in vy], "xe": [float(x) for x in he],

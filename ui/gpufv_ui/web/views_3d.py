@@ -21,6 +21,7 @@ from fastapi.responses import Response
 from nicegui import app, run, ui
 
 from ..adapter import streamlines as stl
+from ..adapter import vectors
 from ..adapter import volume as vo
 from ..adapter.fields import FieldFormatError, read_field, scalar_fields_in, structured_grid, time_dirs
 from . import charts
@@ -43,21 +44,6 @@ SEEDS = {"beam": "Near the beam (± 0.5 mm)", "fast": "Fastest cells (whole phas
          "selection": "Selection box (Field preview)", "uniform": "Uniform random"}
 
 
-def vector_fields_in(time_dir: Path) -> list[str]:
-    """volVectorField files of a time directory (header sniffed)."""
-    out = []
-    try:
-        names = sorted(e.name for e in time_dir.iterdir() if e.is_file())
-    except OSError:
-        return out
-    for n in names:
-        try:
-            with open(time_dir / n, "rb") as f:
-                if b"volVectorField" in f.read(1024):
-                    out.append(n)
-        except OSError:
-            pass
-    return out
 LINE_KEYS = {"domain": "Domain", "plates": "Plates", "selection": "Selection", "slice": "Slice", "beam": "Beam"}
 
 
@@ -721,18 +707,14 @@ def view3d(ctx: Ctx) -> None:
 
     # -- streamlines ---------------------------------------------------------------------------
     def refresh_vectors() -> None:
-        vl = vector_fields_in(case / t_sel.value)
+        vl = vectors.vector_choices(case / t_sel.value)
         s_vec.set_options(vl, value=p.get("v3_s_vec") if p.get("v3_s_vec") in vl else ("U" if "U" in vl else
                                                                                         (vl[0] if vl else None)))
 
     def build_streams(tname: str, vec: str, mode: str, n: int, phase: str, colour_field: str | None,
                       crange: tuple[float, float] | None):
         t0 = time.perf_counter()
-        U = read_field(case / tname / vec).values
-        if U.ndim != 2 or U.shape[1] != 3:
-            raise ValueError(f"{vec} is not a vector field")
-        if U.shape[0] != g.n_cells:
-            U = np.broadcast_to(U.reshape(-1, 3)[:1], (g.n_cells, 3)).copy()      # uniform
+        U = np.array(vectors.read_vector(case / tname, vec, g.n_cells))
         alpha = None
         try:
             alpha = read_field(case / tname / "alpha.phase1").scalar(g.n_cells)
@@ -809,12 +791,16 @@ def view3d(ctx: Ctx) -> None:
             return
         s_state["on"] = True
         push_opts()
-        unit = state.get("unit", "") if by_field else "m/s"
+        vu = vectors.unit(s_vec.value) or "unit"
+        unit = state.get("unit", "") if by_field else vu
         stream_bar(L.cmin, L.cmax, unit)
+        flow = s_vec.value == "U"
         s_status.text = (f"{L.n_lines} streamlines of {s_vec.value} at t = {t_sel.value} s ({L.n_points:,} points, "
                          f"{fbytes(L.verts.nbytes)}), traced in {secs:.1f} s, download {r.get('ms', '?')} ms; "
-                         f"max speed along them {L.vmax:.3g} m/s. "
-                         "Instantaneous flow at this written time (pathlines would need U every few µs).")
+                         f"max {'speed' if flow else 'magnitude'} along them {L.vmax:.3g} {vu}. "
+                         + ("Instantaneous flow at this written time (pathlines would need U every few µs)." if flow
+                            else "gradT points towards hotter metal; the heat flows the other way."
+                            if s_vec.value == "gradT" else "Field lines of this vector at this written time."))
 
     def clear_streams() -> None:
         s_state["on"] = False
