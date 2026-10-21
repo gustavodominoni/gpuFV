@@ -84,7 +84,9 @@ void main() {
   if (mode == 1) {
     float u = invOp == 1 ? (mn > 1.0 ? -1.0 : mn) : mx;
     if (u < 0.0) { o = vec4(bg, 1.0); return; }
-    o = vec4(mix(bg, texture(cmap, vec2(u, 0.5)).rgb, max(texture(opac, vec2(u, 0.5)).r, 0.35)), 1.0);
+    // the colour map at full strength (an X-ray / MIP image); the opacity curve only decides which values count
+    // (window, min opacity 0), so the light background no longer washes the colours out
+    o = vec4(texture(cmap, vec2(u, 0.5)).rgb, 1.0);
     return;
   }
   // average: the colour is the mean of the samples the opacity curve shows (a high-opacity region dominates,
