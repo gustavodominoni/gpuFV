@@ -183,7 +183,10 @@ def view3d(ctx: Ctx) -> None:
                             s = ui.slider(min=lo, max=hi, step=step, value=float(p.get(key, val)))\
                                 .props("dense label").tooltip(tip)
                             return s
-                        min_op = sl("Min opacity (low values)", "v3_min", 0.0, 0.3, 0.005, 0.03,
+                        # the opacities hold for a layer 2 cells thick: a 0.1 floor already fogs a pool 20 cells
+                        # across, so the range is small (a value saved with the old 0..0.3 range is capped)
+                        p.update(v3_min=min(float(p.get("v3_min", 0.01)), 0.1))
+                        min_op = sl("Min opacity (low values)", "v3_min", 0.0, 0.1, 0.002, 0.01,
                                     "Opacity of the lowest value: small but not 0, so the outline of the data shows")
                         zero_sw = ui.switch("Min opacity 0", value=bool(p.get("v3_zero"))).props("dense")\
                             .tooltip("Low values fully transparent")
@@ -192,10 +195,13 @@ def view3d(ctx: Ctx) -> None:
                                      "mode it shows the minimum along each ray instead.")
                         max_op = sl("Max opacity (high values)", "v3_max", 0.05, 1.0, 0.01, 0.9,
                                     "Opacity of the highest value")
-                        gamma = sl("Contrast", "v3_gamma", 0.2, 6.0, 0.1, 1.5,
+                        gamma = sl("Contrast", "v3_gamma", 0.2, 6.0, 0.1, 1.0,
                                    "Ramp exponent: higher = only the top of the range stands out")
-                        dens = sl("Density (log)", "v3_dens", -1.5, 1.5, 0.05, 0.0,
-                                  "Scales the opacity per unit length (10^x): thicker or thinner medium")
+                        p.update(v3_dens=min(float(p.get("v3_dens", 0.0)), 1.0))
+                        dens = sl("Density (log)", "v3_dens", -2.0, 1.0, 0.05, 0.0,
+                                  "Scales the opacity per unit length (10^x). At 0 an opacity holds for a layer 2 "
+                                  "cells thick, so a melt pool a few dozen cells across shows solid colour; lower "
+                                  "it to see deeper inside")
                         ui.label("Window (values outside: transparent)").classes("gf-muted").style("font-size:11px")
                         with ui.row().classes("no-wrap").style("gap:4px"):
                             wlo_in = text_input(str(p.get("v3_wlo") or ""), placeholder="low")

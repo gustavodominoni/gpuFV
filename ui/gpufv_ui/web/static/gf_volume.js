@@ -44,7 +44,12 @@ void main() {
   if (tf <= tn) { o = vec4(bg, 1.0); return; }
   float diag = length(bmax); float dt = diag / float(steps);
   float jit = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
-  float ex = dt * density * 10.0 / diag;       // opacity is "per slab 10 % of the box diagonal thick"
+  // Blend: an opacity is "per layer 2 mean cells thick" (cube root of the volume per cell; ParaView's unit
+  // distance is one cell), so a melt pool a few dozen cells across shows solid colour at density 1 whatever the
+  // size of the plate around it (it was 10 % of the box diagonal, which washed small pools out)
+  float hc = pow(bmax.x * bmax.y * bmax.z / (cells.x * cells.y * cells.z), 1.0 / 3.0);
+  float ex = dt * density / (2.0 * hc);
+  float exa = dt * density * 10.0 / diag;      // Average: coverage per slab 10 % of the box diagonal
   vec3 C = vec3(0.0); float A = 0.0; float mx = -1.0; float mn = 2.0; float sum = 0.0; float wsum = 0.0;
   float pu = -1.0; float pg = -1.0;
   for (int k = 0; k < 4096; k++) {
@@ -92,7 +97,7 @@ void main() {
   // average: the colour is the mean of the samples the opacity curve shows (a high-opacity region dominates,
   // the window and "invert" apply); the coverage grows with how much of the ray they fill
   if (wsum <= 0.0) { o = vec4(bg, 1.0); return; }
-  float cov = 1.0 - exp(-3.0 * wsum * ex);
+  float cov = 1.0 - exp(-3.0 * wsum * exa);
   o = vec4(mix(bg, texture(cmap, vec2(sum / wsum, 0.5)).rgb, cov), 1.0);
 }`;
 
@@ -178,7 +183,7 @@ void main() {
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
       this.lbuf = gl.createBuffer(); this.lines = [];
       this.tex = { vol: null, cmap: gl.createTexture(), opac: gl.createTexture(), lut: null };
-      this.opt = { mode: 0, minOp: 0.03, maxOp: 0.9, gamma: 1.5, density: 1, wlo: 0, whi: 1,
+      this.opt = { mode: 0, minOp: 0.01, maxOp: 0.9, gamma: 1.0, density: 1, wlo: 0, whi: 1,
                    stops: ["#000004", "#fcffa4"], show: {} };
       this.cam = { theta: 0.75, phi: 0.5, dist: 1, target: [0, 0, 0] };
       this.L = [1, 1, 1]; this.hdr = null; this.moving = false; this.dirty = false;
