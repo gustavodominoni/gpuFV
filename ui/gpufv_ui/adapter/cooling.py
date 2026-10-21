@@ -43,14 +43,14 @@ CONFIRM_STEPS = 20             # a resumed run that made this many steps counts 
 RESUME_TIMEOUT = 180.0         # seconds for the resumed process to appear
 
 PHASES = {
-    "": "not checked yet",
-    "off": "no cooling phase",
-    "laser_on": "laser on",
-    "liquid": "laser off, still liquid",
-    "solid": "solid, larger time step",
-    "cooling": "cooling, coarse writes",
-    "finished": "finished",
-    "failed": "failed",
+    "": "Not checked yet",
+    "off": "No cooling phase",
+    "laser_on": "Laser on",
+    "liquid": "Laser off, melt pool liquid",
+    "solid": "Solidified, increased time step",
+    "cooling": "Cooling, coarse write interval",
+    "finished": "Finished",
+    "failed": "Failed",
 }
 OPEN_STEPS = ("stop_sent", "stopped", "edited", "resume_sent", "resumed")
 GPU_HELD = ("stop_sent", "stopped", "edited", "resume_sent")   # the queue must not take the GPU
@@ -137,26 +137,26 @@ def laser_off(melting: dict[str, float | None], end_time: float | None,
     out = LaserOff(None, "", t_ramp, t_leave, end_time, v, a)
     if not cands:
         missing = [k for k in ("HS_Q", "tshift", "Q_ramp_rate") if melting.get(k) is None]
-        out.rule = (f"MELTING has no {', '.join(missing)}" if missing else
-                    "the power never ramps down (Q_ramp_rate <= 0) and the beam does not leave the domain")
+        out.rule = (f"MELTING does not define {', '.join(missing)}" if missing else
+                    "the power is never ramped down (Q_ramp_rate ≤ 0) and the beam does not exit the domain")
         return out
     t_off, which = min(cands)
     if end_time is not None and t_off >= end_time:
-        out.rule = (f"the laser is on until endTime: off at {fmt(t_off)} s (tshift {fmt(tshift)} s) "
-                    f">= endTime {fmt(end_time)} s" if tshift is not None else
-                    f"the laser is on until endTime (off at {fmt(t_off)} s)")
+        out.rule = (f"the laser remains on until endTime: switch-off at {fmt(t_off)} s (tshift {fmt(tshift)} s) "
+                    f"≥ endTime {fmt(end_time)} s" if tshift is not None else
+                    f"the laser remains on until endTime (switch-off at {fmt(t_off)} s)")
         return out
     out.t_off = t_off
     if which == "power":
         if q is not None and q <= 0:
-            out.rule = "HS_Q is 0: no laser"
+            out.rule = "HS_Q is 0: no laser power"
         elif rate is not None and q is not None and q / rate <= 1e-7:
-            out.rule = f"power cut at tshift {fmt(tshift)} s"
+            out.rule = f"instantaneous cut-off at tshift = {fmt(tshift)} s"
         else:
-            out.rule = f"power ramp ends: tshift {fmt(tshift)} s + HS_Q/Q_ramp_rate {fmt(q / rate)} s"
+            out.rule = f"end of power ramp: tshift {fmt(tshift)} s + HS_Q/Q_ramp_rate {fmt(q / rate)} s"
     else:
-        out.rule = (f"the beam leaves the domain: z = HS_lg + HS_velocity t passes "
-                    f"{'z max' if (v or 0) > 0 else 'z min'} by {margin_a:g} HS_a")
+        out.rule = (f"beam exits the domain: z = HS_lg + HS_velocity·t passes "
+                    f"{'z max' if (v or 0) > 0 else 'z min'} by {margin_a:g}·HS_a")
     return out
 
 

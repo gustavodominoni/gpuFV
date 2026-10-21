@@ -36,7 +36,7 @@ def test_laser_off_beam_leaves_first():
     # an 8 mm domain: the beam (from z = 2 mm at 66.7 mm/s) is 3 HS_a past z max at (8.9 - 2) / 66.7 s
     lo = co.laser_off(MELT | {"tshift": 0.5}, 0.8, (0.0, 0.008))
     assert lo.t_off == pytest.approx((0.008 + 3 * 0.3e-3 - 0.002) / 0.06666667)
-    assert "leaves" in lo.rule
+    assert "exits" in lo.rule
     # backwards travel leaves through z min
     lo = co.laser_off(MELT | {"tshift": 0.5, "HS_velocity": -0.1, "HS_lg": 0.004}, 0.8, (0.0, 0.008))
     assert lo.t_off == pytest.approx((0.004 + 0.0009) / 0.1)
@@ -46,7 +46,7 @@ def test_laser_off_none_when_on_until_end():
     lo = co.laser_off(MELT | {"tshift": 0.8}, 0.8, (0.0, 0.1))
     assert lo.t_off is None and "endTime" in lo.rule
     lo = co.laser_off(MELT | {"Q_ramp_rate": 0.0, "HS_velocity": 0.0}, 0.8, (0.0, 0.1))
-    assert lo.t_off is None and "never ramps down" in lo.rule
+    assert lo.t_off is None and "never ramped down" in lo.rule
     assert co.laser_off({}, 0.8, None).t_off is None
 
 

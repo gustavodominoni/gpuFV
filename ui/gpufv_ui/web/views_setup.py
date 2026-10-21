@@ -338,7 +338,7 @@ def run_settings(ctx: Ctx) -> None:
                             ctx.env_overrides.pop(name, None)
                     cb.on_value_change(upd)
                     inp.on_value_change(upd)
-        with group("Cooling mode (faster cooling phase)", "ac_unit"):
+        with group("Cooling mode (accelerated cooling phase)", "ac_unit"):
             # only .gpufv-ui/cooling.json is written: allowed while the case runs
             cooling_ui.cooling_group(ctx.case, ctx.cfg, ctx.proc is not None,
                                      readonly_reason(ctx.case, ctx.cfg), ctx.log)

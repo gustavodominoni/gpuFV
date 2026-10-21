@@ -383,17 +383,18 @@ class Shell:
             cool = co.load(info.path)
             if cool is not None and (cool.enabled or cool.actions):
                 ui.html('<div class="gf-props-sec">Cooling mode</div>', sanitize=False)
-                rows = [("State", ("on" if cool.enabled else "off")
-                         + ("" if cool.allow_restart or not cool.enabled else " (watch only: no restarts)")),
+                rows = [("State", ("Enabled" if cool.enabled else "Disabled")
+                         + ("" if cool.allow_restart or not cool.enabled else " (monitoring only, no restarts)")),
                         ("Phase", co.PHASES.get(cool.phase, cool.phase)),
-                        ("Laser off", f"{fnum(cool.t_off)} s" if cool.t_off is not None else cool.t_off_rule or DASH)]
+                        ("Laser switch-off", f"{fnum(cool.t_off)} s" if cool.t_off is not None
+                         else cool.t_off_rule or DASH)]
                 if cool.solid_since is not None:
-                    rows.append(("Solid since", f"{fnum(cool.solid_since)} s"))
+                    rows.append(("Solidified at", f"{fnum(cool.solid_since)} s"))
                 for a in cool.actions[-4:]:
                     rows.append((f"t {fnum(a.sim_time)} s", f"{' + '.join(a.kinds)}: {a.step}"
                                  + (f" ({a.error})" if a.error else "")))
                 if cool.note:
-                    rows.append(("Latest", cool.note))
+                    rows.append(("Last event", cool.note))
                 kv(rows)
             g = structured_grid(info.path)
             if g is not None:
@@ -433,8 +434,8 @@ class Shell:
                              f'{"&nbsp;❄" if st.eta_note else ""}</span>')
             if st.cooling_phase:
                 cls = {"failed": "st-crit", "solid": "st-ok", "cooling": "st-ok"}.get(st.cooling_phase, "")
-                cells.append(f'<span class="cell {cls}" title="{esc(st.cooling_note or "cooling mode")}">'
-                             f'cooling: {esc(co.PHASES.get(st.cooling_phase, st.cooling_phase))}</span>')
+                cells.append(f'<span class="cell {cls}" title="{esc(st.cooling_note or "Cooling mode")}">'
+                             f'Cooling mode: {esc(co.PHASES.get(st.cooling_phase, st.cooling_phase))}</span>')
         g = ctx.state.gpu[-1] if ctx.state.gpu else None
         if g is not None and g.ok:
             mem = f"{(g.mem_used or 0) / 1024:.1f}/{(g.mem_total or 0) / 1024:.1f} GiB"
