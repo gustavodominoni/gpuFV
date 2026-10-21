@@ -284,6 +284,23 @@ def _depth_bar(dom: tuple[float, float], rng: tuple[float, float], pos: float) -
             f"<div class='pos' style='left:{pct(pos):.2f}%'></div></div>")
 
 
+def vector_fields_in(time_dir: Path) -> list[str]:
+    """volVectorField files of a time directory (header sniffed)."""
+    out = []
+    try:
+        names = sorted(e.name for e in time_dir.iterdir() if e.is_file() and not e.name.endswith(".gz"))
+    except OSError:
+        return out
+    for n in names:
+        try:
+            with open(time_dir / n, "rb") as f:
+                if b"volVectorField" in f.read(1024):
+                    out.append(n)
+        except OSError:
+            pass
+    return out
+
+
 def _n_in(centres: np.ndarray, rng: list[float]) -> int:
     lo, hi = min(rng), max(rng)
     tol = 1e-9 * max(1.0, abs(hi - lo))
@@ -340,6 +357,24 @@ def preview(ctx: Ctx) -> None:
             zoom_btn = button("Reset zoom", icon="zoom_out_map", tip="Show the whole plane again")
             clear_btn = button("Clear selection", icon="deselect", tip="Remove the selection box")
             hint = ui.label(HINTS[mode_tg.value]).classes("gf-muted").style("font-size:11px")
+        with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
+            gl_sw = ui.switch("Arrows", value=bool(p.get("pv_gl"))).props("dense")\
+                .tooltip("Velocity arrows (in-plane components of a vector field) on the slice")
+            gl_vec = ui.select([], value=None).props("dense outlined options-dense").classes("gf-input")\
+                .style("width:110px").tooltip("Vector field")
+            gl_phase = ui.select({"all": "all phases", "gas": "gas only", "metal": "metal only"},
+                                 value=p.get("pv_gl_phase", "all")).props("dense outlined options-dense")\
+                .classes("gf-input").style("width:130px").tooltip("Phase filter (alpha.phase1 < 0.5 is gas)")
+            ui.label("every").classes("gf-muted")
+            gl_stride = ui.number(value=p.get("pv_gl_stride"), min=1, step=1, format="%d", placeholder="auto")\
+                .props("dense outlined").classes("gf-input").style("width:80px")\
+                .tooltip("Every n-th cell (empty: about 32 arrows along the longer axis)")
+            ui.label("length").classes("gf-muted")
+            gl_scale = ui.slider(min=0.25, max=4, step=0.25, value=float(p.get("pv_gl_scale", 1.0)))\
+                .props("dense label-always").style("width:140px")\
+                .tooltip("Length scale: x1 = a typical arrow (95th percentile of the speeds) fills its spacing; "
+                         "faster ones are capped")
+            gl_note = ui.label("").classes("gf-muted").style("font-size:11px")
         vb_out = ui.element("div").classes("w-full")
         info = ui.label("").classes("gf-muted")
         with ui.row().classes("w-full no-wrap items-stretch").style("gap:6px;min-height:300px"):
@@ -458,6 +493,11 @@ def preview(ctx: Ctx) -> None:
     def refresh_fields() -> None:
         fl = fields_for(t_sel.value)
         f_sel.set_options(fl, value=p.get("pv_field") if p.get("pv_field") in fl else (fl[0] if fl else None))
+        vl = vector_fields_in(case / t_sel.value)
+        gl_vec.set_options(vl, value=p.get("pv_gl_vec") if p.get("pv_gl_vec") in vl else
+                           ("U" if "U" in vl else (vl[0] if vl else None)))
+        gl_vec.set_visibility(bool(vl))
+        gl_sw.set_visibility(bool(vl))
 
     gen = [0]
 
@@ -809,6 +849,34 @@ def preview(ctx: Ctx) -> None:
                                       field=field, grid_px=(gw, gh), x_edges=list(he), y_edges=list(ve), zoom=zoom,
                                       select=select, outline=outline, outline_solid=solid, marker=marker,
                                       marker_solid=marker_solid, beam=pl != "xy")
+        gl_note.text = ""
+        p.update(pv_gl=bool(gl_sw.value), pv_gl_vec=gl_vec.value, pv_gl_phase=gl_phase.value,
+                 pv_gl_stride=int(gl_stride.value) if gl_stride.value else None, pv_gl_scale=float(gl_scale.value))
+        if gl_sw.value and gl_vec.value:
+            try:
+                vfd = await run.io_bound(read_cached, case / t_sel.value / gl_vec.value)
+                vv = np.asarray(vfd.values, float)
+                if vv.ndim != 2 or vv.shape[1] != 3:
+                    raise ValueError(f"{gl_vec.value} is not a vector field")
+                if vv.shape[0] != g.n_cells:
+                    vv = np.broadcast_to(vv[:1], (g.n_cells, 3)) if vfd.uniform else vv
+                if vv.shape[0] != g.n_cells:
+                    raise ValueError(f"{gl_vec.value}: {vv.shape[0]} values for {g.n_cells} cells")
+                ca, cb = charts.glyph_components(pl)
+                ga = None
+                if gl_phase.value != "all":
+                    ga = (await run.io_bound(read_cached, case / t_sel.value / "alpha.phase1")).scalar(g.n_cells)
+                gs = charts.glyph_series(hx, vy, slice_plane(g, vv[:, ca], pl, idx), slice_plane(g, vv[:, cb], pl, idx),
+                                         alpha=None if ga is None else slice_plane(g, ga, pl, idx),
+                                         phase=gl_phase.value, stride=p["pv_gl_stride"], scale=p["pv_gl_scale"],
+                                         color="#ffffff" if ctx.dark else "#111111",
+                                         outline="rgba(0,0,0,0.75)" if ctx.dark else "rgba(255,255,255,0.85)")
+                opts["series"].extend(gs.series)
+                gl_note.text = (f"{gs.n} arrows, every {gs.stride} cells; max {gs.vmax:.4g} m/s; "
+                                f"1 m/s = {gs.length:.3g} {unit}, capped at 1.6 spacings "
+                                f"(in-plane {gl_vec.value}).")
+            except (OSError, FieldFormatError, ValueError, IndexError) as e:
+                gl_note.text = f"Arrows not available: {e}"
         last.update(geo={"xs": [float(x) for x in hx], "ys": [float(y) for y in vy], "xe": [float(x) for x in he],
                          "ye": [float(y) for y in ve]})
         wlo, whi = charts.data_range(vals)
@@ -927,6 +995,9 @@ def preview(ctx: Ctx) -> None:
     f_sel.on_value_change(on_field)
     pl_sel.on_value_change(on_plane)
     cm_sel.on_value_change(lambda _: None if quiet[0] else redraw())
+    for _w in (gl_sw, gl_vec, gl_phase, gl_stride):
+        _w.on_value_change(lambda _: None if quiet[0] else redraw())
+    gl_scale.on("change", lambda _: None if quiet[0] else redraw())           # on release, not while dragging
     slider.on("change", lambda _: redraw())
     vmin_in.on("keydown.enter", apply_inputs)
     vmax_in.on("keydown.enter", apply_inputs)

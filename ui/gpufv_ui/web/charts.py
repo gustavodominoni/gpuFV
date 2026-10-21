@@ -446,3 +446,91 @@ def zoom_from_event(args: Any, prev: dict[str, list[float]] | None) -> dict[str,
         key = "y" if "dzy" in str(it.get("dataZoomId", "")) else "x"
         out[key] = [float(it["start"]), float(it["end"])]
     return out
+
+
+# -- velocity arrows (ParaView "Glyph") on the 2-D slice: pure, unit-tested ----------------------------------
+GLYPH_GAS = 0.5            # alpha.phase1 below this: gas (the arrows' phase filter)
+GLYPH_PHASES = ("all", "gas", "metal")
+GLYPH_TARGET = 22          # arrows along the longer axis by default
+GLYPH_MIN_FRAC = 0.03      # no arrow below this share of the largest speed (else a sea of bare heads)
+GLYPH_COMPONENTS = {"xy": (0, 1), "zy": (2, 1), "zx": (2, 0)}      # in-plane (horizontal, vertical) vector components
+
+
+def glyph_components(plane: str) -> tuple[int, int]:
+    """Indices of the vector components drawn on the horizontal / vertical axis of a plane."""
+    return GLYPH_COMPONENTS[plane]
+
+
+def glyph_stride(n_h: int, n_v: int, target: int = GLYPH_TARGET) -> int:
+    """Every n-th cell so that about `target` arrows lie along the longer axis."""
+    return max(1, int(np.ceil(max(int(n_h), int(n_v), 1) / max(1, target))))
+
+
+@dataclass
+class Glyphs:
+    series: list[dict[str, Any]]
+    n: int                  # arrows drawn
+    stride: int
+    vmax: float             # largest in-plane speed among the drawn arrows (field units)
+    length: float           # arrow length per unit speed (axis units), i.e. the longest arrow = vmax * length
+
+
+def glyph_series(xs: Any, ys: Any, uh: Any, uv: Any, *, alpha: Any = None, phase: str = "all",
+                 stride: int | None = None, scale: float = 1.0, color: str = "#ffffff",
+                 outline: str = "rgba(0,0,0,0.75)", cell: tuple[float, float] | None = None) -> Glyphs:
+    """Arrows for an in-plane vector on a slice. xs / ys: cell centres (axis units, mm; true centres, so graded
+    meshes work); uh / uv: the in-plane components, shape (len(ys), len(xs)) (rows along ys); alpha: alpha.phase1 on the
+    same grid for the phase filter ('gas' alpha < 0.5, 'metal' alpha >= 0.5; ignored without alpha).
+
+    The arrows are drawn in the axes' own data space (tail at the cell centre, head at centre + u * length): the
+    sign of each component follows the axis, so with an inverted y axis (drawn downwards) a positive v-component
+    points down on screen and a negative one points up. Length: an arrow at the 95th percentile of the drawn
+    speeds spans 0.9 of the arrow spacing (stride x median cell, or `cell`), longer ones are capped at 1.6 spacings,
+    all times `scale` (1 = auto); cells below 3 % of the largest speed get no arrow. stride: every n-th cell
+    (default: ~22 along the longer axis). Two silent `lines` series (dark outline below, `color` above) with arrow heads."""
+    xs, ys = np.asarray(xs, float), np.asarray(ys, float)
+    uh, uv = np.asarray(uh, float), np.asarray(uv, float)
+    if uh.shape != (ys.size, xs.size) or uv.shape != uh.shape:
+        raise ValueError(f"glyphs: components {uh.shape} / {uv.shape} do not fit {ys.size} x {xs.size} cells")
+    if phase not in GLYPH_PHASES:
+        raise ValueError(f"glyphs: phase must be one of {GLYPH_PHASES}")
+    st = int(stride) if stride else glyph_stride(xs.size, ys.size)
+    st = max(1, st)
+    keep = np.isfinite(uh) & np.isfinite(uv)
+    if alpha is not None and phase != "all":
+        a = np.asarray(alpha, float)
+        if a.shape != uh.shape:
+            raise ValueError(f"glyphs: alpha {a.shape} does not fit {uh.shape}")
+        keep &= (a < GLYPH_GAS) if phase == "gas" else (a >= GLYPH_GAS)
+    jj = np.arange(st // 2, ys.size, st)
+    ii = np.arange(st // 2, xs.size, st)
+    sel = np.zeros_like(keep)
+    sel[np.ix_(jj, ii)] = True
+    sel &= keep
+    speed = np.hypot(uh, uv)
+    vmax = float(speed[keep].max()) if keep.any() else 0.0        # the scale uses every cell of the phase, not the stride
+    if cell is None:
+        dh = float(np.median(np.abs(np.diff(xs)))) if xs.size > 1 else 1.0
+        dv = float(np.median(np.abs(np.diff(ys)))) if ys.size > 1 else 1.0
+        cell = (dh, dv)
+    unit_cell = 0.5 * (abs(cell[0]) + abs(cell[1])) or 1.0
+    rows, cols = np.nonzero(sel & (speed > GLYPH_MIN_FRAC * vmax) & (speed > 0))     # still cells: no arrow
+    # a typical arrow (95th percentile of the drawn speeds) spans 0.9 of the arrow spacing; a few fast cells
+    # (e.g. one jet cell at 40 m/s) would otherwise shrink every other arrow to a bare head, so they are capped
+    ref = float(np.percentile(speed[rows, cols], 95)) if rows.size else 0.0
+    spacing = st * unit_cell
+    length = (0.9 * spacing / ref) * float(scale) if ref > 0 else 0.0
+    cap = 1.6 * spacing * float(scale)
+    data = []
+    for j, i in zip(rows, cols):
+        dh, dv = uh[j, i] * length, uv[j, i] * length
+        f = min(1.0, cap / (np.hypot(dh, dv) or 1.0))
+        data.append({"coords": [[round(float(xs[i]), 4), round(float(ys[j]), 4)],
+                                [round(float(xs[i] + dh * f), 4), round(float(ys[j] + dv * f), 4)]]})
+    series = []
+    for width, col, head in ((3.4, outline, 8), (1.4, color, 6)):
+        series.append({"type": "lines", "name": "arrows", "coordinateSystem": "cartesian2d", "data": data,
+                       "silent": True, "z": 3, "animation": False, "tooltip": {"show": False}, "clip": True,
+                       "symbol": ["none", "arrow"], "symbolSize": head, "progressive": 0,
+                       "lineStyle": {"width": width, "color": col, "opacity": 1}, "itemStyle": {"color": col}})
+    return Glyphs(series=series, n=len(data), stride=st, vmax=vmax, length=length)
