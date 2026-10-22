@@ -267,9 +267,11 @@ def view3d(ctx: Ctx) -> None:
                             vc_unit = ui.label("").classes("gf-muted").style("font-size:11px")
                         vc_pos = ui.slider(min=0.0, max=1.0, step=0.002, value=0.5).props("dense")\
                             .tooltip("The value across the range of the field")
-                        ui.label("Cut face opacity").classes("gf-muted").style("font-size:11px")
+                        ui.label("Cut face opacity (× the volume's)").classes("gf-muted").style("font-size:11px")
                         vc_a = ui.slider(min=0.0, max=1.0, step=0.05, value=float(vcs.get("a", 1.0)))\
-                            .props("dense label").tooltip("1: solid; 0: no cut face, the removed side only hidden")
+                            .props("dense label").tooltip("The cut face is as opaque as the volume at its value (the "
+                                                          "opacity curve, window, invert and density above), times "
+                                                          "this; 0: no cut face, the removed side only hidden")
                 with ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("filter_alt").style("font-size:14px")
@@ -446,7 +448,14 @@ def view3d(ctx: Ctx) -> None:
                                 .props("dense")\
                                 .tooltip("Time runs continuously (at this speed, a mean write interval per frame) "
                                          "and each picture mixes the two neighbouring writes linearly in time; a cell "
-                                         "hidden in either write shows the nearer one")
+                                         "shown in one write only fades in or out")
+                            pfollow = ui.switch("Follow the beam", value=bool(p.get("v3_follow", True)))\
+                                .props("dense")\
+                                .tooltip("While interpolating, the region around the beam moves with it between the "
+                                         "writes, so the melt pool travels instead of fading out at one place and in "
+                                         "at the next; parts far from the beam are not moved. Stops when the laser "
+                                         "goes off")
+                            pfollow.bind_visibility_from(pint, "value")
                     pctl.set_visibility(False)
         pctl.move(left_slot)
 
@@ -810,6 +819,15 @@ def view3d(ctx: Ctx) -> None:
         x = _fv("preview.beam_x_key")
         return None if x is None else x * scale
 
+    def beam_off() -> float | None:
+        """When the laser goes off [s] (power ramped down or the beam out of the domain; None: on until endTime):
+        interpolated playback stops following the beam there."""
+        from ..adapter.cooling import laser_off_case
+        try:
+            return laser_off_case(case).t_off
+        except Exception:            # unreadable dictionaries: follow the beam to the end
+            return None
+
     def read_masked(tname: str, field: str, hide: bool, thr: dict[str, Any] | None = None):
         """(values, hidden cells or None, note) of one time; hidden: gas (Hide gas) and the cells outside the
         threshold (its conditions read at this time)."""
@@ -1073,6 +1091,7 @@ def view3d(ctx: Ctx) -> None:
                         beam_z=[beam_z(t) for t in names],
                         beam_x=bx if bx is not None and geo.lo[0] <= bx <= geo.hi[0] else 0.5 * (geo.lo[0] + geo.hi[0]),
                         fps=int(pfps.value), loop=bool(ploop.value), interp=bool(pint.value),
+                        follow=bool(pfollow.value), beam_off=beam_off(),
                         kept=kept if thr else None)
         try:
             r = await ui.run_javascript(f"return gfVolume.frames('{cid}', '/gpufv_volume/{tok}', {json.dumps(hdr)})",
@@ -1241,6 +1260,8 @@ def view3d(ctx: Ctx) -> None:
     ui.on("gfv_pick", on_pick)
     pint.on_value_change(lambda e: (p.__setitem__("v3_interp", bool(e.value)),
                                     js(f"gfVolume.interp('{cid}', {str(bool(e.value)).lower()})")))
+    pfollow.on_value_change(lambda e: (p.__setitem__("v3_follow", bool(e.value)),
+                                       js(f"gfVolume.follow('{cid}', {str(bool(e.value)).lower()})")))
 
     def material(key: str) -> float | None:
         from ..adapter.foamdict import FoamDict

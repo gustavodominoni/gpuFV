@@ -16,7 +16,7 @@ void main() { ndc = pos; gl_Position = vec4(pos, 0.0, 1.0); }`;
   const FS = `#version 300 es
 precision highp float; precision highp sampler3D; precision highp sampler2D;
 in vec2 ndc; out vec4 o;
-uniform sampler3D vol; uniform sampler3D vol2; uniform float tmix;
+uniform sampler3D vol; uniform sampler3D vol2; uniform float tmix; uniform vec4 warp; uniform vec2 warpS;
 uniform sampler2D cmap; uniform sampler2D opac; uniform sampler2D lut; uniform sampler2D cmap2;
 uniform mat4 invVP; uniform vec3 bmax; uniform int mode; uniform int steps;
 uniform float nlut; uniform float density; uniform vec3 bg;
@@ -31,15 +31,28 @@ float lk(int row, float f) {
   return mix(texelFetch(lut, ivec2(i, row), 0).r, texelFetch(lut, ivec2(j, row), 0).r, x - float(i));
 }
 // the texture at box point p. While playback interpolates (tmix > 0) the two neighbouring frames are mixed in
-// value (each channel over its mask); where either frame hides the cell, the nearer frame alone
+// value (each channel over its mask) and the mask itself is mixed, so a cell shown in one frame only fades in or
+// out over the interval (a cell hidden in one frame takes the other's value) instead of all of them switching at
+// the midpoint. Following the beam (warpS.x > 0): near the beam the earlier frame is read warp.x behind and the
+// later one warp.y ahead along z (box 0..1; the beam's travel since / until the writes), so the melt pool moves
+// with the beam instead of fading out at one place and in at the next; the shift falls off as a Gaussian around
+// the beam at warp.z (width warpS.x ahead of it in its direction warp.w, warpS.y behind, where the pool trails),
+// so far parts stay put
 vec4 at(vec3 p) {
   vec3 q = vec3(lk(0, p.x), lk(1, p.y), lk(2, p.z));
-  vec4 s = texture(vol, q);
-  if (tmix <= 0.0) return s;
-  vec4 s2 = texture(vol2, q);
-  if (s.g < 0.004 || s2.g < 0.004) return tmix < 0.5 ? s : s2;
+  if (tmix <= 0.0) return texture(vol, q);
+  vec2 z = vec2(q.z);
+  if (warpS.x > 0.0) {
+    float d = p.z - warp.z; float sg = d * warp.w >= 0.0 ? warpS.x : warpS.y;
+    float w = exp(-0.5 * d * d / (sg * sg));
+    z = vec2(lk(2, p.z - warp.x * w), lk(2, p.z + warp.y * w));
+  }
+  vec4 s = texture(vol, vec3(q.xy, z.x)); vec4 s2 = texture(vol2, vec3(q.xy, z.y));
+  bool h = s.g < 0.004; bool h2 = s2.g < 0.004;
+  if (h && h2) return s;
+  vec3 v = h ? s2.rba / s2.g : s.rba / s.g; vec3 v2 = h2 ? v : s2.rba / s2.g;
   float g = mix(s.g, s2.g, tmix);
-  vec3 m = mix(s.rba / s.g, s2.rba / s2.g, tmix) * g;
+  vec3 m = mix(v, v2, tmix) * g;
   return vec4(m.x, g, m.y, m.z);
 }
 // a channel (value 1..255 times the mask) -> its place 0..1 in its range
@@ -142,13 +155,16 @@ void main() {
     if (s.g < 0.004) { pu = -1.0; pc = -1.0; continue; }
     float u = un(s.r, s.g);
     // clip by value (ParaView's Clip by Scalar): the samples on the other side of vcU (of the field, or of the
-    // field in B) are left out; where the ray crosses vcU the cut face is drawn, opaque at vcA = 1, coloured by
-    // the field there
+    // field in B) are left out; where the ray crosses vcU the cut face is drawn, coloured by the field there and
+    // as opaque as the volume is at that value (its opacity curve, window, invert and density: a layer 2 mean
+    // cells thick, as in Blend), times vcA
     if (vcOn == 1) {
       float c = vcCh == 0 ? u : un(s.b, s.g);
-      if (vcA > 0.0 && pc >= 0.0 && s.g > 0.5 && (c - vcU) * (pc - vcU) < 0.0)
-        layer(texture(cmap, vec2(vcCh == 0 ? vcU : u, 0.5)).rgb * shade(normal(p, vcCh, rd), rd), vcA,
-              vcCh == 0 ? vcU : u);
+      if (vcA > 0.0 && pc >= 0.0 && s.g > 0.5 && (c - vcU) * (pc - vcU) < 0.0) {
+        float uf = vcCh == 0 ? vcU : u;
+        float af = vcA * (1.0 - pow(1.0 - min(texture(opac, vec2(uf, 0.5)).r, 0.999), density));
+        if (af > 0.0) layer(texture(cmap, vec2(uf, 0.5)).rgb * shade(normal(p, vcCh, rd), rd), af, uf);
+      }
       pc = s.g > 0.5 ? c : -1.0;
       if ((c - vcU) * vcSide < 0.0) { pu = -1.0; continue; }
     }
@@ -530,6 +546,8 @@ void main() {
       const mix = this.tmix > 0 && this.tex.vol2 ? this.tmix : 0;
       gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_3D, mix ? this.tex.vol2 : this.tex.vol);
       gl.uniform1i(U("vol2"), 5); gl.uniform1f(U("tmix"), mix);
+      const wp = mix && this.warp ? this.warp : [0, 0, 0, 0, 0, 0];
+      gl.uniform4fv(U("warp"), wp.slice(0, 4)); gl.uniform2fv(U("warpS"), wp.slice(4, 6));
       gl.uniformMatrix4fv(U("invVP"), false, invert(VP));
       gl.uniform3fv(U("bmax"), this.L);
       gl.uniform1i(U("mode"), o.mode);
@@ -737,6 +755,7 @@ void main() {
     constructor(v, buf, hdr) {
       this.v = v; this.buf = buf; this.hdr = hdr; this.i = 0; this.timer = null; this.raf = null;
       this.fps = hdr.fps || 5; this.loop = hdr.loop !== false; this.interp = !!hdr.interp;
+      this.follow = hdr.follow !== false;
       const [nx, ny, nz] = hdr.shape; this.size = nx * ny * nz * (hdr.nch || 2); this.n = hdr.times.length;
       this.t = hdr.times[0]; this.slot = [-1, -1];          // the frame in v.tex.vol, in v.tex.vol2
     }
@@ -776,6 +795,17 @@ void main() {
       const h = this.hdr, B = h.beam_z || [], bi = B[i], bj = B[j];
       const near = f < 0.5 ? bi : bj, ok = x => x !== null && x !== undefined;
       const bz = ok(bi) && ok(bj) ? bi + f * (bj - bi) : near;
+      // following the beam: the shifts of the two frames and the width of the region that moves (box 0..1 along
+      // z): at least 3 mm (1 mm ahead) or twice (once) the travel between the writes, so the shift stays monotone.
+      // The beam moves linearly in time and stops at h.beam_off (laser off), after which nothing moves
+      const v = this.v; v.warp = null;
+      if (this.follow && f > 0 && ok(bi) && ok(bj) && bi !== bj) {
+        const T = h.times, off = ok(h.beam_off) ? h.beam_off : Infinity, t = T[i] + f * (T[j] - T[i]);
+        const L = v.L[2], at = s => v.toWorld([h.beam_x, h.lo[1],
+          bi + (bj - bi) * (Math.min(s, off) - T[i]) / (T[j] - T[i])])[2] / L;
+        const zi = at(T[i]), zt = at(t), zj = at(T[j]), a = Math.abs(zj - zi);
+        if (a > 0) v.warp = [zt - zi, zj - zt, zt, Math.sign(zj - zi), Math.max(a, 1 / L), Math.max(2 * a, 3 / L)];
+      }
       const lines = (h.lines || []).slice();
       if (ok(bz)) lines.push({ lo: [h.beam_x, h.lo[1], bz], hi: [h.beam_x, h.hi[1], bz], key: "beam",
         colour: "--gf-beam", fallback: "#eb6834", alpha: 1 });
@@ -830,6 +860,7 @@ void main() {
       const ic = this.el("p"); if (ic) ic.textContent = "play_arrow";
     }
     setFps(f) { this.fps = Math.max(0.5, f); if (this.playing()) { this.pause(); this.play(); } }
+    setFollow(on) { this.follow = !!on; if (this.interp && !this.playing()) this.showTime(this.t); }
     setInterp(on) {
       const was = this.playing(); this.pause();
       this.interp = !!on;
@@ -881,6 +912,7 @@ void main() {
     fps(id, f) { const p = get(id).player; if (p) p.setFps(+f); return true; },
     loop(id, on) { const p = get(id).player; if (p) p.loop = !!on; return true; },
     interp(id, on) { const p = get(id).player; if (p) p.setInterp(on); return true; },
+    follow(id, on) { const p = get(id).player; if (p) p.setFollow(on); return true; },
     stop(id) { const v = get(id); if (v.player) { v.player.pause(); v.player = null; v.tmix = 0; v.draw(); } return true; },
     current(id) { const p = get(id).player; return p ? p.i : -1; },
     state(id) {                        // for checks: the player's time, frame and mix weight

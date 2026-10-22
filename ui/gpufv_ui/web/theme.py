@@ -320,7 +320,8 @@ body { font-family: var(--gf-font); font-size: 12px; color: var(--gf-text); back
   height: 26px; width: 30px; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 .gfp-btn:hover { background: var(--gf-hover); }
 .gfp-btn .q-icon { font-size: 18px; }
-.gf-play .tlabel { font-family: var(--gf-mono); font-size: 12px; min-width: 120px; }
+.gf-play .tlabel { font-family: var(--gf-mono); font-size: 12px; min-width: 120px; flex: none; max-width: 60%;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* one line: the view must not resize while playing */
 
 /* tabs inside panes */
 .gf-tabs { min-height: 26px; background: var(--gf-head2); border-bottom: 1px solid var(--gf-border); }
