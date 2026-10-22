@@ -11,9 +11,9 @@ from pathlib import Path
 import numpy as np
 from nicegui import run, ui
 
-from ..adapter.fields import (FieldFormatError, nearest_index, read_field, scalar_fields_in, slice_plane,
-                              structured_grid, time_dirs)
-from ..adapter import timeplot, vectors
+from ..adapter.fields import (FieldFormatError, field_exists, nearest_index, read_field, scalar_fields_in,
+                              slice_plane, structured_grid, time_dirs)
+from ..adapter import derived, timeplot, vectors
 from ..adapter.foamdict import FoamDict
 from ..adapter.meltpool import MeltCache, MeltMetrics
 from ..config import expand
@@ -426,6 +426,8 @@ def preview(ctx: Ctx) -> None:
 
     def read_cached(path: Path):
         """read_field with a small cache (colour, zoom and selection redraws don't re-read the time)."""
+        if not field_exists(path):           # a derived field of the case's pipeline (cached there)
+            return derived.read_field_any(path, n_cells=g.n_cells)
         try:
             mt = (path if path.exists() else path.with_name(path.name + ".gz")).stat().st_mtime
         except OSError:
@@ -442,7 +444,8 @@ def preview(ctx: Ctx) -> None:
     def fields_for(tname: str) -> list[str]:
         fl = scalar_fields_in(case / tname)
         pref = [f for f in ctx.cfg.get("preview.fields", []) if f in fl]
-        return pref + [f for f in fl if f not in pref]
+        # plus the derived fields of the case's pipeline (Results > Filters & pipeline) available at this time
+        return derived.field_names(case, tname, pref + [f for f in fl if f not in pref])
 
     def beam_position(tname: str) -> dict[str, float | None]:
         d = None
@@ -825,7 +828,7 @@ def preview(ctx: Ctx) -> None:
         # (what is visible above the console); dims were measured before the box was cleared
         s = min(max(bw - 64 - 110 - 24, 200) / lh, max(0.55 * bh, 340) / lv)
         gw, gh = max(160, int(lh * s)), max(120, int(lv * s))
-        u = UNITS.get(field, "")
+        u = derived.unit(field, derived.load(case), UNITS)
         opts = charts.heatmap_options(ctx.dark, list(hx), list(vy), sl.tolist(), x_name=f"{hname} [{unit}]",
                                       y_name=f"{vname} [{unit}]", vmin=vmin, vmax=vmax,
                                       cmap=COLORMAPS[colormap_name(cm_sel.value)], invert_y=invert, unit=u,

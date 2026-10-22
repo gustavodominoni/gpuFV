@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .derived import read_field_any
 from .fields import StructuredGrid, read_field, slice_plane
 
 GAS_ALPHA = 1e-6                 # alpha.phase1 below this: gas (same as web.charts.GAS_ALPHA)
@@ -161,7 +162,7 @@ def one_frame(case: Path, grid: StructuredGrid, field: str, plane: str, index: i
               mask_gas: bool = False) -> np.ndarray:
     """The float32 slice of `field` at time `name`. mask_gas: cells with alpha.phase1 < GAS_ALPHA become NaN
     (ratio fields). Raises OSError / ValueError when a file cannot be read."""
-    vals = read_field(case / name / field).scalar(grid.n_cells)
+    vals = read_field_any(case / name / field, n_cells=grid.n_cells).scalar(grid.n_cells)     # written or derived
     if vals.size != grid.n_cells:
         raise ValueError(f"{field} has {vals.size} values for {grid.n_cells} cells")
     if mask_gas:

@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from ..config import Config
+from .derived import read_field_any
 from .fields import StructuredGrid, read_field
 from .foamdict import FoamDict
 from .materials import to_float
@@ -256,7 +257,7 @@ def time_series(case: Path, field: str, times: Sequence[str], mask: np.ndarray, 
             break
         tp = TimePoint(float(name), name)
         try:
-            v = read_field(case / name / field).scalar(n)
+            v = read_field_any(case / name / field, n_cells=n).scalar(n)        # written or derived
             ex = None
             if exclude_gas:
                 ex = read_field(case / name / metal_f).scalar(n) <= metal_thr

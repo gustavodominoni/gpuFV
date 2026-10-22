@@ -20,11 +20,11 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 from nicegui import app, run, ui
 
+from ..adapter import derived
 from ..adapter import streamlines as stl
 from ..adapter import vectors
 from ..adapter import volume as vo
-from ..adapter.fields import (FieldFormatError, field_exists, read_field, scalar_fields_in, structured_grid,
-                              time_dirs)
+from ..adapter.fields import FieldFormatError, read_field, scalar_fields_in, structured_grid, time_dirs
 from . import charts
 from .common import banner, button, fbytes, group, text_input
 from .context import Ctx
@@ -368,7 +368,8 @@ def view3d(ctx: Ctx) -> None:
     def fields_for(tname: str) -> list[str]:
         fl = scalar_fields_in(case / tname)
         pref = [f for f in ctx.cfg.get("preview.fields", []) if f in fl]
-        return pref + [f for f in fl if f not in pref]
+        # plus the derived fields of the case's pipeline (Results > Filters & pipeline) available at this time
+        return derived.field_names(case, tname, pref + [f for f in fl if f not in pref])
 
     def num(s: Any) -> float | None:
         try:
@@ -500,7 +501,7 @@ def view3d(ctx: Ctx) -> None:
 
     def read_masked(tname: str, field: str, hide: bool):
         """(values, hidden cells or None, note) of one time."""
-        raw = read_field(case / tname / field).scalar(g.n_cells)
+        raw = derived.read_field_any(case / tname / field, n_cells=g.n_cells).scalar(g.n_cells)
         if raw.size != g.n_cells:
             raise ValueError(f"field size {raw.size} differs from the mesh ({g.n_cells} cells)")
         hidden, note = None, ""
@@ -554,7 +555,7 @@ def view3d(ctx: Ctx) -> None:
             return
         state["vrange"] = (vol.vmin, vol.vmax)
         state["log"] = vol.log
-        state["unit"] = UNITS.get(field, "")
+        state["unit"] = derived.unit(field, derived.load(case), UNITS)
         vmin_in.value, vmax_in.value = f"{vol.vmin:.6g}", f"{vol.vmax:.6g}"
         tok = _stash(vol.data)
         hdr = vo.header(vol, flip=flip, lines=overlay_lines(vol, tname))
@@ -647,7 +648,8 @@ def view3d(ctx: Ctx) -> None:
         i0, i1 = tnames.index(pt0.value), tnames.index(pt1.value)
         chosen = tnames[min(i0, i1):max(i0, i1) + 1]
         # times without the field (e.g. 0/ has only the initial fields, no epsilon1) are skipped, not fatal
-        missing = [t for t in chosen if not field_exists(case / t / field)]
+        have = {n for _, n in derived.times_with(case, field)}          # written or derived
+        missing = [t for t in chosen if t not in have]
         chosen = [t for t in chosen if t not in missing]
         if not chosen:
             pstatus.text = f"{field} is not written at any of the chosen times."
@@ -700,7 +702,8 @@ def view3d(ctx: Ctx) -> None:
         except Exception as e:
             pstatus.text = f"Playback failed in the browser: {e}"
             return
-        state.update(loaded=True, player=True, vrange=(geo.vmin, geo.vmax), log=geo.log, unit=UNITS.get(field, ""))
+        state.update(loaded=True, player=True, vrange=(geo.vmin, geo.vmax), log=geo.log,
+                     unit=derived.unit(field, derived.load(case), UNITS))
         vmin_in.value, vmax_in.value = f"{geo.vmin:.6g}", f"{geo.vmax:.6g}"
         push_opts()
         pctl.set_visibility(True)
@@ -750,7 +753,7 @@ def view3d(ctx: Ctx) -> None:
             raise ValueError("no seed cell (phase / box / speed)")
         col = None
         if colour_field:
-            col = read_field(case / tname / colour_field).scalar(g.n_cells)
+            col = derived.read_field_any(case / tname / colour_field, n_cells=g.n_cells).scalar(g.n_cells)
         L = stl.trace(g, U, pts, alpha=alpha, phase=phase, colour=col, crange=crange, scale=scale)
         return L, time.perf_counter() - t0
 
