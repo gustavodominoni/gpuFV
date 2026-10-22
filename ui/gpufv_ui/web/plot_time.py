@@ -41,9 +41,10 @@ def time_chart_options(dark: bool, series: Sequence[tp.Series], units_of: dict[s
 
 def plot_time_panel(ctx: Ctx, *, case: Path, grid: StructuredGrid, fields_for: Callable[[str], list[str]],
                     units_of: dict[str, str], get_point: Callable[[], tuple[int, int, int] | None],
-                    get_box: Callable[[], Box | None], melt_cached: Callable[[list[str]], dict[str, MeltMetrics]]
-                    ) -> Callable[[], None]:
-    """Renders into the current container; returns refresh() (call it when the clicked cell or the box changed)."""
+                    get_box: Callable[[], Box | None], melt_cached: Callable[[list[str]], dict[str, MeltMetrics]],
+                    get_region: Callable[[], str | None] = lambda: None) -> Callable[[], None]:
+    """Renders into the current container; returns refresh() (call it when the clicked cell, the box or the
+    region filter changed). get_region: the preview's region filter (only its cells, per time), or None."""
     p = ctx.prefs
     names = [n for _, n in time_dirs(case)]
     avail = fields_for(names[-1]) if names else []
@@ -85,13 +86,15 @@ def plot_time_panel(ctx: Ctx, *, case: Path, grid: StructuredGrid, fields_for: C
         out = ui.element("div").classes("w-full")
 
     def source_text() -> tuple[str, bool]:
-        """(description, available) of the current source."""
+        """(description, available) of the current source, with the region filter."""
+        rg = get_region()
+        tail = (f" · region {rg} (its cells at each time; a time where none is left is a gap)" if rg else "")
         if src_tg.value == tp.SOURCE_POINT:
             pt = get_point()
             if pt is None:
                 return "No cell picked: click a cell in the slice (Pan / zoom mode).", False
             try:
-                return tp.point_label(grid, *pt), True
+                return tp.point_label(grid, *pt) + tail, True
             except IndexError as e:
                 return str(e), False
         b = get_box()
@@ -99,7 +102,7 @@ def plot_time_panel(ctx: Ctx, *, case: Path, grid: StructuredGrid, fields_for: C
             return "No selection box: choose 'Select box' and drag a rectangle on the slice.", False
         lunit, sc = ("mm", 1e3) if grid.source != "indices" else ("cell", 1.0)
         desc = ", ".join(f"{a} {b.lo[k] * sc:.4g} … {b.hi[k] * sc:.4g}" for k, a in enumerate("xyz"))
-        return f"box: {desc} {lunit}", True
+        return f"box: {desc} {lunit}" + tail, True
 
     def refresh() -> None:
         txt, ok = source_text()
@@ -171,7 +174,8 @@ def plot_time_panel(ctx: Ctx, *, case: Path, grid: StructuredGrid, fields_for: C
         try:
             series = await run.io_bound(tp.plot_over_time, case, fields, names, mask, vols, ctx.cfg, stat=stat,
                                         grid=grid, gas_fields=gas, cancel=run_state["cancel"],
-                                        progress=run_state["progress"], single_cell=kind == tp.SOURCE_POINT)
+                                        progress=run_state["progress"], single_cell=kind == tp.SOURCE_POINT,
+                                        region=get_region())
         except Exception as e:      # a failure while reading must not break the preview
             state["running"] = None
             bar.style("display:none")

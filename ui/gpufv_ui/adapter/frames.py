@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .derived import read_field_any
+from .derived import is_filter, outside, read_field_any
 from .fields import StructuredGrid, read_field, slice_plane
 
 GAS_ALPHA = 1e-6                 # alpha.phase1 below this: gas (same as web.charts.GAS_ALPHA)
@@ -159,9 +159,10 @@ class FrameSet:
 
 
 def one_frame(case: Path, grid: StructuredGrid, field: str, plane: str, index: int, name: str, *,
-              mask_gas: bool = False) -> np.ndarray:
+              mask_gas: bool = False, region: str | None = None) -> np.ndarray:
     """The float32 slice of `field` at time `name`. mask_gas: cells with alpha.phase1 < GAS_ALPHA become NaN
-    (ratio fields). Raises OSError / ValueError when a file cannot be read."""
+    (ratio fields); region: so do the cells outside that pipeline region at this time. Raises OSError /
+    ValueError when a file cannot be read."""
     vals = read_field_any(case / name / field, n_cells=grid.n_cells).scalar(grid.n_cells)     # written or derived
     if vals.size != grid.n_cells:
         raise ValueError(f"{field} has {vals.size} values for {grid.n_cells} cells")
@@ -170,17 +171,22 @@ def one_frame(case: Path, grid: StructuredGrid, field: str, plane: str, index: i
         if a.size != grid.n_cells:
             raise ValueError(f"{MASK_FIELD} has {a.size} values for {grid.n_cells} cells")
         vals = np.where(a < GAS_ALPHA, np.nan, vals)
+    out_r = outside(case, name, region, grid.n_cells)
+    if out_r is not None:
+        vals = np.where(out_r, np.nan, vals)
     return np.ascontiguousarray(slice_plane(grid, vals, plane, index), dtype=np.float32)
 
 
 def slice_frames(case: Path, grid: StructuredGrid, field: str, plane: str, index: int, names: Sequence[str], *,
                  cancel: threading.Event | None = None, progress: list[int] | None = None,
-                 cache: FrameCache | None = None) -> FrameSet:
+                 cache: FrameCache | None = None, region: str | None = None) -> FrameSet:
     """The slice at every time in `names` (in that order). An unreadable time gives an all-NaN frame and an entry
-    in `errors`; a gas-masked ratio field reads alpha.phase1 as well. Stops at `cancel` (frames so far, cancelled
-    set); progress[0] counts the times done (cached ones too)."""
+    in `errors`; a gas-masked ratio field reads alpha.phase1 as well; region: the cells outside that pipeline
+    region at each time are NaN (such frames are not cached: the region's fields may be derived or rewritten).
+    Stops at `cancel` (frames so far, cancelled set); progress[0] counts the times done (cached ones too)."""
     cache = CACHE if cache is None else cache
     masked = is_ratio_field(field)
+    use_cache = not is_filter(region)
     frames: list[np.ndarray] = []
     done: list[str] = []
     errors: dict[str, str] = {}
@@ -191,11 +197,12 @@ def slice_frames(case: Path, grid: StructuredGrid, field: str, plane: str, index
             cancelled = True
             break
         key = frame_key(case, field, plane, index, name, masked)
-        a = cache.get(key)
+        a = cache.get(key) if use_cache else None
         if a is None:
             try:
-                a = one_frame(case, grid, field, plane, index, name, mask_gas=masked)
-                cache.put(key, a)
+                a = one_frame(case, grid, field, plane, index, name, mask_gas=masked, region=region)
+                if use_cache:
+                    cache.put(key, a)
             except (OSError, ValueError) as e:
                 errors[name] = f"{type(e).__name__}: {e}"
                 a = None

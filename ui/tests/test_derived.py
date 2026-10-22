@@ -105,6 +105,17 @@ def test_regions(case):
     assert any_.tolist() == [False, False, True, True]         # cell 3: 460 K at t = 0.4
 
 
+def test_region_filter_per_time(case):
+    from gpufv_ui.adapter.selection import time_series
+    assert dv.outside(case, "0.4", "All cells", 4) is None and dv.region_signature(case, None) is None
+    assert dv.outside(case, "0.4", "Molten metal", 4).tolist() == [False, True, True, False]
+    assert "epsilon1" in dv.region_signature(case, "Molten metal")
+    # each time with its own cells: cell 0 is molten while t < 0.5, cell 3 at every t > 0, cells 1 and 2 never
+    pts = time_series(case, "T", ["0.1", "0.4", "0.5", "1"], np.ones(4, bool), np.ones(4), region="Molten metal")
+    assert [q.stats.valid for q in pts] == [2, 2, 1, 1]
+    assert pts[2].stats.max == pytest.approx(300 + 1000 * 0.25)              # only cell 3 at t = 0.5
+
+
 def test_validation_and_units():
     pipe = dv.Pipeline([dv.Item("a", "temporal", "Tmax_ui", {"source": "T", "op": "max"})])
     with pytest.raises(dv.DerivedError):

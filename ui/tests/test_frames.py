@@ -124,3 +124,13 @@ def test_ratio_field_gas_is_masked(case):
     assert (fs.data[0, 1:, :] == 0.5).all()
     plain = fr.slice_frames(case, g, "Temperature", "xy", 0, NAMES[:1], cache=fr.FrameCache())
     assert np.isfinite(plain.data).all()
+
+
+def test_region_filter_frames(case):
+    g = _grid()
+    cache = fr.FrameCache()
+    fs = fr.slice_frames(case, g, "Temperature", "xy", 0, NAMES, cache=cache, region="Metal")
+    assert np.isnan(fs.data[:, 0, :]).all() and np.isfinite(fs.data[:, 1:, :]).all()     # y row 0 is gas
+    assert len(cache) == 0                                                          # region frames are not cached
+    every = fr.slice_frames(case, g, "Temperature", "xy", 0, NAMES, cache=cache, region="All cells")
+    assert np.isfinite(every.data).all() and len(cache) == 3

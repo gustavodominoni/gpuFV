@@ -622,6 +622,27 @@ def region_conditions(name: str, pipe: Pipeline) -> tuple[list[dict[str, Any]], 
     return list(it.params.get("conditions") or []), str(it.params.get("combine", "all"))
 
 
+def is_filter(region: str | None) -> bool:
+    """A region filter that removes cells (None, '' and All cells keep everything)."""
+    return bool(region) and region != "All cells"
+
+
+def region_signature(case: Path, region: str | None, pipe: Pipeline | None = None) -> str | None:
+    """Cache-key part of a region filter (None: no filter); it changes when the region's definition does."""
+    if not is_filter(region):
+        return None
+    conds, combine = region_conditions(region, pipe if pipe is not None else load(case))
+    return json.dumps([region, combine, conds], sort_keys=True)
+
+
+def outside(case: Path, tname: str, region: str | None, n_cells: int | None = None,
+            pipe: Pipeline | None = None) -> np.ndarray | None:
+    """True for the cells outside a region filter at a time (its conditions read at that time); None: no filter."""
+    if not is_filter(region):
+        return None
+    return ~region_mask(case, tname, region, pipe, n_cells)
+
+
 def coordinates_mm(case: Path) -> np.ndarray:
     """(n, 3) cell centres [mm] in blockMesh order (structured single-block meshes)."""
     g = structured_grid(case)

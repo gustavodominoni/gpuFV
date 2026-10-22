@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from ..config import Config
-from .derived import read_field_any
+from .derived import outside, read_field_any
 from .fields import StructuredGrid, read_field
 from .foamdict import FoamDict
 from .materials import to_float
@@ -242,10 +242,11 @@ class TimePoint:
 def time_series(case: Path, field: str, times: Sequence[str], mask: np.ndarray, volumes: np.ndarray,
                 cfg: Config | None = None, *, thresholds: Sequence[float] = (), exclude_gas: bool = False,
                 grid: StructuredGrid | None = None, cancel: threading.Event | None = None,
-                progress: list[int] | None = None) -> list[TimePoint]:
+                progress: list[int] | None = None, region: str | None = None) -> list[TimePoint]:
     """Stats of the selection for each written time (reads the field per time). exclude_gas: the gas cells
-    of each time (cfg meltpool.metal_field <= meltpool.metal_threshold) are excluded. Stops early when
-    `cancel` is set (the points so far are returned); progress[0] counts the times done."""
+    of each time (cfg meltpool.metal_field <= meltpool.metal_threshold) are excluded; region: so are the cells
+    outside that pipeline region at each time (derived.outside). Stops early when `cancel` is set (the points so
+    far are returned); progress[0] counts the times done."""
     mp = (cfg.get("meltpool", {}) if cfg is not None else {}) or {}
     metal_f, metal_thr = str(mp.get("metal_field", "alpha.phase1")), float(mp.get("metal_threshold", 0.5))
     m, w = _flat(mask).astype(bool), _flat(volumes).astype(float)
@@ -263,6 +264,9 @@ def time_series(case: Path, field: str, times: Sequence[str], mask: np.ndarray, 
                 ex = read_field(case / name / metal_f).scalar(n) <= metal_thr
             if v.size != n or (ex is not None and ex.size != n):
                 raise ValueError(f"field size differs from the mesh ({n} cells)")
+            out_r = outside(case, name, region, n)
+            if out_r is not None:
+                ex = out_r if ex is None else (ex | out_r)
             tp.stats = stats(v, m, w, ex, grid=grid, vol_scale=vs)
             tp.above = [above(v, m, w, t, ex, vol_scale=vs) for t in thresholds]
         except (OSError, ValueError) as e:

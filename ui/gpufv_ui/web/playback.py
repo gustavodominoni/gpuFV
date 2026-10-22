@@ -199,7 +199,8 @@ class Playback:
         try:
             await ui.run_javascript(_LOADER % 1, timeout=15)
             fs = await run.io_bound(fr.slice_frames, self.case, self.grid, v["field"], v["plane"], v["index"],
-                                    names, cancel=self.run["cancel"], progress=self.run["progress"])
+                                    names, cancel=self.run["cancel"], progress=self.run["progress"],
+                                    region=v.get("region"))
             if fs.cancelled or not len(fs.names):
                 self.status.text = "cancelled"
                 return
@@ -225,6 +226,7 @@ class Playback:
             bad = len(fs.errors)
             self.status.text = (f"{plural(len(fs.names), 'frame')} ({fbytes(fs.nbytes)}) · colours "
                                 f"{'per frame' if self.auto.value else f'{vmin:.5g} … {vmax:.5g}'}"
+                                + (f" · region {v['region']} (each frame's own cells)" if v.get("region") else "")
                                 + (f" · {bad} unreadable time(s) shown empty" if bad else ""))
             self.note.text = ""
             self.js(f"gpufvPlay.bind({json.dumps(KEY)}, {v['el_id']}, 0)")
@@ -243,7 +245,7 @@ class Playback:
     @staticmethod
     def view_key(v: dict[str, Any]) -> tuple:
         rng = v.get("range")
-        return (v["field"], v["plane"], int(v["index"]), tuple(rng) if rng else None)
+        return (v["field"], v["plane"], int(v["index"]), tuple(rng) if rng else None, v.get("region"))
 
     async def record(self) -> None:
         self.status.text = "recording..."
@@ -261,7 +263,7 @@ class Playback:
             self.ready, self.fs = False, None
             self.controls.set_visibility(False)
             self.status.text = ""
-            self.note.text = "The field, plane, slice or colour range changed: preload the frames again."
+            self.note.text = "The field, plane, slice, colour range or region changed: preload the frames again."
             return
         t = v.get("time")
         frame = self.fs.names.index(t) if t in self.fs.names else None

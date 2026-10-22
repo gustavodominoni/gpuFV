@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from ..config import Config
+from .derived import region_signature
 from .fields import StructuredGrid
 from .meltpool import MeltMetrics
 from .selection import TimePoint, cell_at, time_series, units
@@ -117,16 +118,21 @@ def mask_key(mask: np.ndarray) -> str:
     return hashlib.sha1(np.packbits(np.asarray(mask, dtype=bool).reshape(-1)).tobytes()).hexdigest()[:16]
 
 
-def _cache_key(case: Path, field: str, times: Sequence[str], mask: np.ndarray, gas: bool) -> tuple:
-    # the last time can still be rewritten while a run is going: its mtime is part of the key
-    return (str(case), field, tuple(times), mask_key(mask), gas, _mtime(case / times[-1] / field) if times else None)
+def _cache_key(case: Path, field: str, times: Sequence[str], mask: np.ndarray, gas: bool,
+               region: str | None = None) -> tuple:
+    # the last time can still be rewritten while a run is going: its mtime is part of the key; a region filter
+    # enters with its definition
+    return (str(case), field, tuple(times), mask_key(mask), gas, _mtime(case / times[-1] / field) if times else None,
+            region_signature(case, region))
 
 
 def points_for(case: Path, field: str, times: Sequence[str], mask: np.ndarray, volumes: np.ndarray,
                cfg: Config | None, *, grid: StructuredGrid | None = None, exclude_gas: bool = False,
-               cancel: threading.Event | None = None, progress: list[int] | None = None) -> list[TimePoint]:
-    """selection.time_series with the in-memory cache; a cancelled (partial) result is not cached."""
-    key = _cache_key(case, field, times, mask, exclude_gas)
+               cancel: threading.Event | None = None, progress: list[int] | None = None,
+               region: str | None = None) -> list[TimePoint]:
+    """selection.time_series with the in-memory cache; a cancelled (partial) result is not cached. region: only
+    the cells of that pipeline region at each time."""
+    key = _cache_key(case, field, times, mask, exclude_gas, region)
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
     if hit is not None:
@@ -134,7 +140,7 @@ def points_for(case: Path, field: str, times: Sequence[str], mask: np.ndarray, v
             progress[0] += len(times)
         return hit
     pts = time_series(case, field, list(times), mask, volumes, cfg, exclude_gas=exclude_gas, grid=grid,
-                      cancel=cancel, progress=progress)
+                      cancel=cancel, progress=progress, region=region)
     if len(pts) == len(times):
         with _CACHE_LOCK:
             _CACHE[key] = pts
@@ -151,10 +157,12 @@ def clear_cache() -> None:
 def plot_over_time(case: Path, fields: Sequence[str], times: Sequence[str], mask: np.ndarray, volumes: np.ndarray,
                    cfg: Config | None, *, stat: str = "mean", grid: StructuredGrid | None = None,
                    gas_fields: Sequence[str] = (), cancel: threading.Event | None = None,
-                   progress: list[int] | None = None, single_cell: bool = False) -> list[Series]:
+                   progress: list[int] | None = None, single_cell: bool = False,
+                   region: str | None = None) -> list[Series]:
     """One Series per field over `times` (directory names). gas_fields: fields whose gas cells are left out
     (ratio fields such as metalBFraction). single_cell: the source is one cell, so the value is the cell's own
-    ('value'); else `stat` (min / max / mean / wmean) of the box. Stops at `cancel` (the series so far)."""
+    ('value'); else `stat` (min / max / mean / wmean) of the box. region: only the cells of that pipeline region
+    at each time (a clicked cell outside it is a gap). Stops at `cancel` (the series so far)."""
     if not single_cell and stat not in STATS:
         raise ValueError(f"statistic {stat!r}")
     out = []
@@ -162,7 +170,7 @@ def plot_over_time(case: Path, fields: Sequence[str], times: Sequence[str], mask
         if cancel is not None and cancel.is_set():
             break
         pts = points_for(case, f, times, mask, volumes, cfg, grid=grid, exclude_gas=f in gas_fields,
-                         cancel=cancel, progress=progress)
+                         cancel=cancel, progress=progress, region=region)
         out.append(series_from_points(f, "value" if single_cell else stat, pts))
     return out
 

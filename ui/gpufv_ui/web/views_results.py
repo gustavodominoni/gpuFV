@@ -338,6 +338,13 @@ def preview(ctx: Ctx) -> None:
             ui.label("Colours")
             cm_sel = ui.select(list(COLORMAPS), value=p["pv_cmap"]).props("dense outlined options-dense")\
                 .classes("gf-input").style("width:120px")
+            ui.label("Region")
+            rg_names = derived.load(case).region_names()
+            rg_sel = ui.select(rg_names, value=p.get("pv_region") if p.get("pv_region") in rg_names else "All cells")\
+                .props("dense outlined options-dense").classes("gf-input").style("width:140px")\
+                .tooltip("Show only the cells of a region (built-in, or your own from Results > Filters & pipeline); "
+                         "the others are left empty. The selection, Plot over time and Playback use it too, each "
+                         "time with its own cells (the region's conditions read at that time)")
         with ui.row().classes("items-center no-wrap w-full").style("gap:8px"):
             pos_lbl = ui.label("").classes("gf-mono").style("min-width:170px")
             slider = ui.slider(min=0, max=1, step=1, value=0).props("dense label-always=false").style("flex:1")
@@ -453,6 +460,10 @@ def preview(ctx: Ctx) -> None:
             cache.pop(next(iter(cache)))
         cache[str(path)] = (mt, fd)
         return fd
+
+    def region() -> str | None:
+        """The region filter, or None (All cells)."""
+        return rg_sel.value if derived.is_filter(rg_sel.value) else None
 
     def fields_for(tname: str) -> list[str]:
         fl = scalar_fields_in(case / tname)
@@ -746,7 +757,7 @@ def preview(ctx: Ctx) -> None:
         n = charts.PLANE_AXES[pl][2]
         sbox = box_from_plane(g, pl, charts.sel_rect(sel, pl), None if sel.get("layer") else tuple(sel[n]),
                               int(slider.value or 0))
-        key = (sbox.lo, sbox.hi, f_sel.value, t_sel.value)
+        key = (sbox.lo, sbox.hi, f_sel.value, t_sel.value, region())
         if key == panel_key[0]:
             return
         panel_key[0] = key
@@ -754,7 +765,7 @@ def preview(ctx: Ctx) -> None:
         with sel_out:
             try:
                 r = selection_panel(ctx, case=case, grid=g, box=sbox, field=f_sel.value, time_name=t_sel.value,
-                                    values=vals, unit=u, gas_mask=gas)
+                                    values=vals, unit=u, gas_mask=gas, region=region())
                 if inspect.isawaitable(r):
                     await r
             except Exception as e:       # another module: a failure there must not break the preview
@@ -764,7 +775,7 @@ def preview(ctx: Ctx) -> None:
         gen[0] += 1
         mine = gen[0]
         p.update(pv_time=t_sel.value, pv_field=f_sel.value, pv_plane=pl_sel.value, pv_cmap=cm_sel.value,
-                 pv_index=int(slider.value or 0))
+                 pv_index=int(slider.value or 0), pv_region=rg_sel.value)
         pl = pl_sel.value
         hname, vname, nname = charts.PLANE_AXES[pl]
         name, coords = axis_of[pl]
@@ -793,6 +804,14 @@ def preview(ctx: Ctx) -> None:
                     alpha, alpha_err = None, "size differs from the mesh"
             except (OSError, FieldFormatError, ValueError) as e:
                 alpha_err = str(e) or type(e).__name__
+        rg, keep, rg_txt = region(), None, ""
+        if rg:                                 # the region filter: its conditions read at this time
+            try:
+                keep = await run.io_bound(derived.region_mask, case, t_sel.value, rg, None, g.n_cells)
+                rg_txt = (f" Region {rg}: {int(keep.sum()):,} of {g.n_cells:,} cells at this time; the others are "
+                          f"left empty.")
+            except (OSError, FieldFormatError, ValueError) as e:
+                rg_txt = f" Region {rg} not available at this time ({e}): not filtered."
         if mine != gen[0]:
             return          # a newer draw started while this one was reading
         # let the previous chart finish mounting before it is removed (NiceGUI's echart throws "reading 'dispose'"
@@ -817,6 +836,8 @@ def preview(ctx: Ctx) -> None:
                 ui.label(f"Field size {raw.size} differs from the mesh ({g.n_cells} cells)").classes("st-warn q-pa-sm")
             return
         vals = charts.mask_gas(raw, alpha, field)          # ratio fields: NaN (empty) in the gas
+        if keep is not None:
+            vals = np.where(keep, vals, np.nan)             # outside the region: empty
         gas = charts.gas_cells(alpha)
         sl = slice_plane(g, vals, pl, idx)
         hx = {"xy": g.xc, "zy": g.zc, "zx": g.zc}[pl] * scale
@@ -911,9 +932,10 @@ def preview(ctx: Ctx) -> None:
         info.text = (f"{field} at t = {t_sel.value} s ({fd.fmt}{', uniform' if fd.uniform else ''}): slice "
                      f"{sl.shape[1]} x {sl.shape[0]} cells, min {dmin:.5g} / max {dmax:.5g} {u}; whole field min "
                      f"{wlo:.5g}, max {whi:.5g} {u}. Depth (y) is drawn downwards: the beam enters from y = 0."
-                     + mask_txt)
+                     + mask_txt + rg_txt)
         with box:
             ui.label(f"{field} [{u}] · {PLANES[pl]}, {name} = {coords[idx] * scale:.4f} {unit}"
+                     + (f" · region {rg}" if keep is not None else "")
                      + (f"  ·  colours {vmin:.5g} … {vmax:.5g} {u}"
                         + (" (▲ above max)" if cl.above else "") + (" (▼ below min)" if cl.below else "")
                         if custom or cl.above or cl.below else "")).classes("cap")
@@ -941,14 +963,14 @@ def preview(ctx: Ctx) -> None:
     def view_state() -> dict:
         """What the playback needs to know about the slice on screen."""
         return {"field": f_sel.value, "plane": pl_sel.value, "index": int(slider.value or 0), "time": t_sel.value,
-                "range": p.get("pv_range"), "geo": last.get("geo"), "el_id": last.get("el_id")}
+                "range": p.get("pv_range"), "geo": last.get("geo"), "el_id": last.get("el_id"), "region": region()}
 
     def capture_view() -> dict:
         """The current state as a saved view (adapter.views_store describes the keys)."""
         return {"kind": "2d", "field": f_sel.value, "plane": pl_sel.value, "index": int(slider.value or 0),
                 "time": t_sel.value, "cmap": cm_sel.value, "range": p.get("pv_range"), "lock": bool(p.get("pv_lock")),
                 "zoom": p.get("pv_zoom"), "sel": p.get("pv_sel"), "point": p.get("pv_point"),
-                "mode": mode_tg.value, "depth": p.get("pv_depth", "layer"),
+                "mode": mode_tg.value, "depth": p.get("pv_depth", "layer"), "region": rg_sel.value,
                 "play": pb[0].settings() if pb[0] is not None else None}
 
     def restore_view(v: dict) -> None:
@@ -967,6 +989,7 @@ def preview(ctx: Ctx) -> None:
             p["pv_index"] = idx
             slider.value = idx
             cm_sel.value = colormap_name(v.get("cmap"))
+            rg_sel.value = v.get("region") if v.get("region") in rg_names else "All cells"   # older views: none
             p["pv_range"] = v.get("range")
             p["pv_lock"] = bool(v.get("lock"))
             lock_sw.value = p["pv_lock"]
@@ -1021,6 +1044,7 @@ def preview(ctx: Ctx) -> None:
     f_sel.on_value_change(on_field)
     pl_sel.on_value_change(on_plane)
     cm_sel.on_value_change(lambda _: None if quiet[0] else redraw())
+    rg_sel.on_value_change(lambda _: None if quiet[0] else redraw())     # the panels follow from draw()
     for _w in (gl_sw, gl_vec, gl_phase, gl_stride):
         _w.on_value_change(lambda _: None if quiet[0] else redraw())
     gl_scale.on("change", lambda _: None if quiet[0] else redraw())           # on release, not while dragging
@@ -1052,7 +1076,7 @@ def preview(ctx: Ctx) -> None:
         pt_refresh[0] = plot_time_panel(
             ctx, case=case, grid=g, fields_for=fields_for, units_of=UNITS,
             get_point=lambda: tuple(p["pv_point"]) if p.get("pv_point") else None, get_box=current_box,
-            melt_cached=lambda names: cached_only(case, names, ctx.cfg))
+            melt_cached=lambda names: cached_only(case, names, ctx.cfg), get_region=region)
     with pb_out:
         pb[0] = Playback(ctx, case=case, grid=g, tnames=tnames, scale=scale, get_view=view_state,
                          beam_of=lambda n: beam_position(n).get("z"), on_frame=on_frame)

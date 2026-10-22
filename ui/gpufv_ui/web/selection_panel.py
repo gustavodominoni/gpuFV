@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 from nicegui import run, ui
 
+from ..adapter.derived import region_signature
 from ..adapter.fields import StructuredGrid, time_dirs
 from ..adapter.selection import (Box, Histogram, Stats, TimePoint, above, box_cells, box_mask, histogram,
                                  metal_temperatures, profile, stats, time_series, units)
@@ -168,8 +169,8 @@ def header_text(grid: StructuredGrid, box: Box, s: Stats) -> str:
     return out
 
 
-def _key(case: Path, field: str, box: Box, gas: bool) -> tuple:
-    return (str(case), field, box, gas)
+def _key(case: Path, field: str, box: Box, gas: bool, region: str | None = None) -> tuple:
+    return (str(case), field, box, gas, region_signature(case, region))
 
 
 def _run_series(key: tuple, total: int, *args: Any, **kw: Any) -> None:
@@ -188,9 +189,10 @@ def _run_series(key: tuple, total: int, *args: Any, **kw: Any) -> None:
 # -- the panel ---------------------------------------------------------------------------
 
 def selection_panel(ctx: Ctx, *, case: Path, grid: StructuredGrid, box: Box, field: str, time_name: str,
-                    values: np.ndarray, unit: str, gas_mask: np.ndarray | None) -> None:
+                    values: np.ndarray, unit: str, gas_mask: np.ndarray | None, region: str | None = None) -> None:
     """Renders into the current container. values: (n_cells,) of `field` at time_name; gas_mask: True where
-    the cell is gas and the field means nothing (excluded; per time in the time history), or None."""
+    the cell is gas and the field means nothing (excluded; per time in the time history), or None. region: a
+    pipeline region filter (values are NaN outside it at time_name; the time history applies it per time)."""
     p = ctx.prefs
     lunit, _, vunit, vs = units(grid)
     sel = box_mask(grid, box)
@@ -200,7 +202,8 @@ def selection_panel(ctx: Ctx, *, case: Path, grid: StructuredGrid, box: Box, fie
     thr_by_field: dict[str, float | None] = p.setdefault("sel_thr", {})
     if field not in thr_by_field:
         thr_by_field[field] = presets.get("Tsolidus")
-    with group(f"Selection · {field} at t = {time_name} s", "select_all", classes="w-full"):
+    with group(f"Selection · {field} at t = {time_name} s" + (f" · region {region}" if region else ""),
+               "select_all", classes="w-full"):
         ui.label(header_text(grid, box, s)).classes("gf-mono")
         if s.cells == 0 or s.valid == 0:
             banner("No cell centre inside the box." if s.cells == 0 else
@@ -304,7 +307,7 @@ def selection_panel(ctx: Ctx, *, case: Path, grid: StructuredGrid, box: Box, fie
                   profile_options(ctx.dark, cs, prof, shown, axis=ax, lunit=lunit, field=field, unit=unit))
 
     gas = gas_mask is not None
-    key = _key(case, field, box, gas)
+    key = _key(case, field, box, gas, region)
 
     def render_series() -> None:
         metric = p.get("sel_metric", "max") if p.get("sel_metric") in METRICS else "max"
@@ -348,7 +351,8 @@ def selection_panel(ctx: Ctx, *, case: Path, grid: StructuredGrid, box: Box, fie
                     banner("Volume above threshold: set a threshold, then compute again (the history was computed "
                            f"for {', '.join(f'{x:.6g}' for x in thrs) or 'no threshold'}).", "info", "warn")
                 chart_box(f"{METRICS[metric]} of {field} in the selection over time"
-                          + (" (gas cells of each time excluded)" if gas else ""),
+                          + (" (gas cells of each time excluded)" if gas else "")
+                          + (f" (region {region} of each time)" if region else ""),
                           series_options(ctx.dark, pts, metric, t, unit=unit, vol_unit=vunit))
 
         async def compute() -> None:
@@ -359,7 +363,7 @@ def selection_panel(ctx: Ctx, *, case: Path, grid: StructuredGrid, box: Box, fie
             _RUN[key] = (threading.Event(), [0], len(names))
             draw()
             await run.io_bound(_run_series, key, len(names), case, field, names, sel, vols, ctx.cfg,
-                               thresholds=thrs, exclude_gas=gas, grid=grid)
+                               thresholds=thrs, exclude_gas=gas, grid=grid, region=region)
 
         def cancel() -> None:
             r = _RUN.get(key)
