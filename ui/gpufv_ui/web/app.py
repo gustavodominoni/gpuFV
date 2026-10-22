@@ -17,7 +17,7 @@ from ..config import RUNTIME_DIR, get_config, load_config, set_config
 from ..services.replay import FIXTURES, Replayer
 from ..services.state import AppState, get_state, init_state
 from . import (views_3d, views_boundary, views_geometry, views_materials, views_monitor,  # noqa: F401  (register views)
-               views_results, views_run, views_setup, views_workspace)
+               views_pipeline, views_probes, views_results, views_run, views_setup, views_workspace)
 from .context import Ctx
 from .shell import Shell
 from .theme import CSS

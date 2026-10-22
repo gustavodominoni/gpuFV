@@ -534,3 +534,37 @@ def glyph_series(xs: Any, ys: Any, uh: Any, uv: Any, *, alpha: Any = None, phase
                        "symbol": ["none", "arrow"], "symbolSize": head, "progressive": 0,
                        "lineStyle": {"width": width, "color": col, "opacity": 1}, "itemStyle": {"color": col}})
     return Glyphs(series=series, n=len(data), stride=st, vmax=vmax, length=length)
+
+
+# -- ruler (Field preview measure mode): pure, unit-tested --------------------------------------------------------
+def ruler_info(pts: Sequence[Sequence[float]], h_name: str, v_name: str, unit: str) -> str:
+    """'12.3 mm  (Δx = 10, Δy = 7.2 mm)' for two clicked points (axis units); '' for fewer than two."""
+    if len(pts) < 2:
+        return ""
+    dh, dv = abs(pts[1][0] - pts[0][0]), abs(pts[1][1] - pts[0][1])
+    return f"{math.hypot(dh, dv):.4g} {unit}  (Δ{h_name} = {dh:.4g} {unit}, Δ{v_name} = {dv:.4g} {unit})"
+
+
+def ruler_series(pts: Sequence[Sequence[float]], h_name: str, v_name: str, unit: str,
+                 dark: bool = False) -> list[dict[str, Any]]:
+    """Series for the ruler on a slice: the two end points joined by a line (white on a dark halo) and, with two
+    points, a label with the length and the two components at the middle."""
+    c = chrome(dark)
+    pts = [[float(p[0]), float(p[1])] for p in pts[:2]]
+    if not pts:
+        return []
+    out: list[dict[str, Any]] = []
+    for width, color in ((4.5, HALO), (2, HILITE)):
+        out.append({"type": "line", "name": "ruler", "data": pts, "silent": True, "symbol": "circle",
+                    "symbolSize": 7 if width < 3 else 11, "z": 8, "animation": False, "clip": False,
+                    "tooltip": {"show": False}, "lineStyle": {"width": width, "color": color},
+                    "itemStyle": {"color": color}})
+    if len(pts) == 2:
+        mid = [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2]
+        out.append({"type": "scatter", "name": "ruler", "data": [mid], "silent": True, "symbolSize": 1, "z": 9,
+                    "animation": False, "clip": False, "tooltip": {"show": False},
+                    "label": {"show": True, "formatter": ruler_info(pts, h_name, v_name, unit), "position": "top",
+                              "distance": 8, "color": c["ink"], "fontSize": 11, "fontFamily": MONO, "padding": [3, 6],
+                              "backgroundColor": c["tooltip_bg"], "borderColor": c["tooltip_border"],
+                              "borderWidth": 1}})
+    return out

@@ -272,6 +272,15 @@ def _take_brush_js(el_id: int) -> str:
             "brushMode: 'single'}}); else if (n++ < 100) setTimeout(go, 30); }; go(); })()" % el_id)
 
 
+def _ruler_js(el_id: int) -> str:
+    """Reports clicks inside the plot area of the chart (data coordinates of both axes) as the 'gfp_ruler' event."""
+    return ("(() => { let n = 0; const go = () => { const e = getElement(%d); const c = e && e.chart; if (!c) { "
+            "if (n++ < 100) setTimeout(go, 30); return; } c.getZr().on('click', ev => { const q = [ev.offsetX, "
+            "ev.offsetY]; if (!c.containPixel('grid', q)) return; const d = c.convertFromPixel({xAxisIndex: 0, "
+            "yAxisIndex: 0}, q); if (d && isFinite(d[0]) && isFinite(d[1]) && typeof emitEvent === 'function') "
+            "emitEvent('gfp_ruler', {el: %d, x: d[0], y: d[1]}); }); }; go(); })()" % (el_id, el_id))
+
+
 def _depth_bar(dom: tuple[float, float], rng: tuple[float, float], pos: float) -> str:
     """HTML: the domain along the slice normal, the selection's depth range (bar) and the slice (red tick)."""
     lo, hi = min(dom), max(dom)
@@ -310,7 +319,7 @@ def preview(ctx: Ctx) -> None:
         tnames = [n for _, n in times]
         if p.get("pv_case") != str(case):
             p.update(pv_case=str(case), pv_time=tnames[-1], pv_field=None, pv_plane="xy", pv_index=None,
-                     pv_sel=None, pv_zoom=None, pv_point=None)
+                     pv_sel=None, pv_zoom=None, pv_point=None, pv_ruler=None)
             if not p.get("pv_lock"):
                 p["pv_range"] = None
         p["pv_cmap"] = colormap_name(p.get("pv_cmap"))          # old names ("Blue (sequential)") still work
@@ -340,6 +349,10 @@ def preview(ctx: Ctx) -> None:
             zoom_btn = button("Reset zoom", icon="zoom_out_map", tip="Show the whole plane again")
             clear_btn = button("Clear selection", icon="deselect", tip="Remove the selection box")
             hint = ui.label(HINTS[mode_tg.value]).classes("gf-muted").style("font-size:11px")
+            ruler_sw = ui.switch("Ruler", value=bool(p.get("pv_ruler_on"))).props("dense")\
+                .tooltip("Measure: click two points on the slice to see their distance (works in either mode)")
+            ruler_clear = button("Clear ruler", icon="straighten", tip="Remove the measured segment")
+            ruler_lbl = ui.label("").classes("gf-mono").style("font-size:11px")
         with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
             gl_sw = ui.switch("Arrows", value=bool(p.get("pv_gl"))).props("dense")\
                 .tooltip("Velocity arrows (in-plane components of a vector field) on the slice")
@@ -653,6 +666,28 @@ def preview(ctx: Ctx) -> None:
         sel_out.clear()
         redraw()
 
+    def on_ruler_click(e) -> None:
+        """A click on the slice while the ruler is on (from _ruler_js): the 1st and 2nd point; a 3rd starts over."""
+        a = e.args if isinstance(e.args, dict) else {}
+        if not p.get("pv_ruler_on") or a.get("el") != last.get("el_id"):
+            return
+        try:
+            pt = [float(a["x"]), float(a["y"])]
+        except (KeyError, TypeError, ValueError):
+            return
+        cur = p.get("pv_ruler") if (p.get("pv_ruler") or {}).get("plane") == pl_sel.value else None
+        pts = list(cur["pts"]) if cur and len(cur["pts"]) < 2 else []
+        p["pv_ruler"] = {"plane": pl_sel.value, "pts": pts + [pt]}
+        redraw()
+
+    def on_ruler_switch(e) -> None:
+        p["pv_ruler_on"] = bool(e.value)
+        redraw()
+
+    def clear_ruler() -> None:
+        p["pv_ruler"] = None
+        redraw()
+
     def reset_zoom() -> None:
         p["pv_zoom"] = None
         redraw()
@@ -677,6 +712,8 @@ def preview(ctx: Ctx) -> None:
         """A click on a cell of the slice picks it for Plot over time (ring marker on the slice)."""
         a = e.args if isinstance(e.args, dict) else {}
         v = a.get("value")
+        if p.get("pv_ruler_on"):
+            return                      # the ruler is measuring: a click is not a pick
         if a.get("seriesIndex") != 0 or not isinstance(v, list) or len(v) < 2:
             return
         try:
@@ -835,6 +872,10 @@ def preview(ctx: Ctx) -> None:
                                       field=field, grid_px=(gw, gh), x_edges=list(he), y_edges=list(ve), zoom=zoom,
                                       select=select, outline=outline, outline_solid=solid, marker=marker,
                                       marker_solid=marker_solid, beam=pl != "xy")
+        rl = p.get("pv_ruler") if (p.get("pv_ruler") or {}).get("plane") == pl else None
+        ruler_lbl.text = charts.ruler_info(rl["pts"], hname, vname, unit) if rl else ""
+        if rl:
+            opts["series"].extend(charts.ruler_series(rl["pts"], hname, vname, unit, ctx.dark))
         gl_note.text = ""
         p.update(pv_gl=bool(gl_sw.value), pv_gl_vec=gl_vec.value, pv_gl_phase=gl_phase.value,
                  pv_gl_stride=int(gl_stride.value) if gl_stride.value else None, pv_gl_scale=float(gl_scale.value))
@@ -883,6 +924,8 @@ def preview(ctx: Ctx) -> None:
             ec.on("chart:click", on_click, ["value", "seriesIndex"])
         if select:
             ec.client.run_javascript(_take_brush_js(ec.id))
+        if p.get("pv_ruler_on"):
+            ec.client.run_javascript(_ruler_js(ec.id))
         last["el_id"] = ec.id
         if pb[0] is not None:
             pb[0].on_chart(view_state())
@@ -969,6 +1012,7 @@ def preview(ctx: Ctx) -> None:
             return
         unlocked_reset()
         p["pv_sel"] = charts.sel_for_plane(p.get("pv_sel"), pl_sel.value)   # a layer box becomes a fixed 3-D box
+        p["pv_ruler"] = None
         p["pv_index"] = None
         set_axis()
         redraw()
@@ -990,6 +1034,9 @@ def preview(ctx: Ctx) -> None:
     mode_tg.on_value_change(on_mode)
     zoom_btn.on_click(reset_zoom)
     clear_btn.on_click(clear_sel)
+    ruler_sw.on_value_change(on_ruler_switch)
+    ruler_clear.on_click(clear_ruler)
+    ui.on("gfp_ruler", on_ruler_click)
     apply_sel_btn.on_click(apply_bounds)
     for a in "xyz":
         lo_in[a].on("keydown.enter", apply_bounds)

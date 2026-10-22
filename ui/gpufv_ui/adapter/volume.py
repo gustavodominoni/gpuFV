@@ -3,17 +3,23 @@
 The browser ray-marches a WebGL2 3-D texture (web/static/gf_volume.js). Two bytes per cell, x fastest, then y, then z
 (blockMesh's cell order, so no transpose):
   R: the value, 1..255 over [vmin, vmax] (clamped), times the mask;
-  G: the mask, 255 visible, 0 hidden (gas when "hide gas" is on, NaN values).
+  G: the mask, 255 visible, 0 hidden (gas when "hide gas" is on, cells outside the threshold, NaN values).
 With linear filtering R/G is the mean of the visible neighbours, and G/255 their share: no dark halo at the gas edge.
+Up to two more fields (clip by another field's value, contours coloured by another field) make it four bytes per
+cell: B and A hold them like R (1..255 over their own linear range, times the same mask).
 
 Graded meshes keep their true geometry through per-axis lookup tables: a uniform coordinate across the box -> the
-texture coordinate (cell i spans [i/n, (i+1)/n]), piecewise linear through the cell edges."""
+texture coordinate (cell i spans [i/n, (i+1)/n]), piecewise linear through the cell edges.
+
+Also the pure parts of the view's filters: threshold conditions, contour lists, ruler points."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -21,6 +27,7 @@ import numpy as np
 from .fields import StructuredGrid
 
 N_LUT = 1024
+MAX_CONTOURS = 6                     # iso-surfaces drawn at once (shader uniform arrays)
 
 
 @dataclass
@@ -34,6 +41,8 @@ class Volume:
     vmax: float
     visible: int                     # cells with mask 255
     log: bool = False                # colours (and opacity) spread over log10(value)
+    nch: int = 2                     # bytes per cell: 2 (RG8) or 4 (RGBA8, extra fields in B and A)
+    extra: list[Any] = field(default_factory=list)      # per extra channel: (vmin, vmax) or None
 
 
 LOG_DECADES = 6                      # a log range whose low end is <= 0 starts this many decades below the top
@@ -69,9 +78,30 @@ def to_unit(values: Any, vmin: float, vmax: float, log: bool = False) -> Any:
     return (v - vmin) / span
 
 
-def quantise(values: Any, vmin: float, vmax: float, hidden: Any = None, log: bool = False) -> bytes:
+def from_unit(u: float, vmin: float, vmax: float, log: bool = False) -> float:
+    """The inverse of to_unit: place 0..1 in the colour range -> value."""
+    if log:
+        vmin, vmax = log_range(vmin, vmax)
+        return float(10.0 ** (np.log10(vmin) + float(u) * (np.log10(vmax) - np.log10(vmin))))
+    return float(vmin + float(u) * (vmax - vmin))
+
+
+def _levels(v: np.ndarray, ok: np.ndarray, vmin: float, vmax: float, log: bool) -> np.ndarray:
+    """1..255 over the range where ok, 0 elsewhere."""
+    u = to_unit(np.where(ok, v, np.nan), vmin, vmax, log)
+    q = np.clip(np.rint(1.0 + 254.0 * np.nan_to_num(u, nan=0.0, neginf=0.0)), 1, 255).astype(np.uint8)
+    return np.where(ok, q, 0).astype(np.uint8)
+
+
+def n_channels(extra: Any) -> int:
+    return 4 if extra and any(e is not None for e in extra) else 2
+
+
+def quantise(values: Any, vmin: float, vmax: float, hidden: Any = None, log: bool = False,
+             extra: Any = None) -> bytes:
     """RG8 bytes of the module docstring. hidden: bool per cell (True = transparent), or None. log: the 254 levels
-    are spread over log10 of the range (values <= 0 get the lowest)."""
+    are spread over log10 of the range (values <= 0 get the lowest). extra: up to two (values, vmin, vmax) or None,
+    for B and A (linear): RGBA8 when any is given."""
     v = np.asarray(values, dtype=np.float64).ravel()
     ok = np.isfinite(v)
     if hidden is not None:
@@ -79,11 +109,17 @@ def quantise(values: Any, vmin: float, vmax: float, hidden: Any = None, log: boo
         if h.shape != v.shape:
             raise ValueError(f"mask has {h.size} values for {v.size} cells")
         ok &= ~h
-    u = to_unit(np.where(ok, v, np.nan), vmin, vmax, log)
-    q = np.clip(np.rint(1.0 + 254.0 * np.nan_to_num(u, nan=0.0, neginf=0.0)), 1, 255).astype(np.uint8)
-    out = np.empty((v.size, 2), dtype=np.uint8)
-    out[:, 0] = np.where(ok, q, 0)
+    nch = n_channels(extra)
+    out = np.zeros((v.size, nch), dtype=np.uint8)
+    out[:, 0] = _levels(v, ok, vmin, vmax, log)
     out[:, 1] = np.where(ok, 255, 0)
+    for k, e in enumerate((extra or [])[:2] if nch == 4 else []):
+        if e is None:
+            continue
+        ev = np.asarray(e[0], dtype=np.float64).ravel()
+        if ev.shape != v.shape:
+            raise ValueError(f"extra field has {ev.size} values for {v.size} cells")
+        out[:, 2 + k] = _levels(ev, ok & np.isfinite(ev), float(e[1]), float(e[2]), False)
     return out.tobytes()
 
 
@@ -98,29 +134,32 @@ def axis_lookup(edges: Any, n_lut: int = N_LUT, flip: bool = False) -> np.ndarra
 
 
 def build_volume(grid: StructuredGrid, values: Any, *, vmin: float, vmax: float, hidden: Any = None,
-                 scale: float = 1e3, flip: str = "y", log: bool = False) -> Volume:
+                 scale: float = 1e3, flip: str = "y", log: bool = False, extra: Any = None) -> Volume:
     """flip: the axis drawn upside down (the depth axis: the beam enters from its min), or ''. log: a log colour
-    scale (a low end <= 0 is raised, see log_range; Volume.vmin is the range actually used)."""
+    scale (a low end <= 0 is raised, see log_range; Volume.vmin is the range actually used). extra: see quantise."""
     v = np.asarray(values, dtype=np.float64).ravel()
     if v.size != grid.n_cells:
         raise ValueError(f"field has {v.size} values for {grid.n_cells} cells")
     if log:
         vis = v if hidden is None else v[~np.asarray(hidden, dtype=bool).ravel()]
         vmin, vmax = log_range(vmin, vmax, vis)
-    data = quantise(v, vmin, vmax, hidden, log)
+    data = quantise(v, vmin, vmax, hidden, log, extra)
+    nch = n_channels(extra)
     edges = [grid.edges(a) for a in "xyz"]
     lut = np.stack([axis_lookup(e, flip=(a == flip)) for a, e in zip("xyz", edges)])
     return Volume(data=data, shape=(grid.nx, grid.ny, grid.nz),
                   lo=tuple(float(e[0] * scale) for e in edges), hi=tuple(float(e[-1] * scale) for e in edges),
-                  lut=lut, vmin=float(vmin), vmax=float(vmax), visible=int(len(data) // 2 - data[1::2].count(0)),
-                  log=bool(log))
+                  lut=lut, vmin=float(vmin), vmax=float(vmax),
+                  visible=int(np.count_nonzero(np.frombuffer(data, np.uint8)[1::nch])), log=bool(log), nch=nch,
+                  extra=[None if e is None else (float(e[1]), float(e[2])) for e in (extra or [])[:2]]
+                  if nch == 4 else [])
 
 
 def header(vol: Volume, **extra: Any) -> dict[str, Any]:
     """JSON-able description sent next to the bytes."""
     return {"shape": list(vol.shape), "lo": list(vol.lo), "hi": list(vol.hi), "vmin": vol.vmin, "vmax": vol.vmax,
             "log": vol.log, "nlut": int(vol.lut.shape[1]), "lut": [np.round(r, 6).tolist() for r in vol.lut], "visible": vol.visible,
-            **extra}
+            "nch": vol.nch, **extra}
 
 
 FRAMES_CAP = 400 * 2 ** 20          # bytes of all the frames of a 3-D playback (browser memory)
@@ -147,3 +186,108 @@ def clip_box(lo: Any, hi: Any, dom_lo: Any, dom_hi: Any) -> tuple[list[float], l
     a = [max(float(x), float(d)) for x, d in zip(lo, dom_lo)]
     b = [min(float(x), float(d)) for x, d in zip(hi, dom_hi)]
     return (a, b) if all(y > x for x, y in zip(a, b)) else None
+
+
+# -- filters of the 3-D view -----------------------------------------------------------------
+
+def _num(s: Any) -> float | None:
+    try:
+        v = float(str(s).strip())
+    except (TypeError, ValueError):
+        return None
+    return v if np.isfinite(v) else None
+
+
+def clean_conditions(rows: Any) -> list[dict[str, Any]]:
+    """The complete rows of the threshold editor as derived.region_mask conditions: numbers parsed, rows without a
+    field, a known operator or their value(s) left out."""
+    from .derived import COND_OPS
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict) or not r.get("field") or r.get("op") not in COND_OPS:
+            continue
+        v, v2 = _num(r.get("value")), _num(r.get("value2"))
+        if v is None or (r["op"] == "between" and v2 is None):
+            continue
+        c = {"field": str(r["field"]), "op": r["op"], "value": v}
+        if r["op"] == "between":
+            c["value2"] = v2
+        out.append(c)
+    return out
+
+
+def threshold_spec(on: bool, region: str | None, rows: Any, combine: str = "all") -> dict[str, Any] | None:
+    """What the threshold keeps: a region (None or "All cells": no restriction) and inline conditions; None when
+    it is off or restricts nothing."""
+    conds = clean_conditions(rows)
+    region = None if not region or region == "All cells" else str(region)
+    if not on or (region is None and not conds):
+        return None
+    return {"region": region, "conditions": conds, "combine": "any" if combine == "any" else "all"}
+
+
+def threshold_fields(spec: dict[str, Any] | None, pipe: Any) -> list[str]:
+    """The fields a threshold reads (coordinates left out), to skip times where one is missing."""
+    from .derived import COORDS, region_conditions
+    if not spec:
+        return []
+    conds = list(spec["conditions"])
+    if spec.get("region"):
+        conds += region_conditions(spec["region"], pipe)[0]
+    out: list[str] = []
+    for c in conds:
+        f = c.get("field", "")
+        if f and f not in COORDS and f not in out:
+            out.append(f)
+    return out
+
+
+def threshold_keep(case: Path, tname: str, spec: dict[str, Any] | None, pipe: Any, n_cells: int) -> np.ndarray | None:
+    """True for the cells the threshold keeps at a time (the region and the conditions), None without one."""
+    from .derived import region_mask
+    if not spec:
+        return None
+    keep = np.ones(n_cells, dtype=bool)
+    if spec.get("region"):
+        keep &= region_mask(case, tname, spec["region"], pipe, n_cells)
+    if spec["conditions"]:
+        keep &= region_mask(case, tname, spec["conditions"], pipe, n_cells, combine=spec["combine"])
+    return keep
+
+
+_HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def contour_list(rows: Any, unit: Any, max_n: int = MAX_CONTOURS) -> list[dict[str, Any]]:
+    """The contours to draw: [{u (place in the colour range), col ("#rrggbb", or None: the colour map at the
+    value), a (opacity)}] of the rows switched on with a value inside the colour range, sorted by u, at most max_n.
+    unit: value -> place 0..1 in the colour range."""
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict) or not r.get("on"):
+            continue
+        v = _num(r.get("value"))
+        if v is None:
+            continue
+        u = float(unit(v))
+        if not np.isfinite(u) or not 0.0 < u < 1.0:   # at or beyond the ends the clamped value never crosses it
+            continue
+        col = str(r.get("colour") or "").strip()
+        a = _num(r.get("alpha"))
+        out.append({"u": u, "col": col if _HEX.match(col) else None,
+                    "a": 0.85 if a is None else min(max(a, 0.05), 1.0)})
+    return sorted(out, key=lambda c: c["u"])[:max_n]
+
+
+def parse_point(text: Any) -> list[float] | None:
+    """'x, y, z' (commas, semicolons or spaces) [mm] -> [x, y, z], else None."""
+    parts = [s for s in re.split(r"[,;\s]+", str(text or "").strip().strip("()[]")) if s]
+    vals = [_num(s) for s in parts]
+    return vals if len(vals) == 3 and all(v is not None for v in vals) else None   # type: ignore[return-value]
+
+
+def measure(a: Any, b: Any) -> dict[str, Any]:
+    """Distance between two points [mm] and its components."""
+    d = np.asarray(b, dtype=np.float64) - np.asarray(a, dtype=np.float64)
+    return {"a": [float(x) for x in a], "b": [float(x) for x in b], "d": float(np.linalg.norm(d)),
+            "delta": [float(x) for x in d]}

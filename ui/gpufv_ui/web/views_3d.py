@@ -3,7 +3,12 @@
 The server builds the RG8 volume (adapter/volume.py) and serves the bytes on a GET route (not the websocket); the
 browser ray-marches it. Opacity, mode, colours and the camera change in the browser only; field, time, colour range
 and "hide gas" rebuild the volume. Outlines (domain, plate regions A/B, the Field preview's selection and slice, the
-beam) are drawn as lines, so they show even at opacity 0."""
+beam) are drawn as lines, so they show even at opacity 0.
+
+Filters (ParaView-like): Threshold (a region and/or conditions on any field, per frame time: the cells outside are
+hidden in the bytes), Clip by value (one side of an iso-value with a solid cut face; another field than the shown
+one travels in the texture's B channel), Contours (several iso-surfaces, optionally coloured by a field in A), a
+Ruler (points picked in the view by the shader or typed, in mm) and interpolated playback between writes."""
 
 from __future__ import annotations
 
@@ -126,7 +131,7 @@ def view3d(ctx: Ctx) -> None:
             return
         tnames = [n for _, n in times]
         if p.get("v3_case") != str(case):
-            p.update(v3_case=str(case), v3_time=tnames[-1], v3_field=None, v3_range=None)
+            p.update(v3_case=str(case), v3_time=tnames[-1], v3_field=None, v3_range=None, v3_thr=None)
         scale = 1e3 if g.source != "indices" else 1.0
         flip = ctx.cfg.get("preview.depth_axis", "y")
         with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
@@ -200,15 +205,25 @@ def view3d(ctx: Ctx) -> None:
                         ui.icon("layers").style("font-size:14px")
                         ui.label("Surfaces")
                     with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:3px"):
-                        iso_sw = ui.switch("Iso-surface of the field", value=bool(p.get("v3_iso_on"))).props("dense")\
-                            .tooltip("A shaded surface where the field equals the value (e.g. T = Tsolidus: the "
-                                     "melt-pool shell). Changes stay in the browser.")
+                        ui.label("Contours: shaded surfaces where the field equals a value (e.g. T = Tsolidus: the "
+                                 "melt-pool shell). Colour: empty = the colour map at the value.")\
+                            .classes("gf-muted").style("font-size:10.5px")
+                        cont_box = ui.element("div").style("display:flex;flex-direction:column;gap:2px")
                         with ui.row().classes("no-wrap items-center").style("gap:4px"):
-                            iso_in = text_input(str(p.get("v3_iso") or ""), placeholder="value")
-                            ts_btn = button("Ts", tip="Solidus temperature of metal A (physicalProperties.phase1)")
-                            tl_btn = button("Tl", tip="Liquidus temperature of metal A")
-                        iso_a = ui.slider(min=0.05, max=1.0, step=0.05, value=float(p.get("v3_iso_a", 0.85)))\
-                            .props("dense label").tooltip("Opacity of the iso-surface")
+                            c_add = button("Add contour", icon="add",
+                                           tip=f"Another iso-value (up to {vo.MAX_CONTOURS} at once)")
+                            ts_btn = button("Ts", tip="A contour at the solidus temperature of metal A "
+                                                      "(physicalProperties.phase1)")
+                            tl_btn = button("Tl", tip="A contour at the liquidus temperature of metal A")
+                        with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                            ui.label("Colour by").classes("gf-muted").style("font-size:11px")
+                            cby_sel = ui.select({"": "Own colours"}, value="")\
+                                .props("dense outlined options-dense").classes("gf-input").style("width:120px")\
+                                .tooltip("Colour every contour by another field at the surface (its own colour "
+                                         "map and range; rebuilds the volume)")
+                            ccm_sel = ui.select(list(COLORMAPS), value=colormap_name(p.get("v3_ccm") or "Viridis"))\
+                                .props("dense outlined options-dense").classes("gf-input").style("width:100px")
+                        cby_bar = ui.html("", sanitize=False)
                         if_sw = ui.switch("Metal surface (interface)", value=bool(p.get("v3_if_on"))).props("dense")\
                             .tooltip("The metal/gas interface (alpha.phase1 = 0.5), needs Hide gas")
                         if_a = ui.slider(min=0.05, max=1.0, step=0.05, value=float(p.get("v3_if_a", 0.3)))\
@@ -234,6 +249,56 @@ def view3d(ctx: Ctx) -> None:
                             c_pos = ui.slider(min=0.0, max=1.0, step=0.005, value=float(c.get("pos", 0.5)))\
                                 .props("dense").tooltip(f"Position of the {a} cut")
                             clips[a] = (c_on, c_keep, c_pos, c_lbl)
+                        # clip by value (ParaView's Clip by Scalar): one side of an iso-value, a solid cut face
+                        vcs = p.get("v3_vclip") if isinstance(p.get("v3_vclip"), dict) else {}
+                        with ui.row().classes("no-wrap items-center").style("gap:6px;margin-top:4px"):
+                            vc_on = ui.switch("By value", value=bool(vcs.get("on"))).props("dense")\
+                                .tooltip("Keep one side of a value of a field; the cut surface is drawn solid, "
+                                         "coloured by the shown field")
+                            vc_keep = ui.toggle({"above": "keep ≥", "below": "keep ≤"},
+                                                value=vcs.get("keep") if vcs.get("keep") in ("above", "below")
+                                                else "above")\
+                                .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
+                        with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                            vc_field = ui.select({"": "Shown field"}, value="")\
+                                .props("dense outlined options-dense").classes("gf-input").style("width:130px")\
+                                .tooltip("The field whose value cuts (another field rebuilds the volume)")
+                            vc_in = text_input(str(vcs.get("value") or ""), placeholder="value", width="90px")
+                            vc_unit = ui.label("").classes("gf-muted").style("font-size:11px")
+                        vc_pos = ui.slider(min=0.0, max=1.0, step=0.002, value=0.5).props("dense")\
+                            .tooltip("The value across the range of the field")
+                        ui.label("Cut face opacity").classes("gf-muted").style("font-size:11px")
+                        vc_a = ui.slider(min=0.0, max=1.0, step=0.05, value=float(vcs.get("a", 1.0)))\
+                            .props("dense label").tooltip("1: solid; 0: no cut face, the removed side only hidden")
+                with ui.element("div").classes("gf-group"):
+                    with ui.element("div").classes("gf-group-title"):
+                        ui.icon("filter_alt").style("font-size:14px")
+                        ui.label("Threshold")
+                    with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:3px"):
+                        ths = p.get("v3_thr") if isinstance(p.get("v3_thr"), dict) else {}     # this case's
+                        thr_sw = ui.switch("Show only the matching cells", value=bool(ths.get("on"))).props("dense")\
+                            .tooltip("Cells outside the region or the conditions are transparent (with Hide gas: "
+                                     "both apply). Every frame of a playback uses the fields of its own time.")
+                        with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                            ui.label("Region").classes("gf-muted").style("font-size:11px")
+                            regions = derived.load(case).region_names()
+                            thr_reg = ui.select(regions, value=ths.get("region") if ths.get("region") in regions
+                                                else regions[0])\
+                                .props("dense outlined options-dense").classes("gf-input").style("width:170px")\
+                                .tooltip("A built-in region or one of the case's pipeline (Results > Filters & "
+                                         "pipeline)")
+                        with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                            ui.label("and conditions, matching").classes("gf-muted").style("font-size:11px")
+                            thr_comb = ui.toggle({"all": "all", "any": "any"},
+                                                 value="any" if ths.get("combine") == "any" else "all")\
+                                .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
+                        thr_box = ui.element("div").style("display:flex;flex-direction:column;gap:2px")
+                        with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                            thr_add = button("Add condition", icon="add",
+                                             tip="A condition on a field or a coordinate (x, y, z in mm)")
+                            thr_apply = button("Apply", icon="check", primary=True,
+                                               tip="Rebuild with these conditions (Enter in a value too)")
+                        thr_info = ui.label("").classes("gf-muted").style("font-size:11px;overflow-wrap:anywhere")
                 with ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("view_agenda").style("font-size:14px")
@@ -292,6 +357,27 @@ def view3d(ctx: Ctx) -> None:
                         ui.label("Drag: rotate · right-drag or Shift-drag: pan · wheel: zoom. "
                                  "The depth axis (y) points down, like Field preview.")\
                             .classes("gf-muted").style("font-size:10.5px")
+                with ui.element("div").classes("gf-group"):
+                    with ui.element("div").classes("gf-group-title"):
+                        ui.icon("straighten").style("font-size:14px")
+                        ui.label("Ruler")
+                    with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:3px"):
+                        rl_pick = ui.switch("Pick points in the view", value=False).props("dense")\
+                            .tooltip("Click two points: each is the first visible thing under the pointer (a slice, "
+                                     "a surface, or the first cell above the minimum opacity). Dragging still "
+                                     "rotates.")
+                        for k in "AB":
+                            with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                                ui.label(k).classes("gf-muted").style("font-size:11px;width:10px")
+                                inp = text_input("", placeholder="x, y, z [mm]")
+                                if k == "A":
+                                    rl_a = inp
+                                else:
+                                    rl_b = inp
+                        with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                            rl_add = button("Measure", icon="straighten", tip="The distance between the typed points")
+                            rl_clear = button("Clear", icon="clear", tip="Remove all measurements")
+                        rl_list = ui.html("", sanitize=False).style("font-size:11px")
                 with group("Streamlines (Stream Tracer)", "air", classes="w-full"):
                     with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
                         ui.label("Vector").classes("gf-muted")
@@ -356,11 +442,30 @@ def view3d(ctx: Ctx) -> None:
                             pfps = ui.slider(min=1, max=30, step=1, value=int(p.get("v3_fps", 5))).props("dense label")\
                                 .style("width:160px")
                             ploop = ui.switch("Loop", value=bool(p.get("v3_loop", True))).props("dense")
+                            pint = ui.switch("Interpolate between writes", value=bool(p.get("v3_interp")))\
+                                .props("dense")\
+                                .tooltip("Time runs continuously (at this speed, a mean write interval per frame) "
+                                         "and each picture mixes the two neighbouring writes linearly in time; a cell "
+                                         "hidden in either write shows the nearer one")
                     pctl.set_visibility(False)
         pctl.move(left_slot)
 
-    state: dict[str, Any] = {"loaded": False, "vrange": None, "log": False, "gen": 0, "player": False}
+    # thr / xnames / xr: the threshold, the extra fields (B: clip by value, A: contour colours) and their ranges
+    # the shown bytes were built with
+    state: dict[str, Any] = {"loaded": False, "vrange": None, "log": False, "gen": 0, "player": False,
+                             "thr": None, "xnames": [None, None], "xr": [None, None], "sync": False,
+                             "want": {"vc": str(vcs.get("field") or ""), "cby": str(p.get("v3_cby") or "")}}
     prog = {"done": 0, "total": 0, "busy": False, "cancel": threading.Event()}
+    # contours: the first one is the older single iso-surface (its saved value, switch and opacity)
+    saved_c = p.get("v3_contours")
+    contours: list[dict[str, Any]] = [dict(c) for c in saved_c if isinstance(c, dict)][:vo.MAX_CONTOURS] \
+        if isinstance(saved_c, list) else []
+    if not contours:
+        contours.append({"on": bool(p.get("v3_iso_on")), "value": str(p.get("v3_iso") or ""), "colour": "",
+                         "alpha": float(p.get("v3_iso_a", 0.85))})
+    conds: list[dict[str, Any]] = [dict(c) for c in ths.get("conds") or [] if isinstance(c, dict)]
+    measures: list[dict[str, Any]] = []         # ruler: the last few measurements
+    ruler: dict[str, Any] = {"a": None}         # the first point of the next one (picked)
 
     def js(code: str) -> None:
         ui.run_javascript(code)
@@ -391,9 +496,11 @@ def view3d(ctx: Ctx) -> None:
              "wlo": 0.0 if wlo is None else min(max(unit(wlo), 0.0), 1.0),
              "whi": 1.0 if whi is None else min(max(unit(whi), 0.0), 1.0),
              "stops": COLORMAPS[cm_sel.value], "show": {k: bool(s.value) for k, s in shows.items()}}
-        iso = num(iso_in.value)
-        o.update(isoOn=bool(iso_sw.value) and iso is not None, isoU=-1.0 if iso is None else unit(iso),
-                 isoA=float(iso_a.value), ifaceOn=bool(if_sw.value), ifaceA=float(if_a.value))
+        o.update(contours=vo.contour_list(contours, unit), contourBy=bool(state["xnames"][1]),
+                 cstops=COLORMAPS[ccm_sel.value], ifaceOn=bool(if_sw.value), ifaceA=float(if_a.value),
+                 vclip=vclip_opts(unit), pick=bool(rl_pick.value), rulerA=ruler["a"],
+                 rulers=[{"a": m["a"], "b": m["b"], "label": f"{k + 1}: {m['d']:.4g} mm"}
+                         for k, m in enumerate(measures)])
         def along(a: str, f: float) -> float:      # slider fraction -> position along the axis (display units)
             e = g.edges(a) * scale
             return float(e[0] + f * (e[-1] - e[0]))
@@ -417,8 +524,10 @@ def view3d(ctx: Ctx) -> None:
                  aspeed=float(s_aspeed.value), sstops=COLORMAPS[s_cm.value])
         p.update(v3_s_vol=bool(s_vol.value), v3_s_alpha=float(s_alpha.value), v3_s_anim=bool(s_anim.value),
                  v3_s_aspeed=float(s_aspeed.value), v3_s_cm=s_cm.value)
-        p.update(v3_iso_on=bool(iso_sw.value), v3_iso=iso_in.value, v3_iso_a=float(iso_a.value),
-                 v3_if_on=bool(if_sw.value), v3_if_a=float(if_a.value))
+        p.update(v3_contours=contours, v3_if_on=bool(if_sw.value), v3_if_a=float(if_a.value), v3_ccm=ccm_sel.value,
+                 v3_cby=cby_sel.value or "",
+                 v3_vclip={"on": bool(vc_on.value), "keep": vc_keep.value, "field": vc_field.value or "",
+                           "value": vc_in.value, "a": float(vc_a.value)})
         p.update(v3_mode=o["mode"], v3_min=float(min_op.value), v3_zero=bool(zero_sw.value), v3_max=o["maxOp"],
                  v3_gamma=o["gamma"], v3_dens=float(dens.value), v3_wlo=wlo_in.value, v3_whi=whi_in.value,
                  v3_cmap=cm_sel.value, **{f"v3_show_{k}": bool(s.value) for k, s in shows.items()})
@@ -437,6 +546,208 @@ def view3d(ctx: Ctx) -> None:
             js(f"gfVolume.set('{cid}', {json.dumps(opts())})")
         if state["vrange"]:
             colourbar(state["vrange"], state.get("unit", ""))
+        cby_colourbar()
+
+    # -- filters: clip by value, contours, threshold, ruler ----------------------------------------------------
+    def funit(name: str) -> str:
+        return derived.unit(name, derived.load(case), UNITS)
+
+    def cby_colourbar() -> None:
+        """The colour bar of the field the contours are coloured by (its range in the shown volume)."""
+        name, r = state["xnames"][1], state["xr"][1]
+        if not name or r is None:
+            cby_bar.content = ""
+            return
+        stops = COLORMAPS[ccm_sel.value]
+        grad = ", ".join(f"{c} {100 * i / (len(stops) - 1):.0f}%" for i, c in enumerate(stops))
+        cby_bar.content = (f"<div style='height:8px;border-radius:2px;background:linear-gradient(90deg, {grad})'></div>"
+                           f"<div style='display:flex;justify-content:space-between;font-size:10.5px' class='gf-muted'>"
+                           f"<span>{r[0]:.4g}</span><span>{name} {funit(name)}</span><span>{r[1]:.4g}</span></div>")
+
+    def xnames_now() -> list[str | None]:
+        """The extra fields the filters need in the volume: [clip field (B), contour colour field (A)]."""
+        f = f_sel.value
+        b = vc_field.value if vc_on.value and vc_field.value and vc_field.value != f else None
+        a = cby_sel.value if cby_sel.value and cby_sel.value != f else None
+        return [b, a]
+
+    def thr_now() -> dict[str, Any] | None:
+        return vo.threshold_spec(bool(thr_sw.value), thr_reg.value, conds, thr_comb.value)
+
+    def vc_range() -> tuple[float, float, bool] | None:
+        """(low, high, log) of the field that clips, as in the shown volume, or None (not built yet)."""
+        if vc_field.value and vc_field.value != f_sel.value:
+            r = state["xr"][0] if state["xnames"][0] == vc_field.value else None
+            return None if r is None else (r[0], r[1], False)
+        vr = state["vrange"]
+        return None if vr is None else (vr[0], vr[1], state["log"])
+
+    def vclip_opts(unit) -> dict[str, Any] | None:
+        v, r = num(vc_in.value), vc_range()
+        if not vc_on.value or v is None or r is None:
+            return None
+        other = bool(vc_field.value and vc_field.value != f_sel.value)
+        u = float(vo.to_unit(v, r[0], r[1])) if other else unit(v)
+        return {"u": min(max(u, -1.0), 2.0), "ch": 2 if other else 0,
+                "side": 1 if vc_keep.value == "above" else -1, "a": float(vc_a.value)}
+
+    def vc_from_slider(e) -> None:
+        r = vc_range()
+        if state["sync"] or r is None:
+            return
+        vc_in.value = f"{vo.from_unit(float(e.value), *r):.5g}"
+        push_opts()
+
+    def vc_sync(_=None) -> None:
+        """The slider (and unit) follow the typed value."""
+        r, v = vc_range(), num(vc_in.value)
+        name = vc_field.value if vc_field.value and vc_field.value != f_sel.value else f_sel.value
+        vc_unit.text = funit(name or "")
+        if r is not None and v is not None:
+            state["sync"] = True
+            try:
+                vc_pos.value = float(min(max(vo.to_unit(v, *r), 0.0), 1.0))
+            finally:
+                state["sync"] = False
+        push_opts()
+
+    def refilter(_=None) -> None:
+        """A filter that changes the bytes (threshold, the field that clips or colours the contours): rebuild
+        what is shown, the frames too when they are loaded."""
+        save_thr()
+        if thr_now() == state["thr"] and xnames_now() == state["xnames"]:
+            vc_sync()
+            return
+        ui.timer(0.01, preload if state["player"] else load, once=True)
+
+    def save_thr() -> None:
+        p["v3_thr"] = {"on": bool(thr_sw.value), "region": thr_reg.value, "combine": thr_comb.value,
+                       "conds": [dict(c) for c in conds]}
+
+    def draw_conds() -> None:
+        thr_box.clear()
+        flist = fields_for(t_sel.value) + list(derived.COORDS)
+        with thr_box:
+            for c in conds:
+                with ui.row().classes("no-wrap items-center").style("gap:3px"):
+                    fo = flist if not c.get("field") or c["field"] in flist else flist + [c["field"]]
+                    fs = ui.select(fo, value=c.get("field") or None).props("dense outlined options-dense")\
+                        .classes("gf-input").style("width:96px").tooltip("Field, or x / y / z [mm]")
+                    op = ui.select(list(derived.COND_OPS), value=c.get("op") if c.get("op") in derived.COND_OPS
+                                   else ">").props("dense outlined options-dense").classes("gf-input")\
+                        .style("width:58px")
+                    v1 = text_input(str(c.get("value", "")), placeholder="value", width="50px")
+                    v2 = text_input(str(c.get("value2", "")), placeholder="and", width="50px")
+                    v2.set_visibility(op.value == "between")
+                    rm = ui.button(icon="close").props("flat dense round size=xs").tooltip("Remove this condition")
+                fs.on_value_change(lambda e, c=c: c.__setitem__("field", e.value))
+                op.on_value_change(lambda e, c=c, w=v2: (c.__setitem__("op", e.value),
+                                                         w.set_visibility(e.value == "between")))
+                for key, w in (("value", v1), ("value2", v2)):
+                    w.on_value_change(lambda e, c=c, key=key: c.__setitem__(key, e.value))
+                    w.on("keydown.enter", refilter)
+                rm.on_click(lambda c=c: (conds.remove(c), draw_conds(), refilter()))
+
+    def add_cond() -> None:
+        fl = fields_for(t_sel.value)
+        f = "alpha.phase1" if "alpha.phase1" in fl else (fl[0] if fl else "x")
+        conds.append({"field": f, "op": ">", "value": "0.5" if f == "alpha.phase1" else "", "value2": ""})
+        draw_conds()
+
+    def draw_contours() -> None:
+        cont_box.clear()
+        with cont_box:
+            for c in contours:
+                with ui.row().classes("no-wrap items-center").style("gap:3px"):
+                    sw = ui.switch(value=bool(c.get("on"))).props("dense").tooltip("Show this contour")
+                    vin = text_input(str(c.get("value") or ""), placeholder="value", width="64px")
+                    col = ui.color_input(value=str(c.get("colour") or ""), placeholder="auto", preview=True)\
+                        .props("dense outlined hide-bottom-space").classes("gf-input").style("width:112px")\
+                        .tooltip("Colour of this contour; empty: the colour map at its value")
+                    sa = ui.slider(min=0.05, max=1.0, step=0.05, value=float(c.get("alpha", 0.85)))\
+                        .props("dense").style("width:52px").tooltip("Opacity of this contour")
+                    rm = ui.button(icon="close").props("flat dense round size=xs").tooltip("Remove this contour")
+                sw.on_value_change(lambda e, c=c: (c.__setitem__("on", bool(e.value)), push_opts()))
+                vin.on_value_change(lambda e, c=c: c.__setitem__("value", e.value))
+
+                def typed(_=None, c=c, sw=sw) -> None:          # a value typed: the contour shows
+                    if num(c.get("value")) is not None and not sw.value:
+                        sw.value = True                          # pushes
+                    else:
+                        push_opts()
+                vin.on("keydown.enter", typed)
+                vin.on("blur", typed)
+                col.on_value_change(lambda e, c=c: (c.__setitem__("colour", str(e.value or "")), push_opts()))
+                sa.on_value_change(lambda e, c=c: (c.__setitem__("alpha", float(e.value)), push_opts()))
+                rm.on_click(lambda c=c: remove_contour(c))
+
+    def remove_contour(c: dict[str, Any]) -> None:
+        contours.remove(c)
+        if not contours:
+            contours.append({"on": False, "value": "", "colour": "", "alpha": 0.85})
+        draw_contours()
+        push_opts()
+
+    def add_contour(value: str = "") -> bool:
+        if len(contours) >= vo.MAX_CONTOURS:
+            ui.notify(f"At most {vo.MAX_CONTOURS} contours at once.", type="warning")
+            return False
+        contours.append({"on": bool(value), "value": value, "colour": "",
+                         "alpha": float(contours[-1].get("alpha", 0.85)) if contours else 0.85})
+        draw_contours()
+        push_opts()
+        return True
+
+    # ruler
+    def show_measures() -> None:
+        rows = []
+        for k, m in enumerate(measures):
+            dx, dy, dz = m["delta"]
+            rows.append(f"<div><span class='gf-mono'>{k + 1}: {m['d']:.4g} mm</span> <span class='gf-muted'>"
+                        f"(Δx {dx:.3g}, Δy {dy:.3g}, Δz {dz:.3g} mm)</span></div>")
+        rl_list.content = "".join(rows)
+
+    def add_measure(a: list[float], b: list[float]) -> None:
+        measures.append(vo.measure(a, b))
+        del measures[:-10]
+        show_measures()
+        push_opts()
+
+    def pt_text(pt: list[float]) -> str:
+        return ", ".join(f"{x:.5g}" for x in pt)
+
+    def on_pick(e) -> None:
+        a = e.args if isinstance(e.args, dict) else {}
+        if a.get("cid") != cid:
+            return
+        pt = a.get("p")
+        if not isinstance(pt, list) or len(pt) != 3:
+            ui.notify("Nothing visible under the pointer.", type="info")
+            return
+        pt = [float(x) for x in pt]
+        if ruler["a"] is None:
+            ruler["a"] = pt
+            rl_a.value, rl_b.value = pt_text(pt), ""
+            push_opts()
+        else:
+            rl_b.value = pt_text(pt)
+            a0, ruler["a"] = ruler["a"], None
+            add_measure(a0, pt)
+
+    def measure_typed() -> None:
+        a, b = vo.parse_point(rl_a.value), vo.parse_point(rl_b.value)
+        if a is None or b is None:
+            ui.notify("Type both points as x, y, z in mm.", type="warning")
+            return
+        ruler["a"] = None
+        add_measure(a, b)
+
+    def clear_measures() -> None:
+        measures.clear()
+        ruler["a"] = None
+        rl_a.value = rl_b.value = ""
+        show_measures()
+        push_opts()
 
     def overlay_lines(vol: vo.Volume, tname: str) -> list[dict[str, Any]]:
         lo, hi = vol.lo, vol.hi
@@ -499,8 +810,9 @@ def view3d(ctx: Ctx) -> None:
         x = _fv("preview.beam_x_key")
         return None if x is None else x * scale
 
-    def read_masked(tname: str, field: str, hide: bool):
-        """(values, hidden cells or None, note) of one time."""
+    def read_masked(tname: str, field: str, hide: bool, thr: dict[str, Any] | None = None):
+        """(values, hidden cells or None, note) of one time; hidden: gas (Hide gas) and the cells outside the
+        threshold (its conditions read at this time)."""
         raw = derived.read_field_any(case / tname / field, n_cells=g.n_cells).scalar(g.n_cells)
         if raw.size != g.n_cells:
             raise ValueError(f"field size {raw.size} differs from the mesh ({g.n_cells} cells)")
@@ -512,15 +824,44 @@ def view3d(ctx: Ctx) -> None:
                 hidden = charts.gas_cells(a, GAS_3D) if a.size == g.n_cells else None
             except (OSError, FieldFormatError, ValueError) as e:
                 note = f" alpha.phase1 not readable ({e}): gas not hidden."
+        if thr:
+            try:
+                keep = vo.threshold_keep(case, tname, thr, derived.load(case), g.n_cells)
+            except (OSError, FieldFormatError, ValueError) as e:
+                raise ValueError(f"threshold at t = {tname} s: {e}") from e
+            hidden = ~keep if hidden is None else (hidden | ~keep)
         return raw, hidden, note
 
-    def build(tname: str, field: str, hide: bool, rng: list[float] | None, log: bool):
+    def read_extras(tname: str, names: list[str | None]) -> list[np.ndarray | None]:
+        out = []
+        for n in names:
+            if n is None:
+                out.append(None)
+                continue
+            x = derived.read_field_any(case / tname / n, n_cells=g.n_cells).scalar(g.n_cells)
+            if x.size != g.n_cells:
+                raise ValueError(f"{n}: {x.size} values for {g.n_cells} cells")
+            out.append(x)
+        return out
+
+    def shown_range(x: np.ndarray, hidden: np.ndarray | None) -> tuple[float, float] | None:
+        v = x if hidden is None else x[~hidden]
+        v = v[np.isfinite(v)]
+        return charts.data_range(v) if v.size else None
+
+    def build(tname: str, field: str, hide: bool, rng: list[float] | None, log: bool,
+              thr: dict[str, Any] | None = None, xnames: list[str | None] | None = None):
         t0 = time.perf_counter()
-        raw, hidden, note = read_masked(tname, field, hide)
+        raw, hidden, note = read_masked(tname, field, hide, thr)
         vis = raw if hidden is None else raw[~hidden]
         dmin, dmax = charts.data_range(vis)
         vmin, vmax = (float(rng[0]), float(rng[1])) if rng else (dmin, dmax)
-        vol = vo.build_volume(g, raw, vmin=vmin, vmax=vmax, hidden=hidden, scale=scale, flip=flip, log=log)
+        extra = []
+        for x in read_extras(tname, xnames or [None, None]):
+            r = None if x is None else (shown_range(x, hidden) or (0.0, 1.0))
+            extra.append(None if x is None else (x, *r))
+        vol = vo.build_volume(g, raw, vmin=vmin, vmax=vmax, hidden=hidden, scale=scale, flip=flip, log=log,
+                              extra=extra)
         return vol, (dmin, dmax), time.perf_counter() - t0, note
 
     async def load() -> None:
@@ -545,17 +886,20 @@ def view3d(ctx: Ctx) -> None:
             msg.text = "This browser has no WebGL2: the 3-D view cannot be shown."
             return
         msg.text = f"Reading {field} at t = {tname} s ..."
+        thr, xnames = thr_now(), xnames_now()
         try:
             vol, drange, secs, note = await run.io_bound(build, tname, field, bool(gas_sw.value), p.get("v3_range"),
-                                                         bool(log_sw.value))
+                                                         bool(log_sw.value), thr, xnames)
         except (OSError, FieldFormatError, ValueError) as e:
             msg.text = f"Not available: {e}"
             return
         if mine != state["gen"]:
             return
-        state["vrange"] = (vol.vmin, vol.vmax)
-        state["log"] = vol.log
+        state.update(vrange=(vol.vmin, vol.vmax), log=vol.log, thr=thr, xnames=xnames,
+                     xr=vol.extra if vol.nch == 4 else [None, None])
         state["unit"] = derived.unit(field, derived.load(case), UNITS)
+        thr_info.text = (f"{vol.visible:,} of {g.n_cells:,} cells kept ({100 * vol.visible / g.n_cells:.1f} %"
+                         f"{', gas hidden too' if gas_sw.value else ''})." if thr else "")
         vmin_in.value, vmax_in.value = f"{vol.vmin:.6g}", f"{vol.vmax:.6g}"
         tok = _stash(vol.data)
         hdr = vo.header(vol, flip=flip, lines=overlay_lines(vol, tname))
@@ -566,8 +910,8 @@ def view3d(ctx: Ctx) -> None:
             msg.text = f"3-D view failed in the browser: {e}"
             return
         state["loaded"] = True
-        push_opts()
-        msg.text = ""
+        vc_sync()
+        msg.text = "No cell matches the threshold." if thr and vol.visible == 0 else ""
         nx, ny, nz = vol.shape
         info.text = (f"{field} at t = {tname} s: {nx} × {ny} × {nz} = {g.n_cells:,} cells, {vol.visible:,} shown"
                      f"{' (gas hidden)' if gas_sw.value else ''}; data range of the shown cells "
@@ -578,6 +922,10 @@ def view3d(ctx: Ctx) -> None:
     def refresh_fields() -> None:
         fl = fields_for(t_sel.value)
         f_sel.set_options(fl, value=p.get("v3_field") if p.get("v3_field") in fl else (fl[0] if fl else None))
+        # the fields that can clip or colour the contours (the saved choice the first time)
+        for sel, key, none in ((vc_field, "vc", "Shown field"), (cby_sel, "cby", "Own colours")):
+            want = sel.value or state["want"].pop(key, "")
+            sel.set_options({"": none, **{f: f for f in fl}}, value=want if want in fl else "")
 
     def apply_range(_=None) -> None:
         lo, hi = num(vmin_in.value), num(vmax_in.value)
@@ -603,6 +951,7 @@ def view3d(ctx: Ctx) -> None:
     def on_time(_=None) -> None:
         refresh_fields()
         refresh_vectors()
+        draw_conds()
 
         async def again() -> None:
             await load()
@@ -610,36 +959,53 @@ def view3d(ctx: Ctx) -> None:
                 await trace_streams()
         ui.timer(0.01, again, once=True)
 
-    def build_frames(names: list[str], field: str, hide: bool, rng: list[float] | None, log: bool):
-        """All the chosen times as one byte string (one colour range: the user's, else min/max over all frames)."""
+    def build_frames(names: list[str], field: str, hide: bool, rng: list[float] | None, log: bool,
+                     thr: dict[str, Any] | None = None, xnames: list[str | None] | None = None):
+        """All the chosen times as one byte string (one colour range: the user's, else min/max over all frames;
+        the extra fields: min/max over all frames). Also the cells kept per frame."""
         n, cancel = len(names), prog["cancel"]
-        prog.update(done=0, total=n if rng else 2 * n)
+        xnames = xnames or [None, None]
+        has_x = any(xnames)
+        prog.update(done=0, total=n if rng and not has_x else 2 * n)
         pmin = np.inf
-        if rng:
-            vmin, vmax = float(rng[0]), float(rng[1])
-        else:
-            vmin, vmax = np.inf, -np.inf
+        vmin, vmax = (float(rng[0]), float(rng[1])) if rng else (np.inf, -np.inf)
+        xr: list[Any] = [None, None]
+        if not rng or has_x:
             for t in names:
                 if cancel.is_set():
                     return None
-                raw, hidden, _ = read_masked(t, field, hide)
-                vis = raw if hidden is None else raw[~hidden]
-                lo, hi = charts.data_range(vis)
-                vmin, vmax = min(vmin, lo), max(vmax, hi)
-                if log and np.any(vis > 0):          # the smallest positive value, for a log range
-                    pmin = min(pmin, float(vis[vis > 0].min()))
+                raw, hidden, _ = read_masked(t, field, hide, thr)
+                if not rng:
+                    vis = raw if hidden is None else raw[~hidden]
+                    if vis.size:
+                        lo, hi = charts.data_range(vis)
+                        vmin, vmax = min(vmin, lo), max(vmax, hi)
+                    if log and np.any(vis > 0):      # the smallest positive value, for a log range
+                        pmin = min(pmin, float(vis[vis > 0].min()))
+                for k, x in enumerate(read_extras(t, xnames)):
+                    r = None if x is None else shown_range(x, hidden)
+                    if r is not None:
+                        xr[k] = r if xr[k] is None else (min(xr[k][0], r[0]), max(xr[k][1], r[1]))
                 prog["done"] += 1
+        if not np.isfinite(vmin) or not np.isfinite(vmax):      # nothing shown in any frame
+            vmin, vmax = 0.0, 1.0
         if log:
             vmin, vmax = vo.log_range(vmin, vmax, [pmin] if np.isfinite(pmin) else None)
-        parts = []
+        xr = [None if x is None else (xr[k] or (0.0, 1.0)) for k, x in enumerate(xnames)]
+        parts, kept = [], []
         for t in names:
             if cancel.is_set():
                 return None
-            raw, hidden, _ = read_masked(t, field, hide)
-            parts.append(vo.quantise(raw, vmin, vmax, hidden, log))
+            raw, hidden, _ = read_masked(t, field, hide, thr)
+            extra = [None if x is None else (x, *xr[k]) for k, x in enumerate(read_extras(t, xnames))]
+            parts.append(vo.quantise(raw, vmin, vmax, hidden, log, extra))
+            ok = np.isfinite(raw) if hidden is None else np.isfinite(raw) & ~hidden
+            kept.append(int(np.count_nonzero(ok)))
             prog["done"] += 1
-        geo = vo.build_volume(g, np.zeros(g.n_cells), vmin=vmin, vmax=vmax, scale=scale, flip=flip, log=log)
-        return b"".join(parts), geo
+        z = np.zeros(g.n_cells)
+        geo = vo.build_volume(g, z, vmin=vmin, vmax=vmax, scale=scale, flip=flip, log=log,
+                              extra=[None if r is None else (z, *r) for r in xr])
+        return b"".join(parts), geo, kept
 
     async def preload() -> None:
         field = f_sel.value
@@ -647,19 +1013,30 @@ def view3d(ctx: Ctx) -> None:
             return
         i0, i1 = tnames.index(pt0.value), tnames.index(pt1.value)
         chosen = tnames[min(i0, i1):max(i0, i1) + 1]
-        # times without the field (e.g. 0/ has only the initial fields, no epsilon1) are skipped, not fatal
-        have = {n for _, n in derived.times_with(case, field)}          # written or derived
+        thr, xnames = thr_now(), xnames_now()
+        pipe = derived.load(case)
+        try:
+            need = list(dict.fromkeys([field, *vo.threshold_fields(thr, pipe), *(x for x in xnames if x)]))
+        except ValueError as e:
+            pstatus.text = f"Threshold: {e}"
+            return
+        # times without a field (e.g. 0/ has only the initial fields, no epsilon1) are skipped, not fatal
+        have = None
+        for f in need:
+            s = {n for _, n in derived.times_with(case, f, pipe)}       # written or derived
+            have = s if have is None else have & s
         missing = [t for t in chosen if t not in have]
         chosen = [t for t in chosen if t not in missing]
+        what = field if len(need) == 1 else "one of " + ", ".join(need)
         if not chosen:
-            pstatus.text = f"{field} is not written at any of the chosen times."
+            pstatus.text = f"{what[0].upper() + what[1:]} is not written at any of the chosen times."
             return
-        names, every = vo.pick_frames(chosen, int(pevery.value or 1), 2 * g.n_cells)
+        names, every = vo.pick_frames(chosen, int(pevery.value or 1), vo.n_channels(xnames) * g.n_cells)
         p.update(v3_from=pt0.value, v3_to=pt1.value, v3_every=int(pevery.value or 1))
         note = f" (every {every}: the frames must fit in {fbytes(vo.FRAMES_CAP)})" \
             if every > int(pevery.value or 1) else ""
         if missing:
-            note += (f"; skipped {len(missing)} time{'s' if len(missing) > 1 else ''} without {field}: "
+            note += (f"; skipped {len(missing)} time{'s' if len(missing) > 1 else ''} without {what}: "
                      + ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else ""))
         try:
             ok = await ui.run_javascript(_LOADER % int(time.time() // 60), timeout=15)
@@ -675,7 +1052,7 @@ def view3d(ctx: Ctx) -> None:
         pbar.style("display:block")
         try:
             res = await run.io_bound(build_frames, names, field, bool(gas_sw.value), p.get("v3_range"),
-                                     bool(log_sw.value))
+                                     bool(log_sw.value), thr, xnames)
         except (OSError, FieldFormatError, ValueError) as e:
             res = None
             pstatus.text = f"Not available: {e}"
@@ -688,25 +1065,29 @@ def view3d(ctx: Ctx) -> None:
             if prog["cancel"].is_set():
                 pstatus.text = "Cancelled."
             return
-        data, geo = res
+        data, geo, kept = res
         tok = _stash(data)
         bx = beam_x()
         lines = [ln for ln in overlay_lines(geo, names[0]) if ln["key"] != "beam"]
         hdr = vo.header(geo, flip=flip, lines=lines, times=[float(t) for t in names],
                         beam_z=[beam_z(t) for t in names],
                         beam_x=bx if bx is not None and geo.lo[0] <= bx <= geo.hi[0] else 0.5 * (geo.lo[0] + geo.hi[0]),
-                        fps=int(pfps.value), loop=bool(ploop.value))
+                        fps=int(pfps.value), loop=bool(ploop.value), interp=bool(pint.value),
+                        kept=kept if thr else None)
         try:
             r = await ui.run_javascript(f"return gfVolume.frames('{cid}', '/gpufv_volume/{tok}', {json.dumps(hdr)})",
                                         timeout=180)
         except Exception as e:
             pstatus.text = f"Playback failed in the browser: {e}"
             return
-        state.update(loaded=True, player=True, vrange=(geo.vmin, geo.vmax), log=geo.log,
+        state.update(loaded=True, player=True, vrange=(geo.vmin, geo.vmax), log=geo.log, thr=thr, xnames=xnames,
+                     xr=geo.extra if geo.nch == 4 else [None, None],
                      unit=derived.unit(field, derived.load(case), UNITS))
         vmin_in.value, vmax_in.value = f"{geo.vmin:.6g}", f"{geo.vmax:.6g}"
-        push_opts()
+        vc_sync()
         pctl.set_visibility(True)
+        thr_info.text = (f"{min(kept):,} … {max(kept):,} of {g.n_cells:,} cells kept per frame"
+                         f"{' (gas hidden too)' if gas_sw.value else ''}." if thr else "")
         pstatus.text = (f"{len(names)} frames ({fbytes(len(data))}, download {r.get('ms', '?')} ms) · colours "
                         f"{geo.vmin:.5g} … {geo.vmax:.5g} {state['unit']}" + note)
 
@@ -840,11 +1221,26 @@ def view3d(ctx: Ctx) -> None:
     t_sel.on_value_change(on_time)
     f_sel.on_value_change(on_field)
     gas_sw.on_value_change(lambda _: ui.timer(0.01, load, once=True))
-    for w in (mode_tg, cm_sel, zero_sw, inv_sw, *shows.values(), min_op, max_op, gamma, dens, iso_sw, iso_a, if_sw, if_a,
-              *(w for c in clips.values() for w in c[:3]), *(w for s in slices.values() for w in s[:2]), sl_a):
+    for w in (mode_tg, cm_sel, zero_sw, inv_sw, *shows.values(), min_op, max_op, gamma, dens, if_sw, if_a,
+              *(w for c in clips.values() for w in c[:3]), *(w for s in slices.values() for w in s[:2]), sl_a,
+              ccm_sel, vc_keep, vc_a, rl_pick):
         w.on_value_change(push_opts)
-    iso_in.on("keydown.enter", push_opts)
-    iso_in.on("blur", push_opts)
+    # filters
+    draw_contours()
+    draw_conds()
+    c_add.on_click(lambda: add_contour())
+    for w in (vc_on, vc_field, cby_sel, thr_sw, thr_reg, thr_comb):
+        w.on_value_change(refilter)
+    vc_pos.on_value_change(vc_from_slider)
+    vc_in.on("keydown.enter", vc_sync)
+    vc_in.on("blur", vc_sync)
+    thr_add.on_click(add_cond)
+    thr_apply.on_click(refilter)
+    rl_add.on_click(measure_typed)
+    rl_clear.on_click(clear_measures)
+    ui.on("gfv_pick", on_pick)
+    pint.on_value_change(lambda e: (p.__setitem__("v3_interp", bool(e.value)),
+                                    js(f"gfVolume.interp('{cid}', {str(bool(e.value)).lower()})")))
 
     def material(key: str) -> float | None:
         from ..adapter.foamdict import FoamDict
@@ -854,12 +1250,19 @@ def view3d(ctx: Ctx) -> None:
             return None
 
     def iso_preset(key: str) -> None:
+        """A contour at Ts / Tl: in the first row while it is empty, else one more (or the one at that value)."""
         v = material(key)
         if v is None:
             ui.notify(f"{key} not found in constant/physicalProperties.phase1", type="warning")
             return
-        iso_in.value = f"{v:g}"
-        iso_sw.value = True
+        same = [c for c in contours if num(c.get("value")) == v]
+        if same:
+            same[0]["on"] = True
+        elif not str(contours[0].get("value") or "").strip():
+            contours[0].update(value=f"{v:g}", on=True)
+        elif not add_contour(f"{v:g}"):
+            return
+        draw_contours()
         push_opts()
 
     ts_btn.on_click(lambda: iso_preset("Tsolidus"))

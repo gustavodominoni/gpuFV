@@ -1,11 +1,13 @@
 // gpuFV UI: 3-D volume view ("X-ray" style), plain WebGL2, no library.
 // The server sends one scalar field as an RG8 3-D texture (R = value 1..255 times the mask, G = mask; see
-// adapter/volume.py) plus per-axis lookup tables (graded meshes keep their true geometry). The fragment shader
-// ray-marches the box: Blend (front-to-back, opacity from the value), Maximum (MIP, X-ray like), Average.
-// Opacity, colours and the camera change here only: no server round trip.
+// adapter/volume.py; RGBA8 with up to two more fields in B and A) plus per-axis lookup tables (graded meshes keep
+// their true geometry). The fragment shader ray-marches the box: Blend (front-to-back, opacity from the value),
+// Maximum (MIP, X-ray like), Average. Opacity, colours, clips, contours and the camera change here only: no server
+// round trip. The same shader, aimed at one pixel, finds the first visible point under the pointer (the ruler).
 (function () {
   "use strict";
   if (window.gfVolume) return;
+  const NISO = 6;                      // contours at once (adapter/volume.py MAX_CONTOURS)
 
   const VS = `#version 300 es
 in vec2 pos; out vec2 ndc;
@@ -14,18 +16,35 @@ void main() { ndc = pos; gl_Position = vec4(pos, 0.0, 1.0); }`;
   const FS = `#version 300 es
 precision highp float; precision highp sampler3D; precision highp sampler2D;
 in vec2 ndc; out vec4 o;
-uniform sampler3D vol; uniform sampler2D cmap; uniform sampler2D opac; uniform sampler2D lut;
+uniform sampler3D vol; uniform sampler3D vol2; uniform float tmix;
+uniform sampler2D cmap; uniform sampler2D opac; uniform sampler2D lut; uniform sampler2D cmap2;
 uniform mat4 invVP; uniform vec3 bmax; uniform int mode; uniform int steps;
 uniform float nlut; uniform float density; uniform vec3 bg;
-uniform float isoU; uniform float isoA; uniform float ifaceA; uniform vec3 ifaceCol; uniform vec3 cells;
+uniform float ifaceA; uniform vec3 ifaceCol; uniform vec3 cells;
 uniform vec3 clipOn; uniform vec3 clipPos; uniform vec3 clipSide; uniform int invOp;
 uniform vec3 sliceOn; uniform vec3 slicePos; uniform float sliceA; uniform int volOn;
+uniform int nIso; uniform float isoU[${NISO}]; uniform vec4 isoCol[${NISO}]; uniform int isoBy;
+uniform int vcOn; uniform int vcCh; uniform float vcU; uniform float vcSide; uniform float vcA;
+uniform int pick; uniform vec2 pickNdc; uniform float pickOp;
 float lk(int row, float f) {
   float x = clamp(f, 0.0, 1.0) * (nlut - 1.0); int i = int(floor(x)); int j = min(i + 1, int(nlut) - 1);
   return mix(texelFetch(lut, ivec2(i, row), 0).r, texelFetch(lut, ivec2(j, row), 0).r, x - float(i));
 }
-vec2 at(vec3 p) { return texture(vol, vec3(lk(0, p.x), lk(1, p.y), lk(2, p.z))).rg; }
-// surface normal from central differences of channel c (0: value x mask, 1: mask), in box space
+// the texture at box point p. While playback interpolates (tmix > 0) the two neighbouring frames are mixed in
+// value (each channel over its mask); where either frame hides the cell, the nearer frame alone
+vec4 at(vec3 p) {
+  vec3 q = vec3(lk(0, p.x), lk(1, p.y), lk(2, p.z));
+  vec4 s = texture(vol, q);
+  if (tmix <= 0.0) return s;
+  vec4 s2 = texture(vol2, q);
+  if (s.g < 0.004 || s2.g < 0.004) return tmix < 0.5 ? s : s2;
+  float g = mix(s.g, s2.g, tmix);
+  vec3 m = mix(s.rba / s.g, s2.rba / s2.g, tmix) * g;
+  return vec4(m.x, g, m.y, m.z);
+}
+// a channel (value 1..255 times the mask) -> its place 0..1 in its range
+float un(float r, float g) { return clamp((r / g * 255.0 - 1.0) / 254.0, 0.0, 1.0); }
+// surface normal from central differences of channel c (0: value x mask, 1: mask, 2: the clip field), box space
 vec3 normal(vec3 p, int c, vec3 rd) {
   vec3 h = 0.75 / cells; vec3 g;
   g.x = at(p + vec3(h.x, 0, 0))[c] - at(p - vec3(h.x, 0, 0))[c];
@@ -42,8 +61,9 @@ bool clipped(vec3 p) {
   return false;
 }
 // the ray's state, front to back: composited colour / coverage of the layers (and of Blend's medium), the
-// maximum / minimum shown so far (Maximum), the open opacity-weighted sum of Average
-vec3 C; float A; float mx; float mn; float sum; float wsum; float exa;
+// maximum / minimum shown so far (Maximum), the open opacity-weighted sum of Average; picking: the ray parameter
+// of the first layer or visible sample (-1: none yet), curT the parameter of the layer being drawn
+vec3 C; float A; float mx; float mn; float sum; float wsum; float exa; float hitT; float curT;
 // Average: close the stretch of the ray before a layer (its mean colour, its coverage) and start a new one
 void flush() {
   if (wsum > 0.0) {
@@ -59,6 +79,7 @@ void flush() {
 // A tie within 1 % of the colour range goes to the layer: the maximum of many cold samples in front is a hair
 // above the cold value on a slice, which would otherwise let what lies behind the slice show through it
 void layer(vec3 c, float a, float uL) {
+  if (hitT < 0.0) hitT = curT;
   if (mode == 1) {
     bool none = mx < 0.0;
     if (!(uL < 0.0 ? none : (invOp == 1 ? uL <= mn + 0.01 : uL >= mx - 0.01))) return;
@@ -73,29 +94,31 @@ void slices(float t, inout vec3 ts, vec3 ro, vec3 rd) {
     for (int a = 0; a < 3; a++) if (ts[a] <= tb) { tb = ts[a]; b = a; }
     if (b < 0) return;
     ts[b] = 1e30;
-    vec2 s = at((ro + rd * tb) / bmax);
+    vec4 s = at((ro + rd * tb) / bmax);
     if (s.g < 0.5) continue;
-    float u = clamp((s.r / s.g * 255.0 - 1.0) / 254.0, 0.0, 1.0);
+    float u = un(s.r, s.g);
+    curT = tb;
     layer(texture(cmap, vec2(u, 0.5)).rgb, sliceA, u);
   }
 }
 void main() {
-  vec4 a = invVP * vec4(ndc, -1.0, 1.0); vec4 b = invVP * vec4(ndc, 1.0, 1.0);
+  vec2 nd = pick == 1 ? pickNdc : ndc;
+  vec4 a = invVP * vec4(nd, -1.0, 1.0); vec4 b = invVP * vec4(nd, 1.0, 1.0);
   vec3 ro = a.xyz / a.w; vec3 rd = normalize(b.xyz / b.w - ro);
   vec3 inv = 1.0 / rd; vec3 t0 = -ro * inv; vec3 t1 = (bmax - ro) * inv;
   vec3 tmn = min(t0, t1); vec3 tmx = max(t0, t1);
   float tn = max(max(tmn.x, tmn.y), max(tmn.z, 0.0)); float tf = min(min(tmx.x, tmx.y), tmx.z);
-  if (tf <= tn) { o = vec4(bg, 1.0); return; }
+  if (tf <= tn) { o = pick == 1 ? vec4(0.0) : vec4(bg, 1.0); return; }
   float diag = length(bmax); float dt = diag / float(steps);
-  float jit = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  float jit = pick == 1 ? 0.5 : fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
   // Blend: an opacity is "per layer 2 mean cells thick" (cube root of the volume per cell; ParaView's unit
   // distance is one cell), so a melt pool a few dozen cells across shows solid colour at density 1 whatever the
   // size of the plate around it (it was 10 % of the box diagonal, which washed small pools out)
   float hc = pow(bmax.x * bmax.y * bmax.z / (cells.x * cells.y * cells.z), 1.0 / 3.0);
   float ex = dt * density / (2.0 * hc);
   exa = dt * density * 10.0 / diag;            // Average: coverage per slab 10 % of the box diagonal
-  C = vec3(0.0); A = 0.0; mx = -1.0; mn = 2.0; sum = 0.0; wsum = 0.0;
-  float pu = -1.0; float pg = -1.0;
+  C = vec3(0.0); A = 0.0; mx = -1.0; mn = 2.0; sum = 0.0; wsum = 0.0; hitT = -1.0; curT = tn;
+  float pu = -1.0; float pg = -1.0; float pc = -1.0;
   vec3 ts = vec3(1e30);
   for (int a = 0; a < 3; a++) {
     if (sliceOn[a] < 0.5 || abs(rd[a]) < 1e-9) continue;
@@ -105,21 +128,52 @@ void main() {
   for (int k = 0; k < 4096; k++) {
     float t = tn + (float(k) + jit) * dt;
     slices(min(t, tf), ts, ro, rd);
+    if (pick == 1 && hitT >= 0.0) break;
     if (t > tf || A > 0.985) break;
     if (volOn == 0) continue;
+    curT = t;
     vec3 p = (ro + rd * t) / bmax;
-    if (clipped(p)) { pu = -1.0; pg = -1.0; continue; }
-    vec2 s = at(p);
+    if (clipped(p)) { pu = -1.0; pg = -1.0; pc = -1.0; continue; }
+    vec4 s = at(p);
     if (ifaceA > 0.0) {                          // metal/gas interface: the mask crosses 0.5
       if (pg >= 0.0 && (s.g - 0.5) * (pg - 0.5) < 0.0) layer(ifaceCol * shade(normal(p, 1, rd), rd), ifaceA, -1.0);
       pg = s.g;
     }
-    if (s.g < 0.004) { pu = -1.0; continue; }
-    float u = clamp((s.r / s.g * 255.0 - 1.0) / 254.0, 0.0, 1.0);
-    if (isoA > 0.0) {                            // iso-surface of the field: the value crosses isoU
-      if (pu >= 0.0 && s.g > 0.5 && (u - isoU) * (pu - isoU) < 0.0)
-        layer(texture(cmap, vec2(isoU, 0.5)).rgb * shade(normal(p, 0, rd), rd), isoA, isoU);
+    if (s.g < 0.004) { pu = -1.0; pc = -1.0; continue; }
+    float u = un(s.r, s.g);
+    // clip by value (ParaView's Clip by Scalar): the samples on the other side of vcU (of the field, or of the
+    // field in B) are left out; where the ray crosses vcU the cut face is drawn, opaque at vcA = 1, coloured by
+    // the field there
+    if (vcOn == 1) {
+      float c = vcCh == 0 ? u : un(s.b, s.g);
+      if (vcA > 0.0 && pc >= 0.0 && s.g > 0.5 && (c - vcU) * (pc - vcU) < 0.0)
+        layer(texture(cmap, vec2(vcCh == 0 ? vcU : u, 0.5)).rgb * shade(normal(p, vcCh, rd), rd), vcA,
+              vcCh == 0 ? vcU : u);
+      pc = s.g > 0.5 ? c : -1.0;
+      if ((c - vcU) * vcSide < 0.0) { pu = -1.0; continue; }
+    }
+    // contours (iso-surfaces): the value crosses one of the iso-values between two samples, nearest first;
+    // coloured by the colour map at the value, a colour of their own, or the field in A (isoBy, colour map 2)
+    if (nIso > 0) {
+      if (pu >= 0.0 && s.g > 0.5) {
+        vec3 n = vec3(0.0); bool hasN = false;
+        for (int j = 0; j < ${NISO}; j++) {
+          if (j >= nIso) break;
+          int kk = u > pu ? j : nIso - 1 - j;
+          float v = isoU[kk];
+          if ((u - v) * (pu - v) >= 0.0) continue;
+          if (!hasN) { n = normal(p, 0, rd); hasN = true; }
+          vec3 c = isoBy == 1 ? texture(cmap2, vec2(un(s.a, s.g), 0.5)).rgb
+                 : (isoCol[kk].r < 0.0 ? texture(cmap, vec2(v, 0.5)).rgb : isoCol[kk].rgb);
+          layer(c * shade(n, rd), isoCol[kk].a, v);
+        }
+      }
       pu = s.g > 0.5 ? u : -1.0;
+    }
+    if (pick == 1) {                             // the first sample above the pick opacity (or a layer above)
+      if (hitT < 0.0 && texture(opac, vec2(u, 0.5)).r * s.g > pickOp) hitT = t;
+      if (hitT >= 0.0) break;
+      continue;
     }
     if (A > 0.985) break;
     if (mode == 0) {
@@ -132,6 +186,13 @@ void main() {
     } else {                                     // average weighted by the opacity curve
       float w = texture(opac, vec2(u, 0.5)).r * s.g; sum += u * w; wsum += w;
     }
+  }
+  if (pick == 1) {                               // where along the ray, 16 bits of [tn, tf] in R and G
+    if (hitT < 0.0) { o = vec4(0.0); return; }
+    float f = floor(clamp((hitT - tn) / max(tf - tn, 1e-9), 0.0, 1.0) * 65535.0 + 0.5);
+    float hb = floor(f / 256.0);
+    o = vec4(hb / 255.0, (f - hb * 256.0) / 255.0, 0.0, 1.0);
+    return;
   }
   vec3 res = bg;
   if (mode == 1 && volOn == 1) {
@@ -176,6 +237,9 @@ void main() {
   function persp(fovy, asp, n, f) {
     const t = 1 / Math.tan(fovy / 2), o = new Float32Array(16);
     o[0] = t / asp; o[5] = t; o[10] = (f + n) / (n - f); o[11] = -1; o[14] = 2 * f * n / (n - f); return o;
+  }
+  function xf(m, v) {              // m (column-major 4x4) times the vec4 v
+    return [0, 1, 2, 3].map(r => m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r] * v[3]);
   }
   function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
   function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
@@ -227,12 +291,17 @@ void main() {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
       this.lbuf = gl.createBuffer(); this.lines = [];
-      this.tex = { vol: null, cmap: gl.createTexture(), opac: gl.createTexture(), lut: null };
+      this.rbuf = gl.createBuffer(); this.labels = [];
+      this.tex = { vol: null, vol2: null, cmap: gl.createTexture(), opac: gl.createTexture(), lut: null };
       this.opt = { mode: 0, minOp: 0.01, maxOp: 0.9, gamma: 1.0, density: 1, wlo: 0, whi: 1,
                    stops: ["#000004", "#fcffa4"], show: {} };
       this.cam = { theta: 0.75, phi: 0.5, dist: 1, target: [0, 0, 0] };
-      this.L = [1, 1, 1]; this.hdr = null; this.moving = false; this.dirty = false;
-      this.setCmap(this.opt.stops); this.setOpacity();
+      this.L = [1, 1, 1]; this.hdr = null; this.moving = false; this.dirty = false; this.tmix = 0;
+      this.setCmap(this.opt.stops); this.setCmap(this.opt.stops, "cmap2"); this.setOpacity();
+      // ruler labels: plain DOM over the canvas (its parent is position:relative)
+      this.ov = document.createElement("div");
+      this.ov.style.cssText = "position:absolute;inset:0;pointer-events:none;overflow:hidden";
+      if (canvas.parentElement) canvas.parentElement.appendChild(this.ov);
       this.mouse();
       new ResizeObserver(() => this.draw()).observe(canvas);
       new MutationObserver(() => this.draw()).observe(document.body, { attributes: true, attributeFilter: ["class"] });
@@ -282,8 +351,10 @@ void main() {
     set(o) {
       if (o.stops) this.setCmap(o.stops);
       if (o.sstops) this.setCmap(o.sstops, "scmap");
+      if (o.cstops) this.setCmap(o.cstops, "cmap2");
       Object.assign(this.opt, o);
       this.setOpacity();
+      this.cv.style.cursor = this.opt.pick ? "crosshair" : "grab";
       if (o.lines) this.setLines(o.lines);
       this.animLoop();
       this.draw();
@@ -291,6 +362,31 @@ void main() {
     toWorld(p) {           // display coordinates (mm) -> box space [0, L]; the depth axis is drawn upside down
       const h = this.hdr, f = h.flip || "";
       return [0, 1, 2].map(a => "xyz"[a] === f ? h.hi[a] - p[a] : p[a] - h.lo[a]);
+    }
+    fromWorld(w) {         // box space -> display coordinates (mm)
+      const h = this.hdr, f = h.flip || "";
+      return [0, 1, 2].map(a => "xyz"[a] === f ? h.hi[a] - w[a] : h.lo[a] + w[a]);
+    }
+    fmt() {                // texture format of the volume: RG8, or RGBA8 with the extra fields
+      const gl = this.gl;
+      return (this.hdr && this.hdr.nch === 4) ? { i: gl.RGBA8, f: gl.RGBA, n: 4 } : { i: gl.RG8, f: gl.RG, n: 2 };
+    }
+    vol2() {               // the second frame of an interpolated playback, made on first use
+      const gl = this.gl;
+      if (!this.tex.vol2) {
+        const [nx, ny, nz] = this.hdr.shape, f = this.fmt();
+        this.tex.vol2 = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_3D, this.tex.vol2);
+        gl.texImage3D(gl.TEXTURE_3D, 0, f.i, nx, ny, nz, 0, f.f, gl.UNSIGNED_BYTE, null);
+        this.texParams();
+      }
+      return this.tex.vol2;
+    }
+    texParams() {
+      const gl = this.gl;
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+                            [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
+                            [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_3D, k, v);
     }
     setLines(boxes) {      // [{lo, hi, colour (css var or hex), alpha, key}]
       const v = [], segs = [];
@@ -334,14 +430,14 @@ void main() {
       const same = this.hdr && this.hdr.lo.join() === hdr.lo.join() && this.hdr.hi.join() === hdr.hi.join();
       this.hdr = hdr;
       this.L = [0, 1, 2].map(a => hdr.hi[a] - hdr.lo[a]);
-      if (this.tex.vol) gl.deleteTexture(this.tex.vol);
+      for (const k of ["vol", "vol2"]) if (this.tex[k]) { gl.deleteTexture(this.tex[k]); this.tex[k] = null; }
+      this.tmix = 0;
+      const f = this.fmt();
       this.tex.vol = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_3D, this.tex.vol);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RG8, nx, ny, nz, 0, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(buf));
-      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
-                            [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
-                            [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_3D, k, v);
+      gl.texImage3D(gl.TEXTURE_3D, 0, f.i, nx, ny, nz, 0, f.f, gl.UNSIGNED_BYTE, new Uint8Array(buf));
+      this.texParams();
       const lut = new Float32Array(hdr.nlut * 3);
       for (let r = 0; r < 3; r++) lut.set(hdr.lut[r], r * hdr.nlut);
       if (!this.tex.lut) this.tex.lut = gl.createTexture();
@@ -367,14 +463,22 @@ void main() {
       return { VP: mul(P, V), V };
     }
     mouse() {
-      const cv = this.cv; let last = null, btn = 0;
+      const cv = this.cv; let last = null, btn = 0, down = null;
       cv.addEventListener("contextmenu", e => e.preventDefault());
       // middle button: pan, not the browser's autoscroll
       cv.addEventListener("mousedown", e => { if (e.button === 1) e.preventDefault(); });
       cv.addEventListener("auxclick", e => { if (e.button === 1) e.preventDefault(); });
       cv.addEventListener("pointerdown", e => { if (e.button === 1) e.preventDefault();
         last = [e.clientX, e.clientY]; btn = e.button === 0 && !e.shiftKey ? 0 : 1;
+        down = btn === 0 ? [e.clientX, e.clientY] : null;
         cv.setPointerCapture(e.pointerId); this.moving = true; });
+      // ruler: a click (no drag) while picking sends the first visible point under the pointer to the server
+      cv.addEventListener("pointerup", e => {
+        if (!this.opt.pick || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+        this.moving = false;
+        const p = this.pickAt(e.clientX, e.clientY);
+        if (typeof emitEvent === "function") emitEvent("gfv_pick", { cid: cv.id, p: p });
+      });
       cv.addEventListener("pointermove", e => {
         if (!last) return;
         const dx = e.clientX - last[0], dy = e.clientY - last[1]; last = [e.clientX, e.clientY];
@@ -406,22 +510,51 @@ void main() {
       const bg = cssColour("--gf-panel", "#ffffff");
       gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
       if (!this.hdr) return;
-      const { VP } = this.matrices(), p = this.prog;
+      const { VP } = this.matrices(), o = this.opt;
+      this.drawVolume(VP, null, this.moving || animating ? 160 : 520, bg);
+      this.drawStreams(VP);
+      this.drawLines(VP);
+      this.drawRulers(VP);
+    }
+    // the ray-marched volume, slices and surfaces; pick: the NDC of one pixel to find the first visible point
+    // (drawn into a 1 x 1 target), else null. Returns which slice planes are on.
+    drawVolume(VP, pick, steps, bg) {
+      const gl = this.gl, p = this.prog, o = this.opt;
       gl.useProgram(p);
       const U = n => gl.getUniformLocation(p, n);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_3D, this.tex.vol); gl.uniform1i(U("vol"), 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tex.cmap); gl.uniform1i(U("cmap"), 1);
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.tex.opac); gl.uniform1i(U("opac"), 2);
       gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.tex.lut); gl.uniform1i(U("lut"), 3);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.tex.cmap2); gl.uniform1i(U("cmap2"), 4);
+      const mix = this.tmix > 0 && this.tex.vol2 ? this.tmix : 0;
+      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_3D, mix ? this.tex.vol2 : this.tex.vol);
+      gl.uniform1i(U("vol2"), 5); gl.uniform1f(U("tmix"), mix);
       gl.uniformMatrix4fv(U("invVP"), false, invert(VP));
       gl.uniform3fv(U("bmax"), this.L);
-      gl.uniform1i(U("mode"), this.opt.mode);
-      gl.uniform1i(U("steps"), this.moving || animating ? 160 : 520);
+      gl.uniform1i(U("mode"), o.mode);
+      gl.uniform1i(U("steps"), steps);
       gl.uniform1f(U("nlut"), this.hdr.nlut);
-      gl.uniform1f(U("density"), this.opt.density);
+      gl.uniform1f(U("density"), o.density);
       gl.uniform3fv(U("bg"), bg);
-      const o = this.opt;
-      gl.uniform1f(U("isoU"), o.isoU ?? -1); gl.uniform1f(U("isoA"), o.isoOn ? (o.isoA ?? 0.85) : 0);
+      gl.uniform1i(U("pick"), pick ? 1 : 0);
+      gl.uniform2fv(U("pickNdc"), pick || [0, 0]);
+      // picking: the first sample whose opacity is visibly above the floor of the opacity curve
+      const floor = o.minOp ?? 0.01;
+      gl.uniform1f(U("pickOp"), floor + Math.max(0.03 * ((o.maxOp ?? 0.9) - floor), 2 / 255));
+      // contours: [{u (place in the colour range), col ('#rrggbb' or null: the colour map at u), a}]; the older
+      // single iso-surface (isoOn, isoU, isoA) is the first contour
+      const cs = (o.contours || (o.isoOn ? [{ u: o.isoU, col: null, a: o.isoA }] : [])).slice(0, NISO);
+      const isoU = new Float32Array(NISO), isoCol = new Float32Array(4 * NISO);
+      cs.forEach((c, k) => { isoU[k] = c.u; isoCol.set([...(c.col ? hex(c.col) : [-1, -1, -1]), c.a ?? 0.85], 4 * k); });
+      gl.uniform1i(U("nIso"), cs.length); gl.uniform1fv(U("isoU"), isoU); gl.uniform4fv(U("isoCol"), isoCol);
+      gl.uniform1i(U("isoBy"), o.contourBy && this.hdr.nch === 4 ? 1 : 0);
+      // clip by value: {u (place in the range of the field, or of the field in B), ch: 0 | 2, side: 1 keeps
+      // the values above, -1 below, a: opacity of the cut face}
+      const vc = o.vclip && (o.vclip.ch !== 2 || this.hdr.nch === 4) ? o.vclip : null;
+      gl.uniform1i(U("vcOn"), vc ? 1 : 0); gl.uniform1i(U("vcCh"), vc ? vc.ch : 0);
+      gl.uniform1f(U("vcU"), vc ? vc.u : 0); gl.uniform1f(U("vcSide"), vc && vc.side < 0 ? -1 : 1);
+      gl.uniform1f(U("vcA"), vc ? (vc.a ?? 1) : 0);
       gl.uniform1f(U("ifaceA"), o.ifaceOn ? (o.ifaceA ?? 0.3) : 0);
       gl.uniform3fv(U("ifaceCol"), cssColour("--gf-metal", "#b4bfcc"));
       gl.uniform3fv(U("cells"), this.hdr.shape);
@@ -449,6 +582,44 @@ void main() {
       gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 2, gl.FLOAT, false, 0, 0);
       if (o.volume !== false || sOn.some(x => x)) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disableVertexAttribArray(ap);
+      return sOn;
+    }
+    // ruler: the first visible point (a slice, a surface, the first sample above the opacity floor) under the
+    // pointer, in display coordinates (mm), or null. The shader returns where along the ray it is; the ray itself
+    // is rebuilt here with the same matrices
+    pickAt(cx, cy) {
+      if (!this.hdr || !this.tex.vol) return null;
+      const gl = this.gl, r = this.cv.getBoundingClientRect();
+      const nd = [((cx - r.left) / r.width) * 2 - 1, 1 - ((cy - r.top) / r.height) * 2];
+      if (!this.pfb) {
+        this.ptex = gl.createTexture();
+        this.tex2d(this.ptex, 1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, null, gl.NEAREST);
+        this.pfb = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.pfb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.ptex, 0);
+      }
+      const { VP } = this.matrices(), px = new Uint8Array(4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.pfb);
+      gl.viewport(0, 0, 1, 1); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      this.drawVolume(VP, nd, 1024, [0, 0, 0]);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      this.draw();
+      if (px[3] < 128) return null;
+      const iv = invert(VP), a = xf(iv, [nd[0], nd[1], -1, 1]), b = xf(iv, [nd[0], nd[1], 1, 1]);
+      const ro = [a[0] / a[3], a[1] / a[3], a[2] / a[3]];
+      const rd = norm(sub([b[0] / b[3], b[1] / b[3], b[2] / b[3]], ro));
+      let tn = 0, tf = Infinity;
+      for (let k = 0; k < 3; k++) {
+        const inv = 1 / (Math.abs(rd[k]) < 1e-12 ? 1e-12 : rd[k]), t0 = -ro[k] * inv, t1 = (this.L[k] - ro[k]) * inv;
+        tn = Math.max(tn, Math.min(t0, t1)); tf = Math.min(tf, Math.max(t0, t1));
+      }
+      if (!(tf > tn)) return null;
+      const t = tn + (px[0] * 256 + px[1]) / 65535 * (tf - tn);
+      return this.fromWorld(ro.map((x, k) => Math.min(Math.max(x + rd[k] * t, 0), this.L[k])));
+    }
+    drawStreams(VP) {
+      const gl = this.gl, o = this.opt;
       if (this.scount && o.streams !== false) {
         const sp = this.sprog, S = n => gl.getUniformLocation(sp, n);
         gl.useProgram(sp);
@@ -471,6 +642,9 @@ void main() {
         gl.disable(gl.BLEND);
         for (const l of locs) gl.disableVertexAttribArray(l);
       }
+    }
+    drawLines(VP) {
+      const gl = this.gl, o = this.opt;
       const sl = (o.slices || []).filter(s => "xyz".includes(s.axis));
       if (!this.lines.length && !sl.length) return;
       const lp = this.lprog; gl.useProgram(lp);
@@ -505,6 +679,49 @@ void main() {
       }
       gl.disable(gl.BLEND); gl.disableVertexAttribArray(al);
     }
+    // ruler: each measurement {a, b (mm), label} a segment with a cross at both ends, its label at the middle;
+    // the first point of the next one (rulerA) a cross alone
+    drawRulers(VP) {
+      const gl = this.gl, o = this.opt, rs = o.rulers || [], cv = this.cv;
+      const ends = rs.map(r => [r.a, r.b]).concat(o.rulerA ? [[o.rulerA]] : []);
+      const v = [], s = 0.012 * Math.hypot(...this.L);
+      for (const pts of ends) {
+        const w = pts.map(q => this.toWorld(q));
+        if (w.length === 2) v.push(...w[0], ...w[1]);
+        for (const c of w) for (let k = 0; k < 3; k++) {
+          const d = [0, 0, 0]; d[k] = s;
+          v.push(c[0] - d[0], c[1] - d[1], c[2] - d[2], c[0] + d[0], c[1] + d[1], c[2] + d[2]);
+        }
+      }
+      if (v.length) {
+        const lp = this.lprog; gl.useProgram(lp);
+        gl.uniformMatrix4fv(gl.getUniformLocation(lp, "VP"), false, VP);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.rbuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
+        const al = gl.getAttribLocation(lp, "p");
+        gl.enableVertexAttribArray(al); gl.vertexAttribPointer(al, 3, gl.FLOAT, false, 0, 0);
+        gl.uniform4fv(gl.getUniformLocation(lp, "col"), [...cssColour("--gf-accent", "#2a78d6"), 1]);
+        gl.drawArrays(gl.LINES, 0, v.length / 3);
+        gl.disableVertexAttribArray(al);
+      }
+      while (this.labels.length > rs.length) this.labels.pop().remove();
+      rs.forEach((r, k) => {
+        let el = this.labels[k];
+        if (!el) {
+          el = document.createElement("div");
+          el.style.cssText = "position:absolute;transform:translate(-50%,-130%);font-size:11px;padding:0 4px;" +
+            "border-radius:2px;white-space:nowrap;background:var(--gf-panel);color:var(--gf-text);" +
+            "border:1px solid var(--gf-accent)";
+          this.ov.appendChild(el); this.labels.push(el);
+        }
+        const a = this.toWorld(r.a), b = this.toWorld(r.b);
+        const c = xf(VP, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, 1]);
+        el.textContent = r.label;
+        el.style.display = c[3] > 0 ? "block" : "none";
+        el.style.left = ((c[0] / c[3]) * 0.5 + 0.5) * cv.clientWidth + "px";
+        el.style.top = (0.5 - (c[1] / c[3]) * 0.5) * cv.clientHeight + "px";
+      });
+    }
     png(name) {
       this.render();
       const a = document.createElement("a"); a.href = this.cv.toDataURL("image/png"); a.download = name; a.click();
@@ -512,43 +729,114 @@ void main() {
   }
 
   // ---- time playback: all frames downloaded once, swapped into the 3-D texture on a timer -------------------------
+  // With "interpolate" the time runs continuously (the mean write interval per frame at the frame rate) and the
+  // shader mixes the two written frames around it (v.tmix: the weight of the later one, from the times, which may
+  // be uneven); the frames sit in v.tex.vol / v.tex.vol2, the textures swap places as the time moves on, so each
+  // write is uploaded once.
   class Player {
     constructor(v, buf, hdr) {
-      this.v = v; this.buf = buf; this.hdr = hdr; this.i = 0; this.timer = null; this.fps = hdr.fps || 5;
-      this.loop = hdr.loop !== false;
-      const [nx, ny, nz] = hdr.shape; this.size = nx * ny * nz * 2; this.n = hdr.times.length;
+      this.v = v; this.buf = buf; this.hdr = hdr; this.i = 0; this.timer = null; this.raf = null;
+      this.fps = hdr.fps || 5; this.loop = hdr.loop !== false; this.interp = !!hdr.interp;
+      const [nx, ny, nz] = hdr.shape; this.size = nx * ny * nz * (hdr.nch || 2); this.n = hdr.times.length;
+      this.t = hdr.times[0]; this.slot = [-1, -1];          // the frame in v.tex.vol, in v.tex.vol2
     }
     el(k) { return document.getElementById("gfv-" + k + "-" + this.v.cv.id); }
-    show(i) {
+    playing() { return !!(this.timer || this.raf); }
+    upload(k, i) {                     // frame i into vol (k = 0) or vol2 (k = 1)
+      if (this.slot[k] === i) return;
       const v = this.v, gl = v.gl, [nx, ny, nz] = this.hdr.shape;
-      this.i = Math.max(0, Math.min(this.n - 1, i | 0));
-      gl.bindTexture(gl.TEXTURE_3D, v.tex.vol);
+      gl.bindTexture(gl.TEXTURE_3D, k ? v.vol2() : v.tex.vol);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, nx, ny, nz, gl.RG, gl.UNSIGNED_BYTE,
-                       new Uint8Array(this.buf, this.i * this.size, this.size));
-      const bz = (this.hdr.beam_z || [])[this.i];
-      const lines = (this.hdr.lines || []).slice();
-      if (bz !== null && bz !== undefined) lines.push({ lo: [this.hdr.beam_x, this.hdr.lo[1], bz],
-        hi: [this.hdr.beam_x, this.hdr.hi[1], bz], key: "beam", colour: "--gf-beam", fallback: "#eb6834", alpha: 1 });
-      v.setLines(lines);
-      const t = this.el("t"), s = this.el("s");
-      if (t) t.textContent = "t = " + (1e3 * this.hdr.times[this.i]).toFixed(3) + " ms (" + (this.i + 1) + " / " + this.n + ")";
-      if (s) { s.max = this.n - 1; s.value = this.i; }
-      v.draw();
+      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, nx, ny, nz, v.fmt().f, gl.UNSIGNED_BYTE,
+                       new Uint8Array(this.buf, i * this.size, this.size));
+      this.slot[k] = i;
+    }
+    show(i) {                          // a written frame
+      this.i = Math.max(0, Math.min(this.n - 1, i | 0));
+      this.t = this.hdr.times[this.i];
+      if (this.slot[1] === this.i && this.slot[0] !== this.i) this.swap();
+      this.upload(0, this.i); this.v.tmix = 0;
+      this.after(this.i, this.i, 0);
+    }
+    swap() { const x = this.v.tex; [x.vol, x.vol2] = [x.vol2, x.vol]; this.slot = [this.slot[1], this.slot[0]]; }
+    showTime(t) {                      // any time between the first and the last frame
+      const T = this.hdr.times, n = this.n;
+      t = Math.max(T[0], Math.min(T[n - 1], +t)); this.t = t;
+      let lo = 0, hi = n - 1;          // the last write at or before t
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (T[m] <= t) lo = m; else hi = m; }
+      const i = T[hi] <= t ? hi : lo, j = Math.min(i + 1, n - 1);
+      const f = j > i && T[j] > T[i] ? Math.min(Math.max((t - T[i]) / (T[j] - T[i]), 0), 1) : 0;
+      if (f <= 0) { this.show(i); this.t = t; return; }
+      if (this.slot[0] === j && this.slot[1] === i) this.swap();
+      this.upload(0, i); this.upload(1, j);
+      this.v.tmix = f; this.i = f < 0.5 ? i : j;
+      this.after(i, j, f);
+    }
+    after(i, j, f) {                   // beam marker, read-out, slider of frame i, j mixed by f
+      const h = this.hdr, B = h.beam_z || [], bi = B[i], bj = B[j];
+      const near = f < 0.5 ? bi : bj, ok = x => x !== null && x !== undefined;
+      const bz = ok(bi) && ok(bj) ? bi + f * (bj - bi) : near;
+      const lines = (h.lines || []).slice();
+      if (ok(bz)) lines.push({ lo: [h.beam_x, h.lo[1], bz], hi: [h.beam_x, h.hi[1], bz], key: "beam",
+        colour: "--gf-beam", fallback: "#eb6834", alpha: 1 });
+      this.v.setLines(lines);
+      const kept = (h.kept || [])[this.i], tl = this.el("t"), s = this.el("s");
+      const tail = (ok(kept) ? " · " + kept.toLocaleString("en-US") + " cells kept" : "");
+      if (tl) tl.textContent = "t = " + (1e3 * this.t).toFixed(3) + " ms (" + (f > 0
+        ? "between writes " + (i + 1) + " and " + (j + 1) + " of " + this.n : (i + 1) + " / " + this.n) + ")" + tail;
+      if (s) {
+        if (this.interp) { s.min = h.times[0]; s.max = h.times[this.n - 1]; s.step = "any"; s.value = this.t; }
+        else { s.min = 0; s.max = this.n - 1; s.step = 1; s.value = this.i; }
+      }
+      this.v.draw();
+    }
+    seek(x) { if (this.interp) this.showTime(x >= 1e9 ? Infinity : x); else this.show(x); }
+    step(d) {                          // to the next / previous write
+      if (!this.interp) { this.show(this.i + d); return; }
+      const T = this.hdr.times;
+      let k = d > 0 ? T.findIndex(x => x > this.t + 1e-15) : T.length - 1 - [...T].reverse().findIndex(x => x < this.t - 1e-15);
+      if (k < 0 || k >= this.n) k = d > 0 ? this.n - 1 : 0;
+      this.show(k);
     }
     play() {
-      if (this.timer) return;
+      if (this.playing()) return;
       const ic = this.el("p"); if (ic) ic.textContent = "pause";
-      this.timer = setInterval(() => {
-        if (this.i >= this.n - 1 && !this.loop) { this.pause(); return; }
-        this.show(this.i >= this.n - 1 ? 0 : this.i + 1);
-      }, 1000 / this.fps);
+      const T = this.hdr.times, n = this.n;
+      if (!this.interp) {
+        this.timer = setInterval(() => {
+          if (this.i >= n - 1 && !this.loop) { this.pause(); return; }
+          this.show(this.i >= n - 1 ? 0 : this.i + 1);
+        }, 1000 / this.fps);
+        return;
+      }
+      if (this.t >= T[n - 1]) this.showTime(T[0]);
+      const rate = (T[n - 1] - T[0]) / Math.max(n - 1, 1) * this.fps;    // simulated seconds per second
+      let last = performance.now();
+      const tick = now => {
+        if (!document.body.contains(this.v.cv)) { this.raf = null; return; }
+        let t = this.t + Math.min(now - last, 250) / 1000 * rate; last = now;
+        if (t >= T[n - 1]) {
+          if (!this.loop) { this.showTime(T[n - 1]); this.pause(); return; }
+          t = T[0];
+        }
+        this.showTime(t);
+        this.raf = requestAnimationFrame(tick);
+      };
+      this.raf = requestAnimationFrame(tick);
     }
     pause() {
       clearInterval(this.timer); this.timer = null;
+      if (this.raf) cancelAnimationFrame(this.raf); this.raf = null;
       const ic = this.el("p"); if (ic) ic.textContent = "play_arrow";
     }
-    setFps(f) { this.fps = Math.max(0.5, f); if (this.timer) { this.pause(); this.play(); } }
+    setFps(f) { this.fps = Math.max(0.5, f); if (this.playing()) { this.pause(); this.play(); } }
+    setInterp(on) {
+      const was = this.playing(); this.pause();
+      this.interp = !!on;
+      if (this.interp) this.showTime(this.t);
+      else this.show(this.i);
+      if (was) this.play();
+    }
   }
 
   const viewers = {};
@@ -573,9 +861,9 @@ void main() {
       if (!r.ok) throw new Error("frames download: HTTP " + r.status);
       const buf = await r.arrayBuffer(), v = get(id);
       if (v.player) v.player.pause();
-      const [nx, ny, nz] = hdr.shape, size = nx * ny * nz * 2;
+      const [nx, ny, nz] = hdr.shape, size = nx * ny * nz * (hdr.nch || 2);
       v.load(buf.slice(0, size), hdr);
-      v.player = new Player(v, buf, hdr); v.player.show(hdr.start || 0);
+      v.player = new Player(v, buf, hdr); v.player.slot[0] = 0; v.player.show(hdr.start || 0);
       return { bytes: buf.byteLength, ms: Math.round(performance.now() - t0) };
     },
     async streams(id, url, shdr) {
@@ -587,13 +875,19 @@ void main() {
       return { bytes: buf.byteLength, ms: Math.round(performance.now() - t0) };
     },
     clearStreams(id) { const v = get(id); v.scount = 0; v.draw(); return true; },
-    toggle(id) { const p = get(id).player; if (p) { p.timer ? p.pause() : p.play(); } return true; },
-    step(id, d) { const p = get(id).player; if (p) { p.pause(); p.show(p.i + d); } return true; },
-    seek(id, i) { const p = get(id).player; if (p) { p.pause(); p.show(+i); } return true; },
+    toggle(id) { const p = get(id).player; if (p) { p.playing() ? p.pause() : p.play(); } return true; },
+    step(id, d) { const p = get(id).player; if (p) { p.pause(); p.step(+d); } return true; },
+    seek(id, i) { const p = get(id).player; if (p) { p.pause(); p.seek(+i); } return true; },
     fps(id, f) { const p = get(id).player; if (p) p.setFps(+f); return true; },
     loop(id, on) { const p = get(id).player; if (p) p.loop = !!on; return true; },
-    stop(id) { const v = get(id); if (v.player) { v.player.pause(); v.player = null; } return true; },
+    interp(id, on) { const p = get(id).player; if (p) p.setInterp(on); return true; },
+    stop(id) { const v = get(id); if (v.player) { v.player.pause(); v.player = null; v.tmix = 0; v.draw(); } return true; },
     current(id) { const p = get(id).player; return p ? p.i : -1; },
+    state(id) {                        // for checks: the player's time, frame and mix weight
+      const v = get(id), p = v.player;
+      return p ? { t: p.t, i: p.i, tmix: v.tmix, slot: p.slot, playing: p.playing(), interp: p.interp } : null;
+    },
+    pick(id, x, y) { return get(id).pickAt(x, y); },
     set(id, o) { get(id).set(o); return true; },
     preset(id, name) { get(id).preset(name); return true; },
     png(id, name) { get(id).png(name); return true; },
