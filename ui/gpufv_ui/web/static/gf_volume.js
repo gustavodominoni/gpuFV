@@ -99,8 +99,14 @@ void layer(vec3 c, float a, float uL) {
   } else if (mode == 2) flush();
   C += (1.0 - A) * a * c; A += (1.0 - A) * a;
 }
+// the clip by value keeps a sample (of the field, or of the field in B); hidden samples count as kept
+bool vkept(vec4 s) {
+  if (vcOn == 0 || s.g < 0.004) return true;
+  return ((vcCh == 0 ? un(s.r, s.g) : un(s.b, s.g)) - vcU) * vcSide >= 0.0;
+}
 // slices (ParaView's Slice): every slice plane the ray has reached by t, nearest first, at full colour; the
-// clips do not cut them, hidden cells (gas) stay transparent. ts: the ray parameter of each plane, 1e30 = done
+// clip planes do not cut them (a slice stays whole in a box cut open), the clip by value does; hidden cells
+// (gas) stay transparent. ts: the ray parameter of each plane, 1e30 = done
 void slices(float t, inout vec3 ts, vec3 ro, vec3 rd) {
   for (int k = 0; k < 3; k++) {
     int b = -1; float tb = t;
@@ -108,7 +114,7 @@ void slices(float t, inout vec3 ts, vec3 ro, vec3 rd) {
     if (b < 0) return;
     ts[b] = 1e30;
     vec4 s = at((ro + rd * tb) / bmax);
-    if (s.g < 0.5) continue;
+    if (s.g < 0.5 || !vkept(s)) continue;
     float u = un(s.r, s.g);
     curT = tb;
     layer(texture(cmap, vec2(u, 0.5)).rgb, sliceA, u);
@@ -131,7 +137,7 @@ void main() {
   float ex = dt * density / (2.0 * hc);
   exa = dt * density * 10.0 / diag;            // Average: coverage per slab 10 % of the box diagonal
   C = vec3(0.0); A = 0.0; mx = -1.0; mn = 2.0; sum = 0.0; wsum = 0.0; hitT = -1.0; curT = tn;
-  float pu = -1.0; float pg = -1.0; float pc = -1.0;
+  float pu = -1.0; float pg = -1.0; float pc = -1.0; bool pk = true;
   vec3 ts = vec3(1e30);
   for (int a = 0; a < 3; a++) {
     if (sliceOn[a] < 0.5 || abs(rd[a]) < 1e-9) continue;
@@ -148,9 +154,11 @@ void main() {
     vec3 p = (ro + rd * t) / bmax;
     if (clipped(p)) { pu = -1.0; pg = -1.0; pc = -1.0; continue; }
     vec4 s = at(p);
-    if (ifaceA > 0.0) {                          // metal/gas interface: the mask crosses 0.5
-      if (pg >= 0.0 && (s.g - 0.5) * (pg - 0.5) < 0.0) layer(ifaceCol * shade(normal(p, 1, rd), rd), ifaceA, -1.0);
-      pg = s.g;
+    if (ifaceA > 0.0) {                          // metal/gas interface: the mask crosses 0.5 (where the metal
+      bool k = vkept(s);                         // side is kept by the clip by value)
+      if (pg >= 0.0 && (s.g - 0.5) * (pg - 0.5) < 0.0 && (s.g > 0.5 ? k : pk))
+        layer(ifaceCol * shade(normal(p, 1, rd), rd), ifaceA, -1.0);
+      pg = s.g; pk = k;
     }
     if (s.g < 0.004) { pu = -1.0; pc = -1.0; continue; }
     float u = un(s.r, s.g);
