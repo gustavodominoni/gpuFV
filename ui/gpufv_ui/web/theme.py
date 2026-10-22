@@ -49,6 +49,11 @@ COLORMAPS = {
     "White-heat": ["#ffffff", "#fff2a0", "#ffd34d", "#ff9f1a", "#e85d04", "#b5280d", "#6e0e0a", "#1a0000"],
     "White-rainbow": ["#ffffff", "#b4c8ff", "#3c64ff", "#00b4ff", "#00dc8c", "#b4f000", "#ffc800", "#ff6400",
                       "#d20000", "#780000"],
+    # a welding temperature scale: light grey, through a grey-pink to dark red, red, orange, yellow, white at the
+    # top (values above a fixed range then show white)
+    "Grey-heat": ["#e1e1e1", "#cdcdcd", "#b8b8b8", "#b29ba2", "#ac7c8c", "#8b4048", "#6a0203", "#740000", "#810000",
+                 "#8e0000", "#9a0000", "#a60000", "#b30000", "#c00000", "#cc0000", "#d80000", "#e50000", "#f10000",
+                 "#fe0000", "#ff3800", "#ff7700", "#ffb700", "#fff600", "#ffff6f", "#ffffff"],
 }
 COLORMAP_ALIASES = {"Blue (sequential)": "Blue", "Rainbow (classic CFD)": "Rainbow", "RdBu": "Blue-red",
                     "Gray": "Grey", "Coolwarm": "Cool-warm"}
