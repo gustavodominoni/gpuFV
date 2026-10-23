@@ -315,6 +315,66 @@ async def clear_times(ctx: Ctx) -> None:
         ctx.shell.show(ctx.view)
 
 
+def _report_url(case: Path, name: str) -> str:
+    import urllib.parse
+    return "/api/report?" + urllib.parse.urlencode({"case": str(case), "name": name})
+
+
+async def run_report(ctx: Ctx) -> None:
+    """File > Run report: one HTML page (printable to PDF) with the case's settings, timing, melt pool,
+    experiment match and cross-sections."""
+    from ..adapter import expmatch as em
+    from . import report
+    from .views_results import cached_only
+    case = ctx.case
+    if case is None:
+        return
+    later = [n for t, n in time_dirs(case) if t > 0]
+    missing = len(later) - len(cached_only(case, later, ctx.cfg))
+    s = em.load_settings(case)
+    has_exp = s is not None and len(s.points) >= 3
+    rdir = report.report_dir(case, ctx.cfg)
+    try:
+        old = sorted((p.name for p in rdir.iterdir() if report.NAME_RX.match(p.name)), reverse=True)[:6]
+    except OSError:
+        old = []
+    with dialog_frame("Run report", "summarize", "560px") as (dlg, body, foot):
+        with body:
+            ui.label(f"One page for {case.name}: settings, mesh, run and timing, cooling mode, melt pool over time, "
+                     "experiment match and cross-sections of the latest time. It opens in a new tab; its Print "
+                     "button saves it as PDF.").classes("gf-note")
+            all_cb = ui.checkbox(f"Melt pool at every written time ({missing} of {len(later)} not computed yet"
+                                 + (", about 0.2 s each)" if missing else ")"), value=missing <= 60).props("dense")
+            exp_cb = ui.checkbox("Experiment match" + ("" if has_exp else " (no contour: Results > Experiment match)"),
+                                 value=has_exp).props("dense")
+            if not has_exp:
+                exp_cb.disable()
+            img_cb = ui.checkbox("Temperature and fusion-zone cross-sections of the latest time", value=True)\
+                .props("dense")
+            ui.label(f"Saved in {rdir}").classes("gf-muted gf-mono")
+            if old:
+                ui.label("Earlier reports:").classes("gf-muted")
+                for n in old:
+                    ui.link(n, _report_url(case, n), new_tab=True).classes("gf-mono").style("font-size:12px")
+        with foot:
+            button("Cancel", lambda: dlg.submit(None))
+            button("Create report", lambda: dlg.submit("ok"), primary=True, icon="summarize")
+    if await dlg != "ok":
+        return
+    note = ui.notification("Creating the report...", spinner=True, timeout=None)
+    try:
+        path = await run.io_bound(report.build, ctx, case, all_times=bool(all_cb.value),
+                                  with_exp=bool(exp_cb.value), with_images=bool(img_cb.value))
+    except Exception as e:          # a report must never take the page down
+        note.dismiss()
+        ui.notify(f"Report failed: {type(e).__name__}: {e}", type="negative", multi_line=True)
+        return
+    note.dismiss()
+    ctx.log("info", f"report: {path}")
+    ui.navigate.to(_report_url(case, path.name), new_tab=True)
+    ui.notify(f"Report saved: {path}", type="positive", multi_line=True)
+
+
 def copy_path(ctx: Ctx, windows: bool = True) -> None:
     if ctx.case is None:
         return

@@ -192,6 +192,15 @@ body { font-family: var(--gf-font); font-size: 12px; color: var(--gf-text); back
 .gf-tb.warn .q-icon { color: var(--gf-warn); }
 .gf-tb.on { background: var(--gf-hover); color: var(--gf-text) !important; box-shadow: inset 0 -2px 0 var(--gf-accent); }
 .gf-tb-menu .gf-props-sec { margin-top: 4px; }
+.gf-palette { margin-top: 70px; padding: 8px !important; }
+.gf-palette-list { max-height: 420px; overflow-y: auto; margin-top: 6px; }
+.gf-pal-item { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 3px; cursor: pointer;
+  font-size: 12.5px; color: var(--gf-text); }
+.gf-pal-item .q-icon { font-size: 17px; color: var(--gf-text2); }
+.gf-pal-item:hover { background: var(--gf-hover); }
+.gf-pal-item.sel { background: var(--gf-hover); box-shadow: inset 2px 0 0 var(--gf-accent); }
+kbd { font-family: inherit; font-size: 11px; padding: 0 5px; border: 1px solid var(--gf-border); border-bottom-width: 2px;
+  border-radius: 3px; background: var(--gf-surface); color: var(--gf-text2); white-space: nowrap; }
 .q-btn.disabled { opacity: .38 !important; }
 
 /* ---- frame and panels ----------------------------------------------------- */

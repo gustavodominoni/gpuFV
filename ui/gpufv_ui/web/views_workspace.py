@@ -11,6 +11,7 @@ from pathlib import Path
 from nicegui import run, ui
 
 from ..adapter import events as ev
+from ..adapter import expmatch as em
 from ..adapter.cases import disk_usage
 from ..adapter.fields import time_dirs
 from ..adapter.foamdict import FoamDict
@@ -35,8 +36,11 @@ def runs(ctx: Ctx) -> None:
         {"name": "wi", "label": "Write interval [s]", "field": "wi", "align": "right"},
         {"name": "ntimes", "label": "Times", "field": "ntimes", "align": "right", "sortable": True},
         {"name": "size", "label": "Size", "field": "size", "align": "right"},
+        {"name": "iou", "label": "Exp. IoU", "field": "iou", "align": "right", "sortable": True},
         {"name": "activity", "label": "Last activity", "field": "activity", "align": "right", "sortable": True},
     ]
+
+    mp = ctx.cfg.get("meltpool", {}) or {}
 
     def rows() -> list[dict]:
         out = []
@@ -44,13 +48,15 @@ def runs(ctx: Ctx) -> None:
             hit = None
             from ..adapter.cases import _SIZE_CACHE
             hit = _SIZE_CACHE.get(str(c.path))
+            iou = em.cached_iou(c.path, mp)
             out.append({
                 "path": str(c.path), "status": status_html(c.status), "state": c.status.state,
                 "name": c.display_name,
                 "root": (c.root.label if c.root else "other") + (" \U0001F512" if c.readonly_reason else ""),
                 "progress": fpct(c.progress, 1), "latest": c.times[-1][1] if c.times else DASH,
                 "end": fnum(c.end_time), "wi": fnum(c.write_interval), "ntimes": len(c.times),
-                "size": fbytes(hit[1]) if hit else "", "activity": fage(c.last_activity),
+                "size": fbytes(hit[1]) if hit else "", "iou": f"{iou:.3f}" if iou is not None else "",
+                "activity": fage(c.last_activity),
                 "act_ts": c.last_activity or 0,
             })
         out.sort(key=lambda r: (r["state"] != "running", -r["act_ts"]))
@@ -69,7 +75,8 @@ def runs(ctx: Ctx) -> None:
         table.add_slot("body-cell-status", '<q-td :props="props"><span v-html="props.value"></span></q-td>')
         table.on("rowClick", lambda e: open_case(e.args[1]["path"]))
         table.bind_filter_from(flt, "value")
-        ui.label("Click a row to open the case. \U0001F512 = read-only (reference, protected or running).")\
+        ui.label("Click a row to open the case. \U0001F512 = read-only (reference, protected or running). Exp. IoU: "
+                 "the latest match with its experimental contour (Results > Experiment match), once computed.")\
             .classes("gf-muted")
 
     def open_case(path: str) -> None:
@@ -136,6 +143,11 @@ def _timing(case: Path, ctx: Ctx) -> dict[str, str]:
                 out["Wall s per simulated ms"] = f"{1e-3 / st.sim_rate:.1f} s (recent)"
             if st.time is not None:
                 out["Simulated time"] = f"{st.time * 1e3:.4f} ms"
+    s = em.load_settings(case)
+    if s is not None and len(s.points) >= 3:
+        r = em.cached(case, s, ctx.cfg.get("meltpool", {}) or {})
+        out["Experiment IoU"] = (f"{r.iou:.3f} ({Path(s.name).name or 'pasted'}, t = {r.time_name} s, z = "
+                                 f"{r.z_mm:.2f} mm)" if r else "not computed (Results > Experiment match)")
     head = LogParser(ctx.state.patterns)
     head.feed(read_head(case / str(ctx.cfg.get("files.log")), 1 << 16))
     for k in ("arithmetic", "mesh", "gpu"):

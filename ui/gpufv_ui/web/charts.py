@@ -172,6 +172,28 @@ def multi_axis_options(dark: bool, series: list[tuple[str, list[list[float | Non
     return opts
 
 
+def section_options(dark: bool, sim: list[list[float] | None], exp: list[list[float]], *, box: tuple[int, int],
+                    sim_name: str = "simulation", exp_name: str = "experiment") -> dict[str, Any]:
+    """A cross-section overlay at equal scale: X [mm] across, depth [mm] down. sim: outline segments (None
+    between them); exp: a closed polyline (dashed). box: the chart's (width, height) in px."""
+    pal = colors(dark)
+    opts = line_options(dark, [(sim_name, sim), (exp_name, exp)], x_name="X (centred) [mm]", y_name="Depth [mm]",
+                        zoom=False, slots=[1, 2])
+    pts = [p for p in sim if p] + list(exp)
+    half = max((abs(p[0]) for p in pts), default=1.0) * 1.08
+    depth = max((p[1] for p in pts), default=1.0) * 1.05
+    g = opts["grid"]
+    iw, ih = max(box[0] - g["left"] - g["right"], 50), max(box[1] - g["top"] - g["bottom"], 50)
+    s = max(2 * half / iw, depth / ih)                     # mm per pixel, the same on both axes
+    opts["xAxis"].update(min=round(-s * iw / 2, 4), max=round(s * iw / 2, 4), scale=False)
+    opts["yAxis"].update(min=0, max=round(s * ih, 4), inverse=True, scale=False, nameGap=40)
+    for k, ser in enumerate(opts["series"]):
+        ser.update(showSymbol=False, sampling=None, connectNulls=False, color=pal[[1, 2][k] % len(pal)])
+    opts["series"][1]["lineStyle"] = {"width": 1.8, "type": "dashed"}
+    opts["tooltip"] = {"show": False}
+    return opts
+
+
 @dataclass
 class Clamped:
     """A value array clamped to a colour range [lo, hi] (ParaView-style

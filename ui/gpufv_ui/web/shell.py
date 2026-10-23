@@ -39,15 +39,45 @@ OUTLINE: list[tuple[str, str, list[str]]] = [
     ("Setup", "tune", ["general", "geometry", "materials", "heat_source", "boundaries", "controls", "run_settings"]),
     ("Solution", "play_circle_outline", ["run", "queue", "sweep"]),
     ("Monitors", "monitor_heart", ["dashboard", "residuals", "reports", "gpu"]),
-    ("Results", "insights", ["meltpool", "compare_ref", "preview", "view3d", "probes", "pipeline", "paraview"]),
+    ("Results", "insights", ["meltpool", "compare_ref", "expmatch", "preview", "view3d", "probes", "pipeline", "paraview"]),
     ("Workspace", "dns", ["runs", "history", "logs", "health"]),
 ]
 
 VIEWS: dict[str, View] = {}
 
+# Keyboard: Ctrl+K (palette) and Ctrl+S (save settings) everywhere; the rest only when not typing in a field and
+# no dialog is open. Space / arrows / Home / End press the visible player bar's buttons (2-D playback, 3-D view);
+# the other keys go to Shell.on_key.
+KEYS_JS = r"""
+(() => { if (window.__gfKeys) return; window.__gfKeys = true;
+  const typing = e => { const t = e.target; const tag = ((t && t.tagName) || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable); };
+  const bar = () => [...document.querySelectorAll('.gf-main .gfp-bar')].find(b => b.offsetParent !== null);
+  const press = (b, title) => { const x = b && [...b.querySelectorAll('button')].find(e => e.title === title);
+    if (x) x.click(); return !!x; };
+  const PLAY = {' ': 'Play / pause', ArrowLeft: 'Step back', ArrowRight: 'Step forward', Home: 'First frame',
+                End: 'Last frame'};
+  document.addEventListener('keydown', e => {
+    const k = (e.key || '').toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (k === 'k' || k === 's')) {
+      e.preventDefault(); emitEvent('gf_key', {key: k === 'k' ? 'palette' : 'save'}); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey || typing(e) || document.querySelector('.q-dialog')) return;
+    if (PLAY[e.key]) { if (press(bar(), PLAY[e.key])) e.preventDefault(); return; }
+    if (/^[0-9rtcpq?]$/.test(e.key)) { e.preventDefault(); emitEvent('gf_key', {key: e.key}); }
+  });
+})();
+"""
+SHORTCUTS = [("Ctrl+K", "Command palette: go to any view or run an action (type to filter, ↑ ↓ Enter)"),
+             ("1 … 9, 0", "The toolbar's view shortcuts, left to right"),
+             ("Space", "Play / pause (3-D view, Field preview playback)"),
+             ("← →", "Step back / forward one written time"), ("Home  End", "First / last frame"),
+             ("R", "Refresh"), ("T", "Light / dark theme"), ("C", "Show / hide the console"),
+             ("P", "Show / hide the properties"), ("Q", "Add the case to the run queue"),
+             ("Ctrl+S", "Review and save the pending setting changes"), ("?", "This list")]
+
 # the toolbar's view shortcuts until the user picks others (toolbar ... menu; kept in the browser's user storage)
-TOOLBAR_DEFAULT = ["geometry", "heat_source", "run_settings", "dashboard", "residuals", "meltpool", "preview",
-                   "view3d", "probes", "pipeline"]
+TOOLBAR_DEFAULT = ["geometry", "heat_source", "run_settings", "dashboard", "residuals", "meltpool", "expmatch",
+                   "preview", "view3d", "probes", "pipeline"]
 
 
 def register(key: str, group: str, title: str, icon: str) -> Callable[[Callable[[Ctx], None]], Callable[[Ctx], None]]:
@@ -105,6 +135,8 @@ class Shell:
         with ui.footer().classes("gf-footer"):
             self.statusbar = ui.html("", sanitize=False).classes("w-full")
         ui.timer(float(self.ctx.cfg.get("server.refresh_seconds", 3.0)), self.tick)
+        ui.add_body_html(f"<script>{KEYS_JS}</script>")
+        ui.on("gf_key", self.on_key)
 
     # ------------------------------------------------------------- title bar
     def _titlebar(self) -> None:
@@ -115,6 +147,7 @@ class Shell:
             self._menu("File", [
                 ("New run from this case...", "add_circle_outline", lambda: actions.new_run_dialog(ctx)),
                 ("Runs & cases browser", "folder_copy", lambda: self.show("runs")),
+                ("Run report...", "summarize", lambda: actions.run_report(ctx)),
                 None,
                 ("Open in ParaView", "view_in_ar", lambda: actions.open_paraview(ctx)),
                 ("Show folder in Explorer", "folder", lambda: actions.open_explorer(ctx)),
@@ -143,6 +176,9 @@ class Shell:
                 ("Refresh now", "refresh", self.refresh_now),
             ])
             self._menu("Help", [
+                ("Command palette (Ctrl+K)", "search", self.palette),
+                ("Keyboard shortcuts (?)", "keyboard", self.shortcuts_help),
+                None,
                 ("About gpuFV UI", "info", self.about),
                 ("Health check", "health_and_safety", lambda: self.show("health")),
             ])
@@ -152,6 +188,8 @@ class Shell:
             self.title_status = ui.html("", sanitize=False).classes("q-ml-sm")
             ui.space()
             self.mode_chip = ui.html("", sanitize=False).on("click", lambda: actions.toggle_dry_run(ctx))
+            ui.button(icon="search", on_click=self.palette).props("flat dense size=sm").classes("gf-menu-btn")\
+                .tooltip("Command palette (Ctrl+K) · ? for the keyboard shortcuts")
             ui.button(icon="contrast", on_click=self.toggle_theme).props("flat dense size=sm")\
                 .classes("gf-menu-btn").tooltip("Light / dark theme")
             ui.button(icon="info_outline", on_click=self.about).props("flat dense size=sm").classes("gf-menu-btn")\
@@ -196,6 +234,7 @@ class Shell:
             ui.element("div").classes("sep")
             self.tb_views = ui.row().classes("items-center no-wrap").style("gap:1px")
             ui.element("div").classes("sep")
+            tb("summarize", "Run report... (one printable page for this case)", lambda: actions.run_report(ctx))
             tb("open_in_new", "Open in ParaView (Windows)", lambda: actions.open_paraview(ctx))
             tb("folder", "Show the case folder in Windows Explorer", lambda: actions.open_explorer(ctx))
             tb("content_copy", "Copy the Windows path (\\\\wsl.localhost\\...)", lambda: actions.copy_path(ctx, True))
@@ -686,6 +725,134 @@ class Shell:
         self.refresh_props()
         self.show(self.ctx.view)
         ui.notify("Refreshed")
+
+    # ---------------------------------------------------------------- keyboard
+    async def on_key(self, e) -> None:
+        key = str((e.args or {}).get("key", ""))
+        ctx = self.ctx
+        if key == "palette":
+            self.palette()
+        elif key == "save":
+            if ctx.pending:
+                await actions.review_and_save(ctx)
+            else:
+                ui.notify("No pending setting changes")
+        elif key.isdigit():
+            n = (int(key) - 1) % 10
+            keys = [k for k in self.tb_view_btns]
+            if n < len(keys):
+                self.show(keys[n])
+        elif key == "r":
+            await self.refresh_now()
+        elif key == "t":
+            self.toggle_theme()
+        elif key == "c":
+            self.toggle_console()
+        elif key == "p":
+            self.toggle_props()
+        elif key == "q":
+            await actions.queue_add(ctx)
+        elif key == "?":
+            self.shortcuts_help()
+
+    def _commands(self) -> list[tuple[str, str, Callable, str]]:
+        """(text, icon, action, hint) of everything the palette offers: the views, then the actions."""
+        ctx = self.ctx
+        num = {k: str((i + 1) % 10) for i, k in enumerate(list(getattr(self, "tb_view_btns", {}))[:10])}
+        out: list[tuple[str, str, Callable, str]] = []
+        for group, _, keys in OUTLINE:
+            for k in keys:
+                v = VIEWS.get(k)
+                if v is not None:
+                    out.append((f"{v.group} › {v.title}", v.icon, lambda key=k: self.show(key), num.get(k, "")))
+        out += [
+            ("Start the run", "play_arrow", lambda: actions.start(ctx), ""),
+            ("Resume from the latest time", "redo", lambda: actions.start(ctx, resume=True), ""),
+            ("Stop the run (write and exit)", "stop", lambda: actions.stop(ctx), ""),
+            ("Write fields now", "save", lambda: actions.command(ctx, "write", "Write fields now"), ""),
+            ("Add to the run queue", "queue", lambda: actions.queue_add(ctx), "Q"),
+            ("Clear time steps...", "delete_sweep", lambda: actions.clear_times(ctx), ""),
+            ("New run from this case...", "add_circle_outline", lambda: actions.new_run_dialog(ctx), ""),
+            ("Run report...", "summarize", lambda: actions.run_report(ctx), ""),
+            ("Save the pending setting changes", "task_alt", lambda: actions.review_and_save(ctx), "Ctrl+S"),
+            ("Open in ParaView", "open_in_new", lambda: actions.open_paraview(ctx), ""),
+            ("Show the case folder in Explorer", "folder", lambda: actions.open_explorer(ctx), ""),
+            ("Copy the Windows path", "content_copy", lambda: actions.copy_path(ctx, True), ""),
+            ("Copy the WSL path", "content_copy", lambda: actions.copy_path(ctx, False), ""),
+            ("Refresh", "refresh", self.refresh_now, "R"),
+            ("Light / dark theme", "contrast", self.toggle_theme, "T"),
+            ("Show / hide the console", "terminal", self.toggle_console, "C"),
+            ("Show / hide the properties", "view_sidebar", self.toggle_props, "P"),
+            ("Keyboard shortcuts", "keyboard", self.shortcuts_help, "?"),
+        ]
+        return out
+
+    def palette(self) -> None:
+        if getattr(self, "_palette_open", False):
+            return
+        self._palette_open = True
+        items = self._commands()
+        st = {"shown": [], "sel": 0}
+        with ui.dialog().props("position=top") as dlg, ui.card().classes("gf-dialog gf-palette").style("width:600px"):
+            inp = ui.input(placeholder="Go to a view or run an action...").props("dense outlined autofocus clearable")\
+                .classes("w-full gf-input")
+            lst = ui.element("div").classes("gf-palette-list")
+
+        async def run_it(fn: Callable) -> None:
+            dlg.close()
+            r = fn()
+            if hasattr(r, "__await__"):
+                await r
+
+        def render() -> None:
+            words = (inp.value or "").lower().split()
+            st["shown"] = [it for it in items if all(w in it[0].lower() for w in words)][:16]
+            st["sel"] = min(st["sel"], max(len(st["shown"]) - 1, 0))
+            lst.clear()
+            with lst:
+                if not st["shown"]:
+                    ui.label("Nothing matches.").classes("gf-muted q-pa-sm")
+                for k, (text, icon, fn, hint) in enumerate(st["shown"]):
+                    with ui.element("div").classes("gf-pal-item" + (" sel" if k == st["sel"] else ""))\
+                            .on("click", lambda fn=fn: run_it(fn)):
+                        ui.icon(icon)
+                        ui.label(text)
+                        ui.space()
+                        if hint:
+                            ui.html(f"<kbd>{esc(hint)}</kbd>", sanitize=False)
+
+        def move(d: int) -> None:
+            if st["shown"]:
+                st["sel"] = (st["sel"] + d) % len(st["shown"])
+                render()
+
+        async def enter() -> None:
+            if st["shown"]:
+                await run_it(st["shown"][st["sel"]][2])
+
+        inp.on_value_change(lambda _: (st.__setitem__("sel", 0), render()))
+        inp.on("keydown.down.prevent", lambda: move(1))
+        inp.on("keydown.up.prevent", lambda: move(-1))
+        inp.on("keydown.enter", enter)
+        dlg.on("hide", lambda: (setattr(self, "_palette_open", False), dlg.clear()))
+        render()
+        dlg.open()
+
+    def shortcuts_help(self) -> None:
+        with ui.dialog() as dlg, ui.card().classes("gf-dialog").style("width:520px"):
+            with ui.element("div").classes("gf-dialog-head"):
+                ui.icon("keyboard").classes("st-run")
+                ui.label("Keyboard shortcuts")
+            with ui.element("div").classes("gf-dialog-body"):
+                ui.html("<table class='gf-plain'>" + "".join(
+                    f"<tr><td style='white-space:nowrap'><kbd>{esc(k)}</kbd></td><td>{esc(t)}</td></tr>"
+                    for k, t in SHORTCUTS) + "</table>", sanitize=False)
+                ui.label("Single keys work when no text field has the focus and no dialog is open.")\
+                    .classes("gf-muted")
+            with ui.element("div").classes("gf-dialog-foot"):
+                ui.button("Close", on_click=dlg.close).props("flat dense no-caps").classes("gf-btn flat")
+        dlg.on("hide", dlg.clear)
+        dlg.open()
 
     def about(self) -> None:
         ctx = self.ctx

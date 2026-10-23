@@ -16,8 +16,8 @@ from nicegui import app, run, ui
 from ..config import RUNTIME_DIR, get_config, load_config, set_config
 from ..services.replay import FIXTURES, Replayer
 from ..services.state import AppState, get_state, init_state
-from . import (views_3d, views_boundary, views_geometry, views_materials, views_monitor,  # noqa: F401  (register views)
-               views_pipeline, views_probes, views_results, views_run, views_setup, views_workspace)
+from . import (views_3d, views_boundary, views_expmatch, views_geometry, views_materials,  # noqa: F401  (register views)
+               views_monitor, views_pipeline, views_probes, views_results, views_run, views_setup, views_workspace)
 from .context import Ctx
 from .shell import Shell
 from .theme import CSS
@@ -103,6 +103,21 @@ def download(case: str, name: str) -> FileResponse:
     if not p.is_file():
         raise HTTPException(404, "not found")
     return FileResponse(p, filename=f"{Path(case).name}_{base}", media_type="text/plain")
+
+
+@app.get("/api/report")
+def report_page(case: str, name: str) -> FileResponse:
+    """A run report of a known case (File > Run report)."""
+    from .report import NAME_RX, report_dir
+    state = get_state()
+    if case not in {str(c.path) for c in state.cases}:
+        raise HTTPException(404, "unknown case")
+    if not NAME_RX.match(name):
+        raise HTTPException(400, "bad name")
+    p = report_dir(Path(case), state.cfg) / name
+    if not p.is_file():
+        raise HTTPException(404, "not found")
+    return FileResponse(p, media_type="text/html")
 
 
 def main(argv: list[str] | None = None) -> None:
