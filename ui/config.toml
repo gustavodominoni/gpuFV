@@ -92,6 +92,11 @@ label = "CPU reference (beamWeldFoam, 6 ranks)"
 distro = ""                 # empty: $WSL_DISTRO_NAME
 paraview = "C:\\Program Files\\ParaView 6.2.0\\bin\\paraview.exe"   # empty: open with the .foam file association
 
+[experiment]
+# exportmeltg_gui's runs folder (Simufact analyses: run.json + melted_zone_contour.csv), read only, for
+# Results > Contour compare; a Windows or WSL path, empty: not shown
+exportmeltg_runs = "C:\\Users\\gustavo.dominoni\\Documents\\TestProject\\runs"
+
 [monitor]
 initial_tail_bytes = 6_000_000     # history parsed from the end of a log when it is opened
 recent_steps = 4000                # steps kept per run for the charts

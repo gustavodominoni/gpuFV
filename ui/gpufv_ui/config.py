@@ -49,6 +49,7 @@ DEFAULTS: dict[str, Any] = {
     "protection": {"readonly_paths": ["~/OpenFOAM", "/opt"]},
     "reference": {"case": "", "label": "reference"},
     "windows": {"distro": "", "paraview": ""},
+    "experiment": {"exportmeltg_runs": ""},
     "monitor": {
         "initial_tail_bytes": 6_000_000,
         "recent_steps": 4000,

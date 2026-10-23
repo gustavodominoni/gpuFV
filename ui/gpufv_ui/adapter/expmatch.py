@@ -37,11 +37,13 @@ ALIGNS = {"auto": "Auto (best IoU)", "bottom": "Bottom (deeper half)", "centroid
           "bbox": "Widest extent"}
 SOURCES = {"fusionZone": "fusionZone > 0.5 (gpuFV, running max of epsilon1)",
            "Tmax": "Tmax > Tsolidus (gpuFV running maximum of T)"}
-Z_MODES = {"middle": "Middle of the fusion zone", "best": "Best match along z", "z": "Chosen z"}
+Z_MODES = {"middle": "Middle of the solidified weld", "best": "Best match (solidified)", "z": "Chosen z"}
 SETTINGS_FILE = "experiment.json"
 STORE = RUNTIME_DIR / "experiment"
 CACHE = RUNTIME_DIR / "cache" / "expmatch.json"
-VERSION = 2                       # of the computation (part of the cache key): 2 = the gas side detected
+VERSION = 5                       # of the computation (part of the cache key): 2 = the gas side detected,
+                                  # 3 = only solidified cross-sections are picked, 4 = and not the specks,
+                                  # 5 = solidified: no molten metal (gas is allowed)
 _NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
 
@@ -117,6 +119,16 @@ class Zone:
     time_name: str
     source: str
     sign: int = 1
+    # (nz, ny, nx) zone cells still molten at that time (metal with epsilon1 > 0.5); None: unknown
+    open_cells: np.ndarray | None = None
+
+    def settled(self, k: int) -> bool:
+        """The cross-section at z index k has solidified: no zone cell on the metal side is molten metal."""
+        if self.open_cells is None:
+            return True
+        de = self.depth_edges()
+        side = (np.maximum(de[:-1], de[1:]) > 0)[:, None]
+        return not bool((self.open_cells[k] & side).any())
 
     def depth_edges(self) -> np.ndarray:
         return self.sign * (self.surface - self.ye)
@@ -175,14 +187,26 @@ def load_zone(case: Path, time_name: str, source: str = "fusionZone", cfg_mp: di
         flags = tm > ts
     else:
         raise MatchError(f"unknown source {source!r}")
+    open_ = None
+    try:
+        a = read_field(d / str(mp.get("metal_field", "alpha.phase1"))).scalar(n)
+        e = read_field(d / str(mp.get("molten_field", "epsilon1"))).scalar(n)
+        # molten metal only: an open keyhole always has liquid walls, while gas left in a solid weld
+        # (underfill below the original surface, a pore) does not make the cross-section open
+        open_ = flags & (a > 0.5) & (e > float(mp.get("molten_threshold", 0.5)))
+    except (OSError, ValueError):
+        pass
     xe, ye = grid.edges("x") * 1e3, grid.edges("y") * 1e3
     f3 = grid.as_3d(flags)
+    o3 = grid.as_3d(open_) if open_ is not None else None
     if not _ascending(xe):
         f3, xe = f3[:, :, ::-1], xe[::-1]
+        o3 = o3[:, :, ::-1] if o3 is not None else None
     if not _ascending(ye):
         f3, ye = f3[:, ::-1, :], ye[::-1]
+        o3 = o3[:, ::-1, :] if o3 is not None else None
     surface, sign = original_surface(case, grid)
-    return Zone(f3, xe, ye, np.asarray(grid.zc, dtype=float) * 1e3, surface, time_name, source, sign)
+    return Zone(f3, xe, ye, np.asarray(grid.zc, dtype=float) * 1e3, surface, time_name, source, sign, o3)
 
 
 @dataclass
@@ -271,9 +295,11 @@ class Result:
     surface_mm: float
     px_mm: float
     z_mode: str = "middle"
-    profile: list[list[float]] = field(default_factory=list)       # [z, IoU, depth, width] along z
+    profile: list[list[float]] = field(default_factory=list)       # [z, IoU, depth, width, settled 1/0] along z
     sim_outline: list[list[float] | None] = field(default_factory=list)   # segments, None between them
     exp_outline: list[list[float]] = field(default_factory=list)
+    settled: bool = True             # the chosen cross-section has solidified
+    note: str = ""
 
     @property
     def area_diff(self) -> float:
@@ -361,13 +387,24 @@ def match(zone: Zone, exp_pts: np.ndarray, *, align: str = "auto", z_mode: str =
         return best, sc[best], {m: round(v, 4) for m, v in sc.items()}, cnt[best]
 
     prof = {k: round(at(k)[1], 4) for k in ks}
+    settled = {k: zone.settled(k) for k in ks}
+    big = max(shapes[k].area for k in ks)
+    full = [k for k in ks if shapes[k].area >= 0.25 * big]     # not the specks at the ends of the weld
+    pick = [k for k in full if settled[k]]         # the solidified cross-sections (a macrograph is one of those)
+    note = ""
+    if not pick:
+        pick = full
+        note = ("No cross-section has solidified yet (molten metal in every fused one): this is the zone so far, "
+                "an open keyhole included, not a final fusion zone.")
     if z_mode == "best":
-        k = max(ks, key=lambda q: prof[q])
+        k = max(pick, key=lambda q: prof[q])
     elif z_mode == "z" and z_mm is not None:
         k = min(ks, key=lambda q: abs(zone.zc[q] - z_mm))
+        if not settled[k] and not note:
+            note = f"The cross-section at z = {zone.zc[k]:.3f} mm has not solidified yet (molten metal in it)."
     else:
-        zs = zone.zc[ks]
-        k = ks[int(np.argmin(np.abs(zs - (zs.min() + zs.max()) / 2)))]
+        zs = zone.zc[pick]
+        k = pick[int(np.argmin(np.abs(zs - (zs.min() + zs.max()) / 2)))]
     best, iou, sc, (so, eo) = at(k)
     s = shapes[k]
     pa = px * px
@@ -375,9 +412,9 @@ def match(zone: Zone, exp_pts: np.ndarray, *, align: str = "auto", z_mode: str =
     return Result(zone.time_name, zone.source, float(zone.zc[k]), int(k), best, float(iou),
                   sc if align == "auto" else {best: sc[best]}, s.area, s.width, s.depth, es.area, es.width, es.depth,
                   so * pa, eo * pa, zone.surface, px, z_mode,
-                  [[round(float(zone.zc[q]), 5), prof[q], round(shapes[q].depth, 5), round(shapes[q].width, 5)]
-                   for q in ks],
-                  _outline(zone, k, s.axes[best]), exp_disp + exp_disp[:1])
+                  [[round(float(zone.zc[q]), 5), prof[q], round(shapes[q].depth, 5), round(shapes[q].width, 5),
+                    int(settled[q])] for q in ks],
+                  _outline(zone, k, s.axes[best]), exp_disp + exp_disp[:1], settled[k], note)
 
 
 # -- settings and cache ----------------------------------------------------------------

@@ -172,26 +172,42 @@ def multi_axis_options(dark: bool, series: list[tuple[str, list[list[float | Non
     return opts
 
 
-def section_options(dark: bool, sim: list[list[float] | None], exp: list[list[float]], *, box: tuple[int, int],
-                    sim_name: str = "simulation", exp_name: str = "experiment") -> dict[str, Any]:
-    """A cross-section overlay at equal scale: X [mm] across, depth [mm] down. sim: outline segments (None
-    between them); exp: a closed polyline (dashed). box: the chart's (width, height) in px."""
+def sections_options(dark: bool, series: list[tuple[str, list[list[float] | None], str | None, bool]], *,
+                     box: tuple[int, int]) -> dict[str, Any]:
+    """Cross-section outlines at equal scale: X [mm] across, depth [mm] down. series: (name, points with None
+    between segments, colour (None: the palette's next), dashed). box: the chart's (width, height) in px."""
     pal = colors(dark)
-    opts = line_options(dark, [(sim_name, sim), (exp_name, exp)], x_name="X (centred) [mm]", y_name="Depth [mm]",
-                        zoom=False, slots=[1, 2])
-    pts = [p for p in sim if p] + list(exp)
+    opts = line_options(dark, [(n, d) for n, d, _, _ in series], x_name="X (centred) [mm]", y_name="Depth [mm]",
+                        zoom=False)
+    pts = [p for _, d, _, _ in series for p in d if p]
     half = max((abs(p[0]) for p in pts), default=1.0) * 1.08
     depth = max((p[1] for p in pts), default=1.0) * 1.05
     g = opts["grid"]
+    g["bottom"] = 40
     iw, ih = max(box[0] - g["left"] - g["right"], 50), max(box[1] - g["top"] - g["bottom"], 50)
     s = max(2 * half / iw, depth / ih)                     # mm per pixel, the same on both axes
-    opts["xAxis"].update(min=round(-s * iw / 2, 4), max=round(s * iw / 2, 4), scale=False)
+    ends = {"showMinLabel": False, "showMaxLabel": False}  # the exact (unround) range ends
+    opts["xAxis"].update(min=round(-s * iw / 2, 4), max=round(s * iw / 2, 4), scale=False, nameGap=26)
+    opts["xAxis"]["axisLabel"].update(ends)
     opts["yAxis"].update(min=0, max=round(s * ih, 4), inverse=True, scale=False, nameGap=40)
-    for k, ser in enumerate(opts["series"]):
-        ser.update(showSymbol=False, sampling=None, connectNulls=False, color=pal[[1, 2][k] % len(pal)])
-    opts["series"][1]["lineStyle"] = {"width": 1.8, "type": "dashed"}
+    opts["yAxis"]["axisLabel"].update(showMaxLabel=False)
+    k = 0
+    for ser, (_, _, col, dashed) in zip(opts["series"], series):
+        if col is None:
+            col = pal[[1, 0, 3, 4, 5, 6, 7][k % 7] % len(pal)]
+            k += 1
+        ser.update(showSymbol=False, sampling=None, connectNulls=False, color=col)
+        ser["lineStyle"] = {"width": 1.8, "type": "dashed"} if dashed else {"width": 1.6}
     opts["tooltip"] = {"show": False}
     return opts
+
+
+def section_options(dark: bool, sim: list[list[float] | None], exp: list[list[float]], *, box: tuple[int, int],
+                    sim_name: str = "simulation", exp_name: str = "experiment") -> dict[str, Any]:
+    """One simulated outline and the experimental contour (dashed)."""
+    pal = colors(dark)
+    return sections_options(dark, [(sim_name, sim, pal[1 % len(pal)], False), (exp_name, exp, pal[2 % len(pal)], True)],
+                            box=box)
 
 
 @dataclass

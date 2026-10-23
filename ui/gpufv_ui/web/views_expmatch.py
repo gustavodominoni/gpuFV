@@ -18,7 +18,7 @@ from .context import Ctx
 from .shell import register
 from .views_monitor import kpi
 
-BOX = (440, 400)                 # the overlay chart [px]: equal scale on both axes
+BOX = (460, 430)                 # the overlay chart [px]: equal scale on both axes
 
 NOTE = ("Experimental contour: X, Y in mm (the last two numbers of each row, as exportmeltg.py reads them; ImageJ "
         "exports work as they are), its smallest Y taken as the plate surface. Simulated: the x-y cross-section "
@@ -78,22 +78,32 @@ def expmatch(ctx: Ctx) -> None:
                        tip="Pick a CSV file on this computer")
                 button("Paste...", lambda: paste(), icon="content_paste", tip="Paste X Y columns (e.g. from Excel)")
         with group("Simulated fusion zone", "tune"):
-            with ui.row().classes("items-center").style("gap:10px"):
+            def sel(label: str, opts: dict, value: str, width: str) -> ui.select:
+                with ui.row().classes("items-center no-wrap").style("gap:6px"):
+                    ui.label(label).classes("gf-muted")
+                    return ui.select(opts, value=value).props("dense outlined options-dense")\
+                        .classes("gf-input").style(f"width:{width}")
+            with ui.row().classes("items-center").style("gap:6px 16px"):
                 t_opts = {"latest": "latest written", **{n: n for n in reversed(names)}}
-                t_sel = ui.select(t_opts, value=s.time if s.time in t_opts else "latest", label="Time [s]")\
-                    .props("dense outlined options-dense").classes("gf-input").style("width:150px")
-                src = ui.select(em.SOURCES, value=s.source, label="Zone").props("dense outlined options-dense")\
-                    .classes("gf-input").style("width:300px")
-                al = ui.select(em.ALIGNS, value=s.align, label="Centring").props("dense outlined options-dense")\
-                    .classes("gf-input").style("width:180px")
-                zm = ui.select(em.Z_MODES, value=s.z_mode, label="Cross-section at").props(
-                    "dense outlined options-dense").classes("gf-input").style("width:210px")
-                z_in = ui.number(label="z [mm]", value=s.z_mm, format="%.3f", step=0.05)\
-                    .props("dense outlined").classes("gf-input").style("width:110px")
+                t_sel = sel("Time [s]", t_opts, s.time if s.time in t_opts else "latest", "130px")
+                src = sel("Zone", em.SOURCES, s.source, "330px")
+                al = sel("Centring", em.ALIGNS, s.align, "170px")
+                with ui.row().classes("items-center no-wrap").style("gap:6px"):
+                    ui.label("Cross-section").classes("gf-muted")
+                    zm = ui.select(em.Z_MODES, value=s.z_mode).props("dense outlined options-dense")\
+                        .classes("gf-input").style("width:220px")
+                    z_in = ui.number(value=s.z_mm, format="%.3f", step=0.05, placeholder="z [mm]")\
+                        .props("dense outlined suffix=mm").classes("gf-input").style("width:110px")
+            with ui.row().classes("items-center no-wrap q-mt-xs").style("gap:8px"):
                 go = button("Compute", lambda: compute(), icon="calculate", primary=True)
+                button("Compare runs...", lambda: ctx.go("contours"), icon="stacked_line_chart",
+                       tip="Overlay several runs and exportmeltg analyses with this contour (Results > Contour "
+                           "compare)")
                 status = ui.label("").classes("gf-muted")
-            ui.label("With 'latest written', the match is computed again whenever the run writes a new time "
-                     "(the fusion zone so far: choose a z the beam has passed).").classes("gf-muted")
+            ui.label("Only solidified cross-sections are picked (no molten metal left in them). With "
+                     "'latest written' the match is computed again whenever the run writes a new time.")\
+                .classes("gf-muted")
+        note_box = ui.element("div").classes("w-full")
         kpis = ui.html("", sanitize=False)
         with ui.row().classes("w-full no-wrap").style("gap:6px"):
             sec_box = ui.element("div").classes("gf-chart-box").style(f"width:{BOX[0]}px;height:{BOX[1] + 22}px;"
@@ -179,6 +189,10 @@ def expmatch(ctx: Ctx) -> None:
             kpi("Cross-section", f"z = {r.z_mm:.3f} mm", f"t = {r.time_name} s · {em.Z_MODES.get(r.z_mode, '')}"),
         ]
         kpis.content = '<div class="gf-kpis">' + "".join(parts) + "</div>"
+        note_box.clear()
+        if r.note:
+            with note_box:
+                banner(r.note, "warning", "warn")
         sec_box.clear()
         with sec_box:
             ui.label(f"Cross-section at z = {r.z_mm:.3f} mm (solid: simulation, dashed: experiment)").classes("cap")
@@ -193,6 +207,18 @@ def expmatch(ctx: Ctx) -> None:
                 ("width", [[p[0], p[3]] for p in r.profile], "mm", "mm")], x_name="z [mm]")
             o["series"][0]["markLine"] = {"symbol": "none", "silent": True, "label": {"show": False},
                                           "lineStyle": {"type": "dashed", "width": 1}, "data": [{"xAxis": r.z_mm}]}
+            areas, start = [], None                 # the not yet solidified stretches, shaded
+            for k, p in enumerate(r.profile):
+                if len(p) > 4 and not p[4] and start is None:
+                    start = p[0]
+                if start is not None and (len(p) > 4 and p[4] or k == len(r.profile) - 1):
+                    areas.append([{"xAxis": start}, {"xAxis": p[0]}])
+                    start = None
+            if areas:
+                o["series"][0]["markArea"] = {"silent": True, "itemStyle": {"color": "rgba(128,128,128,0.13)"},
+                                              "label": {"show": True, "position": "insideTop", "fontSize": 10,
+                                                        "color": "#888", "formatter": "not solidified"},
+                                              "data": areas}
             o["series"].append({"type": "line", "name": f"experiment depth {r.exp_depth:.2f} mm", "yAxisIndex": 1,
                                 "data": [[r.profile[0][0], r.exp_depth], [r.profile[-1][0], r.exp_depth]],
                                 "showSymbol": False, "lineStyle": {"type": "dotted", "width": 1.2},
