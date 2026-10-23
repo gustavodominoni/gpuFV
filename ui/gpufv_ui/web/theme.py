@@ -179,7 +179,9 @@ body { font-family: var(--gf-font); font-size: 12px; color: var(--gf-text); back
 .gf-dry { background: #6b4d00; color: #ffe2a3; border-color: #9a7000; cursor: pointer; }
 .gf-live { background: #1d4d1d; color: #c8f0c8; border-color: #2f7a2f; cursor: pointer; }
 .gf-toolbar { height: 30px; background: var(--gf-head); border-bottom: 1px solid var(--gf-border); color: var(--gf-text);
-  padding: 0 6px; gap: 1px; align-items: center; flex-wrap: nowrap; }
+  padding: 0 6px; gap: 1px; align-items: center; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: thin; }
+.gf-toolbar > * { flex-shrink: 0; }
 .gf-toolbar .sep { width: 1px; height: 18px; background: var(--gf-border); margin: 0 5px; }
 .gf-tb { color: var(--gf-text2) !important; min-height: 24px !important; min-width: 26px !important; padding: 0 5px !important;
   border-radius: 3px; text-transform: none !important; font-size: 12px !important; }
@@ -187,6 +189,9 @@ body { font-family: var(--gf-font); font-size: 12px; color: var(--gf-text); back
 .gf-tb .q-icon { font-size: 17px; }
 .gf-tb.danger .q-icon { color: var(--gf-crit); }
 .gf-tb.go .q-icon { color: var(--gf-good); }
+.gf-tb.warn .q-icon { color: var(--gf-warn); }
+.gf-tb.on { background: var(--gf-hover); color: var(--gf-text) !important; box-shadow: inset 0 -2px 0 var(--gf-accent); }
+.gf-tb-menu .gf-props-sec { margin-top: 4px; }
 .q-btn.disabled { opacity: .38 !important; }
 
 /* ---- frame and panels ----------------------------------------------------- */

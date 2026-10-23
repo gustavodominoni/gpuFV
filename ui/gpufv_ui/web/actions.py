@@ -13,11 +13,13 @@ from pathlib import Path
 from nicegui import run, ui
 
 from ..adapter import launcher as la
+from ..adapter import timeclean as tc
 from ..adapter.cases import unsupported_files
 from ..adapter.fields import time_dirs
 from ..adapter.foamdict import DELETE_FILE, NEW_FILE, DictEditError
 from . import cooling_ui
-from .common import button, code_block, confirm, dialog_frame, diff_html, text_input, win_path
+from .common import (banner, button, code_block, confirm, dialog_frame, diff_html, esc, fbytes, text_input,
+                     win_path)
 from .context import Ctx
 
 
@@ -182,6 +184,135 @@ async def open_explorer(ctx: Ctx) -> None:
     subprocess.Popen([exe, wp], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
     ctx.log("command", f"PS> explorer.exe '{wp}'")
+
+
+def _names(names: list[str], n: int = 4) -> str:
+    return ", ".join(names) if len(names) <= 2 * n else f"{', '.join(names[:n])} … {', '.join(names[-n:])}"
+
+
+async def clear_times(ctx: Ctx) -> None:
+    """Run > Clear time steps: deletes written time directories after a warning."""
+    case = ctx.case
+    if case is None:
+        return
+    why = ctx.readonly_reason()
+    if why:
+        ui.notify(f"Cannot clear time steps: the case is {why}", type="warning", multi_line=True)
+        return
+    names = [n for _, n in time_dirs(case)]
+    if len(names) < 2:
+        ui.notify("Only the initial time is written: nothing to clear")
+        return
+    cfg = ctx.cfg
+    cur: dict = {"plan": None, "seq": 0}
+    with dialog_frame("Clear time steps", "delete_sweep", "700px") as (dlg, body, foot):
+        with body:
+            ui.label(f"{case.name} has {len(names)} written times, {names[0]} .. {names[-1]} s. The initial time "
+                     f"{names[0]} is always kept.").classes("gf-note")
+            mode = ui.radio(tc.MODES, value="after").props("dense")
+            with ui.row().classes("items-center no-wrap q-ml-lg").style("gap:8px") as row_after:
+                ui.label("Keep the times up to")
+                after = ui.select({n: n for n in names[:-1]}, value=names[-2])\
+                    .props("dense outlined options-dense").classes("gf-input").style("width:140px")
+                ui.label("s (the later ones go)").classes("gf-muted")
+            with ui.row().classes("items-center no-wrap q-ml-lg").style("gap:8px") as row_thin:
+                ui.label("Keep every")
+                every = ui.number(value=2, min=2, max=1000, step=1, format="%d")\
+                    .props("dense outlined").classes("gf-input").style("width:90px")
+                ui.label("-th time").classes("gf-muted")
+            history = ui.checkbox("Also clear the run history: solver log, gpuFV run records and status (Run "
+                                  "progress and Residuals start empty; boundary conditions become editable again)")\
+                .props("dense")
+            summary = ui.html("", sanitize=False).classes("gf-note")
+            banner("Deleted files cannot be recovered. To keep them, copy the case first (File > New run from this "
+                   "case, which copies one chosen time).", "warning", "crit")
+            ui.label("Equivalent terminal command:").classes("gf-muted")
+            cmd_box = ui.element("div")
+        with foot:
+            button("Cancel", lambda: dlg.submit(None))
+            go = button("Delete", lambda: dlg.submit("ok"), danger=True, icon="delete_sweep")
+
+    async def refresh() -> None:
+        row_after.set_visibility(mode.value == "after")
+        row_thin.set_visibility(mode.value == "thin")
+        history.set_visibility(mode.value == "results")
+        cur["seq"] += 1
+        seq = cur["seq"]
+        try:
+            pl = await run.io_bound(tc.plan, case, cfg, mode.value, after=after.value, every=int(every.value or 2),
+                                    history=bool(history.value))
+        except (tc.ClearError, ValueError, OSError) as e:
+            summary.content = f'<span class="st-crit">{esc(str(e))}</span>'
+            go.disable()
+            return
+        if seq != cur["seq"]:          # a newer choice is being computed
+            return
+        cur["plan"] = pl
+        parts = []
+        if pl.remove:
+            parts.append(f"<b>Deletes {len(pl.remove)} of {len(names)} time directories</b> "
+                         f"({esc(_names(pl.remove))})" + (f" with {pl.proc_dirs} processor copies" if pl.proc_dirs
+                                                         else "") + f", <b>{fbytes(pl.nbytes)}</b>.")
+            parts.append(f"Keeps {len(pl.keep)}: {esc(_names(pl.keep))}; a resume continues from "
+                         f"<b>{esc(pl.keep_latest or '')} s</b>.")
+        else:
+            parts.append("Nothing to delete with this choice.")
+        if pl.history:
+            parts.append("Run history deleted too: " + esc(", ".join(str(p.relative_to(case)) for p in pl.history[:5]))
+                         + (f" and {len(pl.history) - 5} more" if len(pl.history) > 5 else "") + ".")
+        if pl.stale:
+            acts = "; ".join(f"t = {a.sim_time:.6g} s ({' + '.join(a.kinds)}, {a.step})" for a in pl.stale)
+            parts.append(f"Cooling mode acted after the kept latest time ({esc(acts)}): it forgets "
+                         f"{'that' if len(pl.stale) == 1 else 'those'} and decides again when the run gets there.")
+        for r in pl.reverts:
+            if r.ok:
+                parts.append(f"controlDict <b>{esc(r.path)}</b> goes back from {esc(r.now or '')} to "
+                             f"{esc(r.to) if r.to is not None else '(entry removed)'} (set by cooling mode at "
+                             f"{esc(r.why)}).")
+            else:
+                parts.append(f'<span class="st-warn">controlDict {esc(r.path)} is {esc(r.now or "missing")}, not '
+                             f'the value cooling mode set: left as is.</span>')
+        if pl.refuse:
+            parts.append(f'<span class="st-crit">{esc(pl.refuse)}</span>')
+        summary.content = "<br>".join(parts)
+        go.set_text(f"Delete {len(pl.remove)} time director{'y' if len(pl.remove) == 1 else 'ies'}" if pl.remove
+                    else "Delete")
+        go.enable() if pl.remove and not pl.refuse else go.disable()
+        cmd_box.clear()
+        with cmd_box:
+            rm = [shlex.quote(n) for n in pl.remove] + [f"processor*/{shlex.quote(n)}" for n in pl.remove
+                                                         if pl.proc_dirs]
+            rm += [shlex.quote(str(p.relative_to(case))) for p in pl.history]
+            code_block([f"cd {shlex.quote(str(case))}", "rm -rf -- " + " ".join(rm)] if rm else ["# nothing"])
+
+    for w in (mode, after, every, history):
+        w.on_value_change(lambda _: refresh())
+    await refresh()
+    if await dlg != "ok" or cur["plan"] is None:
+        return
+    pl = cur["plan"]
+    if ctx.proc is not None:
+        ui.notify("The run was started meanwhile: nothing deleted", type="warning")
+        return
+    if cfg.dry_run:
+        ctx.log("command", f"cd {case} && rm -rf -- {' '.join(pl.remove)}")
+        ui.notify(f"DRY-RUN: would delete {len(pl.remove)} time directories (command in the Messages tab)",
+                  type="info")
+        return
+    try:
+        log = await run.io_bound(tc.execute, pl, cfg)
+    except (tc.ClearError, OSError) as e:
+        ui.notify(f"Clearing failed: {e}", type="negative", multi_line=True)
+        await run.io_bound(ctx.state.refresh_cases)
+        return
+    for line in log:
+        ctx.log("info", f"{case.name}: {line}")
+    ui.notify(f"Deleted {len(pl.remove)} time directories ({fbytes(pl.nbytes)}); latest is now {pl.keep_latest} s",
+              type="positive")
+    await run.io_bound(ctx.state.refresh_cases)
+    if ctx.shell:
+        ctx.shell.refresh_props()
+        ctx.shell.show(ctx.view)
 
 
 def copy_path(ctx: Ctx, windows: bool = True) -> None:

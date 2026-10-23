@@ -45,6 +45,10 @@ OUTLINE: list[tuple[str, str, list[str]]] = [
 
 VIEWS: dict[str, View] = {}
 
+# the toolbar's view shortcuts until the user picks others (toolbar ... menu; kept in the browser's user storage)
+TOOLBAR_DEFAULT = ["geometry", "heat_source", "run_settings", "dashboard", "residuals", "meltpool", "preview",
+                   "view3d", "probes", "pipeline"]
+
 
 def register(key: str, group: str, title: str, icon: str) -> Callable[[Callable[[Ctx], None]], Callable[[Ctx], None]]:
     def deco(fn: Callable[[Ctx], None]) -> Callable[[Ctx], None]:
@@ -67,6 +71,14 @@ class Shell:
         self.case_options: dict[str, str] = {}
         self.show_console = True
         self.show_props = True
+        self.tb_keys = list(TOOLBAR_DEFAULT)
+        try:
+            from nicegui import app
+            saved = app.storage.user.get("toolbar_views")
+            if isinstance(saved, list):
+                self.tb_keys = [str(k) for k in saved]
+        except Exception:
+            pass
         self._build()
 
     # ------------------------------------------------------------------ frame
@@ -114,6 +126,7 @@ class Shell:
                 ("Resume (latest time)", "redo", lambda: actions.start(ctx, resume=True)),
                 ("Stop (write and exit)...", "stop", lambda: actions.stop(ctx)),
                 ("Write fields now", "save", lambda: actions.command(ctx, "write", "Write fields now")),
+                ("Clear time steps...", "delete_sweep", lambda: actions.clear_times(ctx)),
                 None,
                 ("Add to queue", "queue", lambda: actions.queue_add(ctx)),
                 ("Queue...", "list", lambda: self.show("queue")),
@@ -157,15 +170,19 @@ class Shell:
                             ui.icon(icon)
                             ui.label(text)
 
+    @staticmethod
+    def _tb(icon: str, tip: str, fn: Callable, cls: str = "") -> ui.button:
+        b = ui.button(icon=icon, on_click=fn).props("flat dense").classes(f"gf-tb {cls}")
+        b.tooltip(tip)
+        return b
+
     def _toolbar(self) -> None:
         ctx = self.ctx
+        tb = self._tb
         with ui.row().classes("gf-toolbar w-full"):
-            def tb(icon: str, tip: str, fn: Callable, cls: str = "") -> ui.button:
-                b = ui.button(icon=icon, on_click=fn).props("flat dense").classes(f"gf-tb {cls}")
-                b.tooltip(tip)
-                return b
             tb("refresh", "Refresh (cases, status, logs)", self.refresh_now)
             tb("add_circle_outline", "New run from this case...", lambda: actions.new_run_dialog(ctx))
+            tb("folder_copy", "Runs & cases", lambda: self.show("runs"))
             ui.element("div").classes("sep")
             self.btn_start = tb("play_arrow", "Start the run (detached)", lambda: actions.start(ctx), "go")
             self.btn_resume = tb("redo", "Resume from the latest written time", lambda: actions.start(ctx, True), "go")
@@ -174,17 +191,80 @@ class Shell:
             self.btn_write = tb("save", "Write fields now (gpuFV command file)",
                                 lambda: actions.command(ctx, "write", "Write fields now"))
             self.btn_queue = tb("queue", "Add this case to the run queue", lambda: actions.queue_add(ctx))
+            self.btn_clear = tb("delete_sweep", "Clear time steps... (delete written time directories; asks first)",
+                                lambda: actions.clear_times(ctx), "warn")
             ui.element("div").classes("sep")
-            tb("show_chart", "Residuals", lambda: self.show("residuals"))
-            tb("speed", "Run progress", lambda: self.show("dashboard"))
-            tb("grid_view", "Field preview", lambda: self.show("preview"))
-            tb("water_drop", "Melt pool", lambda: self.show("meltpool"))
+            self.tb_views = ui.row().classes("items-center no-wrap").style("gap:1px")
             ui.element("div").classes("sep")
-            tb("view_in_ar", "Open in ParaView (Windows)", lambda: actions.open_paraview(ctx))
+            tb("open_in_new", "Open in ParaView (Windows)", lambda: actions.open_paraview(ctx))
             tb("folder", "Show the case folder in Windows Explorer", lambda: actions.open_explorer(ctx))
             tb("content_copy", "Copy the Windows path (\\\\wsl.localhost\\...)", lambda: actions.copy_path(ctx, True))
+            with tb("more_horiz", "Choose the view shortcuts shown in this toolbar", lambda: None):
+                with ui.menu().props("square").classes("gf-tb-menu"):
+                    self._toolbar_menu()
             ui.space()
             self.pending_label = ui.html("", sanitize=False)
+        self._render_shortcuts()
+
+    def _toolbar_menu(self) -> None:
+        ui.label("View shortcuts in the toolbar").classes("gf-muted q-px-sm q-pt-xs")
+        self.tb_checks: dict[str, ui.checkbox] = {}
+        for group, _, keys in OUTLINE:
+            ui.label(group).classes("gf-props-sec q-px-sm")
+            for k in keys:
+                v = VIEWS.get(k)
+                if v is None:
+                    continue
+                with ui.row().classes("items-center no-wrap q-px-sm").style("gap:6px"):
+                    self.tb_checks[k] = ui.checkbox(value=k in self.tb_keys,
+                                                    on_change=lambda e, key=k: self._set_shortcut(key, e.value))\
+                        .props("dense")
+                    ui.icon(v.icon).style("font-size:16px")
+                    ui.label(v.title)
+        ui.separator()
+        with ui.menu_item(on_click=self._reset_shortcuts):
+            with ui.row().classes("items-center no-wrap").style("gap:8px"):
+                ui.icon("restart_alt")
+                ui.label("Default shortcuts")
+
+    def _render_shortcuts(self) -> None:
+        """The view buttons of the toolbar, in outline order, a separator between groups."""
+        self.tb_views.clear()
+        self.tb_view_btns: dict[str, ui.button] = {}
+        with self.tb_views:
+            last = None
+            for group, _, keys in OUTLINE:
+                for k in keys:
+                    v = VIEWS.get(k)
+                    if v is None or k not in self.tb_keys:
+                        continue
+                    if last is not None and last != group:
+                        ui.element("div").classes("sep")
+                    last = group
+                    b = self._tb(v.icon, f"{v.group} › {v.title}", lambda key=k: self.show(key),
+                                 "on" if k == self.ctx.view else "")
+                    self.tb_view_btns[k] = b
+
+    def _save_shortcuts(self) -> None:
+        try:
+            from nicegui import app
+            app.storage.user["toolbar_views"] = list(self.tb_keys)
+        except Exception:
+            pass
+        self._render_shortcuts()
+
+    def _set_shortcut(self, key: str, on: bool) -> None:
+        if on and key not in self.tb_keys:
+            self.tb_keys.append(key)
+        elif not on and key in self.tb_keys:
+            self.tb_keys.remove(key)
+        self._save_shortcuts()
+
+    def _reset_shortcuts(self) -> None:
+        self.tb_keys = list(TOOLBAR_DEFAULT)
+        for k, cb in self.tb_checks.items():
+            cb.set_value(k in self.tb_keys)    # (its handler saves again: same list)
+        self._save_shortcuts()
 
     # ---------------------------------------------------------------- panes
     def _outline_pane(self) -> None:
@@ -268,6 +348,8 @@ class Shell:
         self.ctx.tick_hooks.clear()
         for k, el in getattr(self, "node_els", {}).items():
             el.classes(add="sel") if k == view else el.classes(remove="sel")
+        for k, b in getattr(self, "tb_view_btns", {}).items():
+            b.classes(add="on") if k == view else b.classes(remove="on")
         v = VIEWS[view]
         self.ws_icon.name = v.icon
         self.ws_title.content = f'<span class="dim">{esc(v.group)} &rsaquo; </span>{esc(v.title)}'
@@ -335,10 +417,12 @@ class Shell:
         writable = self.ctx.case is not None and not self.ctx.readonly_reason()
         has_run_sh = self.ctx.case is not None and (self.ctx.case / str(self.ctx.cfg.get("files.run_script"))).exists()
         gpu_busy = bool(self.ctx.state.procs)
+        has_results = info is not None and len(info.times) > 1
         for b, en in ((self.btn_start, writable and has_run_sh and not gpu_busy and not running),
                       (self.btn_resume, writable and has_run_sh and not gpu_busy and not running),
                       (self.btn_stop, running), (self.btn_write, running),
-                      (self.btn_queue, has_run_sh and not running)):
+                      (self.btn_queue, has_run_sh and not running),
+                      (self.btn_clear, writable and has_results and not running)):
             b.enable() if en else b.disable()
 
     def refresh_pending(self) -> None:

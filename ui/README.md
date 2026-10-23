@@ -61,6 +61,7 @@ real in both modes, always after a confirmation with a diff.
 | | **Boundary conditions** editor (Fluent-like): patch list with mesh type and side of the block, per-field type (gpuFV's types only) with its required/optional entries, validation, add/remove entries, "Apply to other patches", patch × field overview; editable only in a case that has not run | done |
 | Solution | **New run** from any case (choose the start time): copies system/constant/time dir, applies pending edits, writes `run.sh` (snapshots the binaries on first use, like `build/full_r05t9.sh`; resumable with `startFrom latestTime`) | done |
 | | **Start / Resume** detached (hidden `wsl.exe` via `Start-Process`, or `setsid nohup`), **Stop** with SIGINT (or gpuFV's command file), **Write fields now** (command file); confirmation dialogs; terminal equivalents everywhere | done (dry-run tested) |
+| | **Clear time steps** (toolbar / Run menu; not while running): delete everything after a chosen time, the intermediate times, every n-th, or all results (optionally the run history too); the initial time is always kept, `processor*/` copies go too; the dialog shows what goes, the space freed and a cannot-be-undone warning. Cooling-mode actions triggered after the kept latest time are forgotten and their controlDict changes undone (only where the value is still the one it set; backup in `.gpufv-ui/backups/`); refused while cooling mode is mid stop/resume | done |
 | | **One-GPU queue**: starts the next case only when no gpuFVRun runs, only with auto-start on, only while the UI runs | done (dry-run tested) |
 | | **Parameter sweep**: grid over any numeric setting, values kept as typed, cases created (and optionally queued), `sweep.json`; never auto-started | done |
 | Results | **Melt pool** per written time (molten cells for epsilon1 > 0.5 and for T > Tsolidus, width/depth/length/volume, peak T, fusion zone from gpuFV's running maxima), cached in `ui/.runtime/cache`, plots over time | done |
@@ -79,7 +80,7 @@ real in both modes, always after a confirmation with a diff.
 | Workspace | **History & compare** two runs: settings diff (highlighted), env from run.sh, engine/binaries, timing (s/step, wall s per simulated ms), full dictionary diffs | done |
 | | **Logs**: tail (200/1000/5000 lines), live, filter, regex, errors/warnings highlight, search of the last 50 MB, download link | done |
 | | **Health**: gpuFV root, env script, build present, git commit, GPU, other gpuFVRun on the GPU, disk, WSL memory, interop, launch mode | done |
-| Frame | Title bar (menus, case selector, status, mode), toolbar, outline, properties, docked console (solver log / launcher log / UI messages), status bar (sim time, step, Δt, s/step, ETA, GPU, mode, gpuFV commit), About dialog, browser notification when a watched run finishes or fails | done |
+| Frame | Title bar (menus, case selector, status, mode), toolbar (run controls, view shortcuts chosen in its `...` menu and kept per browser, the current view marked), outline, properties, docked console (solver log / launcher log / UI messages), status bar (sim time, step, Δt, s/step, ETA, GPU, mode, gpuFV commit), About dialog, browser notification when a watched run finishes or fails | done |
 
 ## Editing a case (Setup)
 
