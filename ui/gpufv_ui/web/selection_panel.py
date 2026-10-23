@@ -1,4 +1,4 @@
-"""Panel for a box of selected cells (Results > Field preview): size, stats,
+"""Panel for a box of selected cells (Results › Field preview): size, stats,
 volume above a threshold, histogram, profile and time history, each chart
 with a CSV export for calibration. The numbers come from adapter.selection;
 the option and CSV builders here are pure (tested without a browser)."""

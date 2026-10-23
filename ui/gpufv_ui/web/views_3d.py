@@ -1,4 +1,4 @@
-"""Results > 3-D view: volume rendering of one scalar field ("X-ray" style), plain WebGL2 (static/gf_volume.js).
+"""Results › 3-D view: volume rendering of one scalar field ("X-ray" style), plain WebGL2 (static/gf_volume.js).
 
 The server builds the RG8 volume (adapter/volume.py) and serves the bytes on a GET route (not the websocket); the
 browser ray-marches it. Opacity, mode, colours and the camera change in the browser only; field, time, colour range
@@ -287,7 +287,7 @@ def view3d(ctx: Ctx) -> None:
                             thr_reg = ui.select(regions, value=ths.get("region") if ths.get("region") in regions
                                                 else regions[0])\
                                 .props("dense outlined options-dense").classes("gf-input").style("width:170px")\
-                                .tooltip("A built-in region or one of the case's pipeline (Results > Filters & "
+                                .tooltip("A built-in region or one of the case's pipeline (Results › Filters & "
                                          "pipeline)")
                         with ui.row().classes("no-wrap items-center").style("gap:4px"):
                             ui.label("and conditions, matching").classes("gf-muted").style("font-size:11px")
@@ -482,7 +482,7 @@ def view3d(ctx: Ctx) -> None:
     def fields_for(tname: str) -> list[str]:
         fl = scalar_fields_in(case / tname)
         pref = [f for f in ctx.cfg.get("preview.fields", []) if f in fl]
-        # plus the derived fields of the case's pipeline (Results > Filters & pipeline) available at this time
+        # plus the derived fields of the case's pipeline (Results › Filters & pipeline) available at this time
         return derived.field_names(case, tname, pref + [f for f in fl if f not in pref])
 
     def num(s: Any) -> float | None:

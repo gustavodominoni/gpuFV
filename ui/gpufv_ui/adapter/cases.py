@@ -33,7 +33,7 @@ STATUS_LABELS = {
     "stopped": "Stopped",
     "failed": "Failed",
     "new": "Not started",
-    "nolog": "No gpuFV log",
+    "nolog": "Other solver",
     "unknown": "Unknown",
 }
 
@@ -275,7 +275,7 @@ def case_status(case: Path, cfg: Config, procs: dict[Path, SolverProcess], patte
         others = sorted(p.name for p in case.glob("log.*") if p.name != log.name and p.name not in PREP_LOGS)
         n_times = sum(1 for _ in _time_names(case))
         if n_times > 1 or others:
-            return CaseStatus("nolog", f"results from another solver ({', '.join(others[:3]) or 'no log'})",
+            return CaseStatus("nolog", f"results from another solver ({', '.join(others[:3]) or 'no gpuFV log'})",
                               None, None)
         return CaseStatus("new", "no solver log", None, None)
     errors = [f.line for f in parser.flagged if f.kind == "error"]
@@ -289,11 +289,11 @@ def case_status(case: Path, cfg: Config, procs: dict[Path, SolverProcess], patte
     reason = result.get("reason") if isinstance(result, dict) else None
     reached_end = (end_time is not None and log_time is not None and log_time >= end_time * (1 - 1e-9))
     if reason == "end_time" or (parser.finished and reached_end):
-        return CaseStatus("finished", "reached endTime", None, log_time)
+        return CaseStatus("finished", "end time reached", None, log_time)
     if reason == "stopped" or parser.interrupted:
         return CaseStatus("stopped", "stopped on request (fields written)", None, log_time)
     if parser.finished:
-        return CaseStatus("stopped", "solver ended before endTime", None, log_time)
+        return CaseStatus("stopped", "solver ended before the end time", None, log_time)
     if log.exists():
         extra = ""
         if status is not None and status.state in ("running", "paused"):

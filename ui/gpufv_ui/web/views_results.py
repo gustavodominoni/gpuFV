@@ -94,12 +94,10 @@ def metrics_rows(ms: list[MeltMetrics]) -> str:
     return "<table class='gf-plain'>" + head + "".join(rows) + "</table>"
 
 
-DEFINITION = ("Molten = metal (alpha.phase1 > 0.5) and epsilon1 > 0.5; second definition T > Tsolidus. Width, depth "
-              "and length are the x, y and z extents between the centres of the molten cells (add one cell for the "
-              "full extent), as in gpuFV's tools/meltpool.py. Peak T over all cells. With a second metal "
-              "(alpha.metalB written): metal-B cells are metal cells where metal B is most of the metal, and 'metal B "
-              "in the pool' is metal B's share of the molten metal (sum of alpha.metalB / sum of alpha.phase1 over "
-              "the molten cells). Results are cached in ui/.runtime/cache (never in the case).")
+DEFINITION = ("Molten cells: metal (alpha.phase1 > 0.5) with liquid fraction epsilon1 > 0.5; the T > Ts columns use "
+              "T > Tsolidus instead. Width, depth and length are the x, y and z extents between molten cell centres "
+              "(add one cell size for the full extent); peak T is over all cells. With a second metal, 'Metal B in "
+              "the pool' is metal B's share of the molten metal.")
 
 
 # ---------------------------------------------------------------------- melt pool
@@ -342,7 +340,7 @@ def preview(ctx: Ctx) -> None:
             rg_names = derived.load(case).region_names()
             rg_sel = ui.select(rg_names, value=p.get("pv_region") if p.get("pv_region") in rg_names else "All cells")\
                 .props("dense outlined options-dense").classes("gf-input").style("width:140px")\
-                .tooltip("Show only the cells of a region (built-in, or your own from Results > Filters & pipeline); "
+                .tooltip("Show only the cells of a region (built-in, or your own from Results › Filters & pipeline); "
                          "the others are left empty. The selection, Plot over time and Playback use it too, each "
                          "time with its own cells (the region's conditions read at that time)")
         with ui.row().classes("items-center no-wrap w-full").style("gap:8px"):
@@ -373,10 +371,13 @@ def preview(ctx: Ctx) -> None:
                 .props("dense outlined").classes("gf-input").style("width:80px")\
                 .tooltip("Every n-th cell (empty: about 32 arrows along the longer axis)")
             ui.label("length").classes("gf-muted")
+            # the value is shown beside the slider: an always-on bubble covers the row above
             gl_scale = ui.slider(min=0.25, max=4, step=0.25, value=float(p.get("pv_gl_scale", 1.0)))\
-                .props("dense label-always").style("width:140px")\
+                .props("dense label").style("width:140px")\
                 .tooltip("Length scale: x1 = a typical arrow (95th percentile of the speeds) fills its spacing; "
                          "faster ones are capped")
+            ui.label().classes("gf-mono").style("font-size:11px;min-width:34px")\
+                .bind_text_from(gl_scale, "value", backward=lambda v: f"× {v:g}")
             gl_note = ui.label("").classes("gf-muted").style("font-size:11px")
         vb_out = ui.element("div").classes("w-full")
         info = ui.label("").classes("gf-muted")
@@ -468,7 +469,7 @@ def preview(ctx: Ctx) -> None:
     def fields_for(tname: str) -> list[str]:
         fl = scalar_fields_in(case / tname)
         pref = [f for f in ctx.cfg.get("preview.fields", []) if f in fl]
-        # plus the derived fields of the case's pipeline (Results > Filters & pipeline) available at this time
+        # plus the derived fields of the case's pipeline (Results › Filters & pipeline) available at this time
         return derived.field_names(case, tname, pref + [f for f in fl if f not in pref])
 
     def beam_position(tname: str) -> dict[str, float | None]:
@@ -1118,7 +1119,7 @@ def paraview(ctx: Ctx) -> None:
                 button("Copy Windows path", lambda: actions.copy_path(ctx, True), icon="content_copy")
                 button("Show in Explorer", lambda: actions.open_explorer(ctx), icon="folder")
         with group("By hand", "terminal"):
-            ui.label("In ParaView: File > Open, paste the Windows path of the .foam file (OpenFOAM reader; set Case "
+            ui.label("In ParaView: File › Open, paste the Windows path of the .foam file (OpenFOAM reader; set Case "
                      "Type to Reconstructed). From PowerShell:").classes("gf-note")
             target = f if f is not None else ctx.case
             code_block([f"& '{ctx.cfg.get('windows.paraview') or 'paraview.exe'}' '{win_path(target, ctx.distro)}'"])

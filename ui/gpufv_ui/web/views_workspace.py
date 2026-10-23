@@ -33,7 +33,6 @@ def runs(ctx: Ctx) -> None:
         {"name": "progress", "label": "Progress", "field": "progress", "align": "right", "sortable": True},
         {"name": "latest", "label": "Latest time [s]", "field": "latest", "align": "right", "sortable": True},
         {"name": "end", "label": "End time [s]", "field": "end", "align": "right"},
-        {"name": "wi", "label": "Write interval [s]", "field": "wi", "align": "right"},
         {"name": "ntimes", "label": "Times", "field": "ntimes", "align": "right", "sortable": True},
         {"name": "size", "label": "Size", "field": "size", "align": "right"},
         {"name": "iou", "label": "Exp. IoU", "field": "iou", "align": "right", "sortable": True},
@@ -41,19 +40,29 @@ def runs(ctx: Ctx) -> None:
     ]
 
     mp = ctx.cfg.get("meltpool", {}) or {}
+    lock = '<i class="q-icon notranslate material-icons st-muted" style="font-size:13px" title="read-only">lock</i>'
+    # root filter: the new-runs root by default (the build and test roots hold many small check cases)
+    new_dir = ctx.cfg.path_of("roots.new_runs_dir")
+    root_opts = {"": "All roots"} | {r.label: r.label for r in ctx.cfg.roots}
+    default_root = next((r.label for r in ctx.cfg.roots if new_dir and r.path == new_dir), "")
+    if ctx.prefs.get("runs_root") not in root_opts:
+        ctx.prefs["runs_root"] = default_root
 
     def rows() -> list[dict]:
+        from ..adapter.cases import _SIZE_CACHE
+        want = ctx.prefs.get("runs_root", "")
         out = []
         for c in ctx.state.cases:
-            hit = None
-            from ..adapter.cases import _SIZE_CACHE
+            root = c.root.label if c.root else "other"
+            if want and root != want and c.status.state != "running":
+                continue
             hit = _SIZE_CACHE.get(str(c.path))
             iou = em.cached_iou(c.path, mp)
             out.append({
                 "path": str(c.path), "status": status_html(c.status), "state": c.status.state,
                 "name": c.display_name,
-                "root": (c.root.label if c.root else "other") + (" \U0001F512" if c.readonly_reason else ""),
-                "progress": fpct(c.progress, 1), "latest": c.times[-1][1] if c.times else DASH,
+                "root": esc(root) + (f" {lock}" if c.readonly_reason else ""),
+                "progress": fpct(c.progress, 1), "latest": fnum(c.latest_time) if c.times else DASH,
                 "end": fnum(c.end_time), "wi": fnum(c.write_interval), "ntimes": len(c.times),
                 "size": fbytes(hit[1]) if hit else "", "iou": f"{iou:.3f}" if iou is not None else "",
                 "activity": fage(c.last_activity),
@@ -66,18 +75,31 @@ def runs(ctx: Ctx) -> None:
         with ui.row().classes("items-center no-wrap").style("gap:8px"):
             flt = ui.input(placeholder="Filter cases...").props("dense outlined clearable hide-bottom-space")\
                 .classes("gf-input").style("width:260px")
+            ui.select(root_opts, value=ctx.prefs["runs_root"], on_change=lambda e: set_root(e.value))\
+                .props("dense outlined options-dense").classes("gf-input").style("width:240px")\
+                .tooltip("Show the cases of one root folder (running cases are always shown)")
             button("Rescan", lambda: rescan(), icon="refresh", tip="Scan the case roots again")
             button("Compute disk sizes", lambda: sizes(), icon="storage")
-            ui.label("Roots: " + ", ".join(f"{r.label} ({r.path})" for r in ctx.cfg.roots)).classes("gf-muted")\
-                .style("white-space:nowrap;overflow:hidden;text-overflow:ellipsis")
+            count = ui.label("").classes("gf-muted")
         table = ui.table(columns=cols, rows=rows(), row_key="path", pagination={"rowsPerPage": 0})\
-            .props("dense flat bordered virtual-scroll").classes("gf-table w-full").style("flex:1;min-height:0")
+            .props("dense flat bordered virtual-scroll hide-bottom").classes("gf-table w-full")\
+            .style("flex:1;min-height:0")
         table.add_slot("body-cell-status", '<q-td :props="props"><span v-html="props.value"></span></q-td>')
+        table.add_slot("body-cell-root", '<q-td :props="props"><span v-html="props.value"></span></q-td>')
         table.on("rowClick", lambda e: open_case(e.args[1]["path"]))
         table.bind_filter_from(flt, "value")
-        ui.label("Click a row to open the case. \U0001F512 = read-only (reference, protected or running). Exp. IoU: "
-                 "the latest match with its experimental contour (Results > Experiment match), once computed.")\
-            .classes("gf-muted")
+        ui.label("Click a row to open the case. Lock: read-only (reference, protected or running). Exp. IoU: the "
+                 "latest score against the experimental contour (Results › Experiment match).").classes("gf-muted")
+
+    def show_count() -> None:
+        count.text = f"{len(table.rows)} of {len(ctx.state.cases)} cases"
+    show_count()
+
+    def set_root(v: str) -> None:
+        ctx.prefs["runs_root"] = v or ""
+        table.rows = rows()
+        table.update()
+        show_count()
 
     def open_case(path: str) -> None:
         ctx.set_case(Path(path))
@@ -88,9 +110,10 @@ def runs(ctx: Ctx) -> None:
         await run.io_bound(ctx.state.refresh_cases)
         table.rows = rows()
         table.update()
+        show_count()
 
     async def sizes() -> None:
-        ui.notify("Computing sizes...")
+        ui.notify("Computing disk sizes...")
         for c in list(ctx.state.cases):
             await run.io_bound(disk_usage, c.path)
         table.rows = rows()
@@ -147,7 +170,7 @@ def _timing(case: Path, ctx: Ctx) -> dict[str, str]:
     if s is not None and len(s.points) >= 3:
         r = em.cached(case, s, ctx.cfg.get("meltpool", {}) or {})
         out["Experiment IoU"] = (f"{r.iou:.3f} ({Path(s.name).name or 'pasted'}, t = {r.time_name} s, z = "
-                                 f"{r.z_mm:.2f} mm)" if r else "not computed (Results > Experiment match)")
+                                 f"{r.z_mm:.2f} mm)" if r else "not computed (Results › Experiment match)")
     head = LogParser(ctx.state.patterns)
     head.feed(read_head(case / str(ctx.cfg.get("files.log")), 1 << 16))
     for k in ("arithmetic", "mesh", "gpu"):
@@ -156,7 +179,7 @@ def _timing(case: Path, ctx: Ctx) -> dict[str, str]:
     return out
 
 
-@register("history", "Workspace", "History & compare", "difference")
+@register("history", "Workspace", "Compare cases", "difference")
 def history(ctx: Ctx) -> None:
     opts = {str(c.path): f"{c.display_name} ({c.root.label if c.root else 'other'})" for c in ctx.state.cases}
     ref = ctx.cfg.get("reference.case")
@@ -206,7 +229,7 @@ def history(ctx: Ctx) -> None:
                 cls = " class='diff'" if va != vb else ""
                 rows.append(f"<tr{cls}><td class='gf-mono'>{esc(k)}</td><td class='gf-muted'>env</td>"
                             f"<td class='num gf-mono'>{esc(va)}</td><td class='num gf-mono'>{esc(vb)}</td></tr>")
-            with group("Settings (highlighted: different)", "tune"):
+            with group("Settings (differences highlighted)", "tune"):
                 ui.html(f"<table class='gf-plain'><tr><th>Setting</th><th>Unit</th><th class='num'>A: "
                         f"{esc(A.name)}</th><th class='num'>B: {esc(B.name)}</th></tr>{''.join(rows)}</table>",
                         sanitize=False)
@@ -217,10 +240,9 @@ def history(ctx: Ctx) -> None:
             with group("Engine and timing", "timer"):
                 ui.html(f"<table class='gf-plain'><tr><th>Item</th><th class='num'>A</th><th class='num'>B</th></tr>"
                         f"{trow}</table>", sanitize=False)
-                ui.label("Timing from gpuFV's events.jsonl step timestamps when present, else from the log's "
-                         "ExecutionTime; never gpuFV's moving-average s/step. 'env', 'resolved', 'session' and "
-                         "'binary' rows are the effective options gpuFV recorded in the latest run.json (runs from "
-                         "2026-10-16 on).").classes("gf-muted")
+                ui.label("Timing comes from gpuFV's step events when present, otherwise from the log's "
+                         "ExecutionTime. The env, resolved, session and binary rows are the options gpuFV recorded in "
+                         "the latest run.json.").classes("gf-muted")
             for f in ("system/controlDict", "system/fvSolution"):
                 try:
                     la_ = (A / f).read_text(errors="replace").splitlines(keepends=True)
@@ -234,7 +256,7 @@ def history(ctx: Ctx) -> None:
             common = sorted({n for t, n in time_dirs(A) if t > 0} & {n for t, n in time_dirs(B) if t > 0},
                             key=float)
             ui.label(f"{len(common)} common written times" + (f" (latest {common[-1]} s): compare the melt pool in "
-                                                              f"Results > Compare to reference." if common else "."))\
+                                                              f"Results › Compare to reference." if common else "."))\
                 .classes("gf-note")
     go.on_click(compare)
     if a0 and b0:
@@ -383,7 +405,7 @@ def logs(ctx: Ctx) -> None:
 
 
 # ---------------------------------------------------------------------- health
-@register("health", "Workspace", "Health", "health_and_safety")
+@register("health", "Workspace", "System check", "health_and_safety")
 def health(ctx: Ctx) -> None:
     with ui.element("div").classes("gf-ws"):
         box = ui.element("div").classes("w-full")
@@ -395,11 +417,12 @@ def health(ctx: Ctx) -> None:
         icon = {"ok": ("check_circle", "st-good"), "warn": ("warning", "st-warn"), "fail": ("error", "st-crit")}
         rows = "".join(
             f"<tr><td><span class='gf-status {icon[s][1]}'><i class='q-icon material-icons'>{icon[s][0]}</i>"
-            f"<span>{s.upper()}</span></span></td><td>{esc(name)}</td><td class='gf-mono'>{esc(detail)}</td></tr>"
+            f"<span>{ {'ok': 'OK', 'warn': 'Warning', 'fail': 'Failed'}[s]}</span></span></td><td>{esc(name)}</td>"
+            f"<td class='gf-mono'>{esc(detail)}</td></tr>"
             for name, s, detail in checks)
         with box:
             with group("System checks", "health_and_safety"):
-                ui.html(f"<table class='gf-plain'><tr><th style='width:80px'>State</th><th style='width:180px'>Check"
+                ui.html(f"<table class='gf-plain'><tr><th style='width:90px'>State</th><th style='width:180px'>Check"
                         f"</th><th>Detail</th></tr>{rows}</table>", sanitize=False)
             with group("Configuration", "settings"):
                 kv([("Config file", str(ctx.cfg.path)), ("gpuFV root", str(ctx.cfg.gpufv_root)),

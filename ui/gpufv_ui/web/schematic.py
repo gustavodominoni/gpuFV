@@ -1,4 +1,4 @@
-"""Domain schematics for Setup > Geometry & Mesh, as inline SVG.
+"""Domain schematics for Setup › Geometry & Mesh, as inline SVG.
 
 Two views of the single block, depth (y) drawn downwards because the beam
 enters from the y-min side:

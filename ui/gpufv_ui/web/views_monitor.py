@@ -1,4 +1,4 @@
-"""Monitor views: run progress, scaled residuals, report plots, GPU."""
+"""Monitor views: run progress, scaled residuals, solver statistics, GPU."""
 
 from __future__ import annotations
 
@@ -164,12 +164,12 @@ def kpi_html(ctx: Ctx, st: RunStats) -> str:
         kpi("Simulated time", fsim(st.time), f"of {fsim(st.end_time)}"),
         kpi("Progress", fpct(st.progress), f"remaining {fsim((st.end_time or 0) - (st.time or 0)) if st.time else DASH}"),
         kpi("Time step", str(st.step) if st.step is not None else DASH,
-            "exact" if st.step_exact else "counting...", "Absolute step number (whole log or gpuFV's counter)"),
+            "exact" if st.step_exact else "counting...", "Step number since the start of the run"),
         kpi("Δt", f"{fsci(st.delta_t)} s", f"Co {fnum(st.co_max, 3)} · interface Co {fnum(st.ico_max, 3)}"),
         kpi("Recent rate", f"{fnum(st.recent_s_per_step, 4)} s/step", f"over the last {st.recent_window} steps",
-            "ExecutionTime difference over the recent window (not gpuFV's moving average)"),
+            "Wall time per step over the recent window (from ExecutionTime)"),
         kpi("Average rate", f"{fnum(st.avg_s_per_step, 4)} s/step", st.avg_source or "not available yet",
-            "Whole current process: wall time between the first and last step / steps between"),
+            "Wall time per step over the whole current process"),
         kpi("Simulation speed", f"{fnum(rate_h, 4)} ms/h" if rate_h else DASH,
             f"avg {fnum(st.avg_sim_rate * 3.6e6, 4)} ms/h" if st.avg_sim_rate else "simulated ms per wall hour"),
         kpi("ETA", fdur(st.eta_s) if running else DASH,
@@ -193,11 +193,11 @@ def x_controls(ctx: Ctx, rebuild: Callable[[], None]) -> None:
     if tools is None:
         return
     with tools:
-        ui.label("x:").classes("gf-muted")
-        ui.toggle({"step": "Step", "time": "Sim time"}, value=ctx.prefs.get("xmode", "step"),
+        ui.label("X axis").classes("gf-muted")
+        ui.toggle({"step": "Step", "time": "Simulated time"}, value=ctx.prefs.get("xmode", "step"),
                   on_change=lambda e: (ctx.prefs.__setitem__("xmode", e.value), rebuild()))\
             .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
-        ui.label("window:").classes("gf-muted q-ml-sm")
+        ui.label("Window").classes("gf-muted q-ml-sm")
         ui.select({200: "200 steps", 1000: "1000 steps", 2000: "2000 steps", 0: "all kept"},
                   value=int(ctx.prefs.get("window", 1000)),
                   on_change=lambda e: (ctx.prefs.__setitem__("window", int(e.value)), rebuild()))\
@@ -265,14 +265,13 @@ def residuals(ctx: Ctx) -> None:
     if mon is None:
         return
     with ui.element("div").classes("gf-ws-fill"):
-        with chart_box("Scaled residuals: initial residual of each solve per time step (log scale). Click a legend "
-                       "entry to hide a series; drag or scroll to zoom.", style="flex:1"):
+        with chart_box("Scaled residuals: initial residual of each solve per time step (click a legend entry to "
+                       "hide it; drag or scroll to zoom)", style="flex:1"):
             chart = LiveChart(ctx, lambda: residual_series(ctx, mon, mon.snapshot())[0], x_name=_x_name(ctx, mon),
                               y_name="Initial residual", y_log=True,
                               slots_fn=lambda: residual_series(ctx, mon, mon.snapshot())[1])
-        with chart_box("Residuals over the whole run (sampled from gpuFV's step events; the log's recent steps at the "
-                       "end). Runs from gpuFV before 2026-10-16 have no residuals in their events: only the recent "
-                       "steps are shown.", style="flex:1"):
+        with chart_box("Residuals over the whole run (sampled from gpuFV's step events, plus the log's recent "
+                       "steps; runs made before 2026-10-16 show the recent steps only)", style="flex:1"):
             whole = LiveChart(ctx, lambda: overview_residual_series(mon)[0], x_name="Simulated time [ms]",
                               y_name="Initial residual", y_log=True, slots_fn=lambda: overview_residual_series(mon)[1])
     last = {"t": None}
@@ -293,7 +292,7 @@ def residuals(ctx: Ctx) -> None:
 REPORTS = ["Time step", "Courant", "Epsilon loop", "Iterations", "Volume fraction", "Wall time", "Continuity"]
 
 
-@register("reports", "Monitors", "Report plots", "insights")
+@register("reports", "Monitors", "Solver statistics", "insights")
 def reports(ctx: Ctx) -> None:
     mon = _need_monitor(ctx)
     if mon is None:
@@ -421,9 +420,10 @@ def gpu(ctx: Ctx) -> None:
             head.content = f'<div class="gf-banner crit">nvidia-smi: {esc(g.error)}</div>'
         else:
             procs = ctx.state.procs
-            busy = (f"in use by gpuFVRun PID {next(iter(procs.values())).pid}" if procs else "no gpuFVRun running")
+            busy = (f"in use by gpuFV (PID {next(iter(procs.values())).pid})" if procs else "no gpuFV run")
             head.content = '<div class="gf-kpis">' + "".join([
-                kpi("GPU", g.name, f"driver {g.driver} · {g.pstate}"),
+                kpi("GPU", (g.name or DASH).removeprefix("NVIDIA ").replace(" Generation", ""),
+                    f"driver {g.driver} · {g.pstate}", g.name or ""),
                 kpi("Utilisation", f"{fnum(g.util, 3)} %", busy),
                 kpi("Memory", f"{(g.mem_used or 0) / 1024:.2f} GiB", f"of {(g.mem_total or 0) / 1024:.2f} GiB"),
                 kpi("Power", f"{fnum(g.power, 3)} W", ""),

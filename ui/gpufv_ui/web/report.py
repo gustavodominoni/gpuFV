@@ -1,4 +1,4 @@
-"""Run report (File > Run report): one self-contained HTML page per case (settings, run and timing, melt pool
+"""Run report (File › Run report): one self-contained HTML page per case (settings, run and timing, melt pool
 over time, experiment match, cross-sections of the latest time), printable to PDF from the browser. Charts are
 inline SVG, slices inline PNG (encoded here: numpy + zlib), so the file can be mailed or archived as it is.
 Saved in <case>/.gpufv-ui/reports/ (ui/.runtime/reports/<case> for a read-only case)."""

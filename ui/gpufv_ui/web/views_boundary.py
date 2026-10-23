@@ -1,4 +1,4 @@
-"""Setup > Boundary conditions, laid out like Fluent's boundary-condition
+"""Setup › Boundary conditions, laid out like Fluent's boundary-condition
 panel: the mesh patches on the left (name, mesh patch type, side of the
 block), the conditions of the selected patch on the right (one group per
 start-time field: type, its entries, help), and a patch x field overview.
@@ -139,11 +139,10 @@ class BoundaryPage:
     def _mode_banner(self) -> None:
         ctx = self.ctx
         if self.started:
-            with banner(f"Read-only because {self.started}. The solver reads the boundary conditions from the "
-                        f"start time and a run continues from its latest written time, so a change here would not "
-                        f"take effect. To change them, make a case that has not run and edit it there: Setup > "
-                        f"Geometry & mesh > Generate new case (a fresh case from initial/), or File > New run from a "
-                        f"case that has not run.", "lock", "warn"):
+            with banner(f"Read-only: {self.started}. A run continues from its latest written time, so a change "
+                        f"here would not take effect. Edit a case that has not run instead: Setup › Geometry & mesh "
+                        f"› Generate new case (a fresh case from initial/), or File › New run from a case that has "
+                        f"not run.", "lock", "warn"):
                 ui.space()
                 for text, fn, icon, tip in (
                         ("Geometry & mesh", lambda: ctx.go("geometry"), "view_in_ar",
@@ -152,9 +151,9 @@ class BoundaryPage:
                          "Copy a case (choose the start time)")):
                     button(text, fn, icon=icon, tip=tip).style("white-space:nowrap;flex:none")
         else:
-            banner(f"This case has not run: changes are staged as line-level edits of its start-time field files "
-                   f"(initial/<field> and {self.t0 or '0'}/<field>), written by Review & save after a diff (backup "
-                   f"kept). Files holding binary data are never edited.", "info")
+            banner(f"This case has not run: changes are staged as edits of its start-time field files "
+                   f"(initial/<field> and {self.t0 or '0'}/<field>) and written by Review & save after a diff (a "
+                   f"backup is kept). Files holding binary data are never edited.", "info")
 
     def _meta(self, patch: str) -> str:
         mt = self.mesh.get(patch)
@@ -207,7 +206,7 @@ class BoundaryPage:
                 targets = ", ".join(f.rel for f in fld.targets)
                 banner(f"{names} holds binary data (written by setFields) and is never edited: only {targets} "
                        f"changes. The solver reads {binary[0].rel.split('/')[0]}/, so an edit here reaches the run "
-                       f"only when it is rebuilt from initial/: Setup > Geometry & mesh > Generate new case does that "
+                       f"only when it is rebuilt from initial/: Setup › Geometry & mesh › Generate new case does that "
                        f"and reruns setFields.", "warning", "warn")
             if patch in self.mesh:
                 ref = fld.reference

@@ -26,7 +26,7 @@ from .shell import register
 def _no_case(ctx: Ctx) -> bool:
     if ctx.case is None:
         with ui.element("div").classes("gf-ws"):
-            banner("No case selected: pick one in the title bar or in Workspace > Runs & cases.")
+            banner("No case selected. Pick one in the title bar or in Workspace › Runs & cases.")
         return True
     return False
 
@@ -56,8 +56,8 @@ def pending_bar(ctx: Ctx) -> None:
         ro = ctx.readonly_reason()
         with box:
             if ro:
-                banner(f"Read-only: this case is {ro}. Changes stay pending and can be applied to a copy with "
-                       f"'Save as new run'.", "lock", "warn")
+                banner(f"Read-only: this case is {ro}. Changes stay pending; apply them to a copy with "
+                       f"Save as new run.", "lock", "warn")
             if n:
                 # boundary edits go into initial/ and 0/ alike: listed once
                 texts = list(dict.fromkeys(actions.pending_text(f, p, v, short=True)
@@ -89,7 +89,7 @@ def settings_form(ctx: Ctx, specs: list[SettingSpec], *, on_change=None) -> None
     docs: dict[str, FoamDict | None] = {}
     with ui.element("div").classes("gf-form"):
         for h in ("Setting", "Value", "Unit", "In the file"):
-            ui.label(h).classes("gf-muted").style("font-size:10.5px;text-transform:uppercase;letter-spacing:.4px")
+            ui.label(h).classes("gf-muted").style("font-size:11px;font-weight:600")
         for s in specs:
             if s.file not in docs:
                 docs[s.file] = _load(ctx, s.file)
@@ -162,11 +162,11 @@ def overview(ctx: Ctx) -> None:
                 with group("Location", "folder"):
                     kv([("WSL path", str(info.path)), ("Windows path", win_path(info.path, ctx.distro)),
                         ("Root", info.root.label if info.root else DASH),
-                        ("Writable", "no: " + ctx.readonly_reason() if ctx.readonly_reason() else "yes")])
+                        ("Access", "read-only: " + ctx.readonly_reason() if ctx.readonly_reason() else "writable")])
                     with ui.row().classes("q-mt-sm").style("gap:6px"):
                         button("Copy Windows path", lambda: actions.copy_path(ctx, True), icon="content_copy")
-                        button("Explorer", lambda: actions.open_explorer(ctx), icon="folder")
-                        button("ParaView", lambda: actions.open_paraview(ctx), icon="view_in_ar")
+                        button("Show in Explorer", lambda: actions.open_explorer(ctx), icon="folder")
+                        button("Open in ParaView", lambda: actions.open_paraview(ctx), icon="view_in_ar")
             with ui.element("div").style("flex:1;min-width:0"):
                 cd = controldict_summary(info.path)
                 with group("Time control (system/controlDict)", "schedule"):
@@ -189,7 +189,7 @@ def overview(ctx: Ctx) -> None:
                     async def size() -> None:
                         from nicegui import run
                         n = await run.io_bound(disk_usage, info.path)
-                        size_lbl.text = f"{fbytes(n)} in {info.path}"
+                        size_lbl.text = f"{fbytes(n)} (case folder, all written times included)"
                     ui.timer(0.1, size, once=True)
 
 
@@ -203,11 +203,11 @@ def general(ctx: Ctx) -> None:
         with group("Time control and output (system/controlDict)", "schedule"):
             settings_form(ctx, _specs(ctx, "general"))
         cd = controldict_summary(ctx.case)
-        with group("Other controlDict entries (read-only here)", "visibility"):
+        with group("Other controlDict entries (read-only)", "visibility"):
             kv([(k, v or DASH) for k, v in cd.items() if k not in {s.path for s in _specs(ctx, "general")}])
 
 
-# Setup > Materials and Setup > Boundary conditions: views_materials.py, views_boundary.py
+# Setup › Materials and Setup › Boundary conditions: views_materials.py, views_boundary.py
 
 
 # ---------------------------------------------------------------------- heat source
@@ -255,7 +255,7 @@ def heat_source(ctx: Ctx) -> None:
                                              (b2, "Beam centre z", zz, "z [mm]", 0)):
             box.clear()
             with box:
-                ui.label(f"{name} over the run (from the values below, pending edits included)").classes("cap")
+                ui.label(f"{name} over the run (values below, pending changes included)").classes("cap")
                 ui.echart(charts.line_options(ctx.dark, [(name, data)], x_name="Simulated time [ms]", y_name=yname,
                                               slots=[slot], zoom=False, legend=False)).classes("gf-chart")
     draw()
@@ -291,7 +291,7 @@ def controls(ctx: Ctx) -> None:
                                     f"</td><td class='num gf-mono'>{esc(g('tolerance'))}</td>"
                                     f"<td class='num gf-mono'>{esc(g('relTol'))}</td></tr>")
                 ui.html("<table class='gf-plain'><tr><th>Field</th><th>Solver</th><th>Preconditioner / smoother</th>"
-                        "<th class='num'>tolerance</th><th class='num'>relTol</th></tr>" + "".join(rows) + "</table>",
+                        "<th class='num'>Tolerance</th><th class='num'>relTol</th></tr>" + "".join(rows) + "</table>",
                         sanitize=False)
 
     def apply_preset(p) -> None:
@@ -320,9 +320,9 @@ def run_settings(ctx: Ctx) -> None:
         return
     with ui.element("div").classes("gf-ws"):
         current = env_from_run_sh(ctx.case, ctx.cfg)
-        with group("gpuFV environment options (optional overrides for new runs)", "settings_ethernet"):
-            ui.label("Checked options are exported in the run.sh of runs created from now on (File > New run). "
-                     "Unchecked: gpuFV's defaults.").classes("gf-note")
+        with group("Solver options (applied to new runs)", "settings_ethernet"):
+            ui.label("Ticked options are written into the run.sh of new runs (File › New run from this case). "
+                     "Unticked options keep gpuFV's defaults.").classes("gf-note")
             with ui.element("div").classes("gf-form"):
                 for opt in ctx.cfg.env_options:
                     cb = ui.checkbox(opt.name, value=opt.name in ctx.env_overrides).classes("lbl gf-mono")
@@ -343,10 +343,13 @@ def run_settings(ctx: Ctx) -> None:
             cooling_ui.cooling_group(ctx.case, ctx.cfg, ctx.proc is not None,
                                      readonly_reason(ctx.case, ctx.cfg), ctx.log)
         run_sh = ctx.case / str(ctx.cfg.get("files.run_script", "run.sh"))
-        with group(f"{run_sh.name} of this case", "description"):
+        with group(f"Run script ({run_sh.name})", "description"):
             if run_sh.exists():
-                code_block(run_sh.read_text(errors="replace"))
+                ui.label("The script that Start and Resume run for this case.").classes("gf-note")
+                with ui.expansion("Show the script").props("dense").classes("gf-expand"):
+                    code_block(run_sh.read_text(errors="replace"))
             else:
                 ui.label("This case has no run.sh (it was not created by the UI). New runs created from it get one "
                          "like this:").classes("gf-note")
-                code_block(render_run_sh(ctx.case, ctx.cfg, ctx.env_overrides))
+                with ui.expansion("Show the script").props("dense").classes("gf-expand"):
+                    code_block(render_run_sh(ctx.case, ctx.cfg, ctx.env_overrides))

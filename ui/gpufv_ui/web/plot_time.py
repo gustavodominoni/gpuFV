@@ -72,7 +72,7 @@ def plot_time_panel(ctx: Ctx, *, case: Path, grid: StructuredGrid, fields_for: C
             norm_sw = ui.switch("Normalise", value=bool(p.get("pt_norm"))).props("dense")\
                 .tooltip("Scale each series to 0..1 (its own min and max) on one axis; off: one y axis per field")
             melt_sw = ui.switch("Melt-pool metrics", value=bool(p.get("pt_melt"))).props("dense")\
-                .tooltip("Add width, depth and length of the melt pool where Results > Melt pool has computed them "
+                .tooltip("Add width, depth and length of the melt pool where Results › Melt pool has computed them "
                          "(cached values only; nothing is read here)")
         with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
             go = button("Compute over all times", icon="calculate", primary=True,
@@ -123,7 +123,7 @@ def plot_time_panel(ctx: Ctx, *, case: Path, grid: StructuredGrid, fields_for: C
             series += melt
             if not melt:
                 with out:
-                    banner("No cached melt-pool metrics: open Results > Melt pool and press Compute.", "info", "warn")
+                    banner("No cached melt-pool metrics: open Results › Melt pool and press Compute.", "info", "warn")
         exp.set_enabled(bool(series))
         if not series:
             return

@@ -1,4 +1,4 @@
-"""Setup > Geometry & mesh: the single-block domain, its cells and grading,
+"""Setup › Geometry & mesh: the single-block domain, its cells and grading,
 the metal plate (setFields box), a live schematic, estimates (cells, time
 step, run time, GPU memory) and beam/plate checks.
 
@@ -168,7 +168,7 @@ def _changed(d: Draft, src: Source) -> bool:
 def geometry(ctx: Ctx) -> None:
     with ui.element("div").classes("gf-ws"):
         if ctx.case is None:
-            banner("No case selected: pick one in the title bar or in Workspace > Runs & cases.")
+            banner("No case selected: pick one in the title bar or in Workspace › Runs & cases.")
             return
         src = _source(ctx)
         bm, sf = src.bm, src.sf
@@ -201,10 +201,9 @@ class Page:
         bm = self.bm
         if not self.editable:
             banner(f"Geometry is read-only here: {bm.reason}.", "lock", "warn")
-        banner("Edits here never touch this case. 'Generate new case' copies it to a new folder with the new "
-               "mesh (blockMesh, setFields and checkMesh run on the CPU, not the GPU); the new case starts from "
-               "t = 0. Settings, materials and boundary-condition changes pending in Setup are applied to it too.",
-               "info")
+        banner("Changes here never modify this case. Generate new case copies it into a new folder with the new "
+               "mesh (blockMesh, setFields and checkMesh run on the CPU) and starts it from t = 0, with the pending "
+               "Setup changes applied.", "info")
         with ui.row().classes("items-center").style("gap:6px"):
             self.gen_btn = button("Generate new case...", self.generate, icon="add_box", primary=True,
                                   tip="Copy this case with the new mesh into a new folder (CPU tools only)")
@@ -288,17 +287,12 @@ class Page:
                  "grading; sets the axis's cells and grading). An optional core in its middle (e.g. a joint gap) "
                  "gets finer cells still; the band's cells shrink towards it.").classes("gf-muted q-mt-sm")\
             .style("font-size:11px")
+        # the result of each axis goes on its own line under the inputs: a column for it does not fit the half page
         with ui.element("div").classes("gf-grid").style(
-                "grid-template-columns:64px 34px repeat(6,minmax(54px,1fr)) minmax(150px,2fr)"):
+                "grid-template-columns:64px 34px repeat(6,minmax(54px,1fr))"):
             for h in ("Axis", "On", "Centre [mm]", "Width [mm]", "Cell [µm]", "Max growth", "Core [mm]",
-                      "Core cell [µm]", "Result"):
-                wrap = "white-space:normal;line-height:1.15"     # narrow columns: the headers take two lines
-                if "µ" in h:     # the headers are upper-cased, and an upper-case µ is a Greek M ("MM")
-                    name, unit = h.rsplit(" ", 1)
-                    ui.html(f'{esc(name)} <span style="text-transform:none">{esc(unit)}</span>', sanitize=False)\
-                        .classes("h").style(wrap)
-                else:
-                    ui.label(h).classes("h").style(wrap)
+                      "Core cell [µm]"):
+                ui.label(h).classes("h").style("white-space:normal;line-height:1.15")   # narrow: may take two lines
             for a in range(3):
                 band = d.bands.get(a) or self._band_default(a)
                 with ui.element("div").classes("ax"):
@@ -325,7 +319,8 @@ class Page:
                     self._num_input(f"band{kind}{a}", self._fmt(val), lambda e, a=a, k=kind: self.on_band(e, a, k),
                                     enabled=on).tooltip(tip)
                 self.band_labels.append(ui.label("").classes("u").style(
-                    "white-space:normal;overflow-wrap:anywhere;line-height:1.25;font-size:11px"))
+                    "grid-column:3 / -1;white-space:normal;overflow-wrap:anywhere;line-height:1.25;font-size:11px;"
+                    "margin-bottom:3px"))
 
     def _band_default(self, a: int) -> geo.Band:
         """A starting band: x around the beam, y around the plate surface, z
@@ -629,7 +624,7 @@ class Page:
         bm = self.bm
         if not bm.patches:
             return
-        with group("Patches (blockMeshDict boundary; edit their conditions in Setup > Boundary conditions)",
+        with group("Patches (blockMeshDict boundary; edit their conditions in Setup › Boundary conditions)",
                    "border_outer"):
             rows = "".join(f"<tr><td class='gf-mono'>{esc(p.name)}</td><td>{esc(p.type)}</td>"
                            f"<td>{esc(', '.join(p.sides) or DASH)}</td></tr>" for p in bm.patches)
@@ -698,7 +693,7 @@ class Page:
                         inputs[key] = text_input(geo.fmt_num(getattr(j, key)))
                         ui.label(unit).classes("unit")
                         ui.label(hint).classes("orig")
-                mb = ui.checkbox("The x > gap plate is metal B (dissimilar joint; needs metal B in Setup > "
+                mb = ui.checkbox("The x > gap plate is metal B (dissimilar joint; needs metal B in Setup › "
                                  "Materials)", value=j.metal_b).props("dense")
                 ob = ui.checkbox(f"Open bottom: the y-max side joins {top or 'the top patch'} (gas below > 0)",
                                  value=j.open_bottom and top is not None).props("dense")
@@ -1308,7 +1303,7 @@ class Page:
                     code_block([f"{e.file}: {e.path} = {e.value if e.value is not None else '(removed)'}"
                                 for e in edits], copy=False)
                 if ctx.env_overrides:
-                    ui.label("gpuFV environment overrides for run.sh (Setup > Run settings):").classes("gf-note")
+                    ui.label("gpuFV environment overrides for run.sh (Setup › Run settings):").classes("gf-note")
                     code_block([f"{k}={v}" for k, v in ctx.env_overrides.items()], copy=False)
                 open_cb = ui.checkbox("Open the new case when it is ready", value=True).props("dense")
                 ui.label("Terminal equivalent:").classes("gf-muted")
@@ -1356,7 +1351,7 @@ class Page:
             res = await run.io_bound(meshgen.generate_case, src, dest, cfg, blockmesh_text=bm_text,
                                      setfields_text=sf_text, expected=(lo_m, hi_m, list(d.n), list(d.g)),
                                      plate_boxes_m=self._plate_boxes(), edits=edits, env=dict(ctx.env_overrides),
-                                     note=f"generated from {src.name} in Setup > Geometry & mesh",
+                                     note=f"generated from {src.name} in Setup › Geometry & mesh",
                                      initial_from=initial_from, expected_cells=expected_cells)
         finally:
             busy.close()

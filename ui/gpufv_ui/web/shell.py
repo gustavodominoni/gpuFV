@@ -146,7 +146,7 @@ class Shell:
                     '</div>', sanitize=False)
             self._menu("File", [
                 ("New run from this case...", "add_circle_outline", lambda: actions.new_run_dialog(ctx)),
-                ("Runs & cases browser", "folder_copy", lambda: self.show("runs")),
+                ("Runs & cases", "folder_copy", lambda: self.show("runs")),
                 ("Run report...", "summarize", lambda: actions.run_report(ctx)),
                 None,
                 ("Open in ParaView", "view_in_ar", lambda: actions.open_paraview(ctx)),
@@ -166,9 +166,9 @@ class Shell:
                 ("Parameter sweep...", "grid_on", lambda: self.show("sweep")),
             ])
             self._menu("View", [
-                ("Toggle dark theme", "contrast", self.toggle_theme),
-                ("Show/hide console", "terminal", self.toggle_console),
-                ("Show/hide properties", "view_sidebar", self.toggle_props),
+                ("Light / dark theme", "contrast", self.toggle_theme),
+                ("Show / hide the console", "terminal", self.toggle_console),
+                ("Show / hide the properties", "view_sidebar", self.toggle_props),
                 None,
                 ("Run progress", "speed", lambda: self.show("dashboard")),
                 ("Residuals", "show_chart", lambda: self.show("residuals")),
@@ -180,7 +180,7 @@ class Shell:
                 ("Keyboard shortcuts (?)", "keyboard", self.shortcuts_help),
                 None,
                 ("About gpuFV UI", "info", self.about),
-                ("Health check", "health_and_safety", lambda: self.show("health")),
+                ("System check", "health_and_safety", lambda: self.show("health")),
             ])
             self.case_select = ui.select({}, value=None, with_input=True, on_change=self._on_case_select)\
                 .props('dense borderless options-dense hide-bottom-space popup-content-class="gf-case-popup"')\
@@ -192,8 +192,6 @@ class Shell:
                 .tooltip("Command palette (Ctrl+K) · ? for the keyboard shortcuts")
             ui.button(icon="contrast", on_click=self.toggle_theme).props("flat dense size=sm")\
                 .classes("gf-menu-btn").tooltip("Light / dark theme")
-            ui.button(icon="info_outline", on_click=self.about).props("flat dense size=sm").classes("gf-menu-btn")\
-                .tooltip("About")
 
     def _menu(self, label: str, items: list[tuple[str, str, Callable] | None]) -> None:
         with ui.button(label).props("flat dense no-caps").classes("gf-menu-btn"):
@@ -209,8 +207,9 @@ class Shell:
                             ui.label(text)
 
     @staticmethod
-    def _tb(icon: str, tip: str, fn: Callable, cls: str = "") -> ui.button:
-        b = ui.button(icon=icon, on_click=fn).props("flat dense").classes(f"gf-tb {cls}")
+    def _tb(icon: str, tip: str, fn: Callable, cls: str = "", text: str | None = None) -> ui.button:
+        b = ui.button(text or "", icon=icon, on_click=fn).props("flat dense no-caps").classes(f"gf-tb {cls}"
+                                                                                      + (" lbl" if text else ""))
         b.tooltip(tip)
         return b
 
@@ -222,22 +221,23 @@ class Shell:
             tb("add_circle_outline", "New run from this case...", lambda: actions.new_run_dialog(ctx))
             tb("folder_copy", "Runs & cases", lambda: self.show("runs"))
             ui.element("div").classes("sep")
-            self.btn_start = tb("play_arrow", "Start the run (detached)", lambda: actions.start(ctx), "go")
-            self.btn_resume = tb("redo", "Resume from the latest written time", lambda: actions.start(ctx, True), "go")
-            self.btn_stop = tb("stop", "Stop: SIGINT, gpuFVRun writes the fields and exits", lambda: actions.stop(ctx),
-                               "danger")
-            self.btn_write = tb("save", "Write fields now (gpuFV command file)",
+            self.btn_start = tb("play_arrow", "Start the run in the background", lambda: actions.start(ctx), "go",
+                                text="Start")
+            self.btn_resume = tb("redo", "Resume from the latest written time", lambda: actions.start(ctx, True), "go",
+                                 text="Resume")
+            self.btn_stop = tb("stop", "Stop the run: gpuFV writes the fields, then exits", lambda: actions.stop(ctx),
+                               "danger", text="Stop")
+            self.btn_write = tb("save", "Write the fields now (the run continues)",
                                 lambda: actions.command(ctx, "write", "Write fields now"))
             self.btn_queue = tb("queue", "Add this case to the run queue", lambda: actions.queue_add(ctx))
-            self.btn_clear = tb("delete_sweep", "Clear time steps... (delete written time directories; asks first)",
+            self.btn_clear = tb("delete_sweep", "Clear time steps... (deletes written time folders; asks first)",
                                 lambda: actions.clear_times(ctx), "warn")
             ui.element("div").classes("sep")
             self.tb_views = ui.row().classes("items-center no-wrap").style("gap:1px")
             ui.element("div").classes("sep")
             tb("summarize", "Run report... (one printable page for this case)", lambda: actions.run_report(ctx))
-            tb("open_in_new", "Open in ParaView (Windows)", lambda: actions.open_paraview(ctx))
+            tb("open_in_new", "Open in ParaView", lambda: actions.open_paraview(ctx))
             tb("folder", "Show the case folder in Windows Explorer", lambda: actions.open_explorer(ctx))
-            tb("content_copy", "Copy the Windows path (\\\\wsl.localhost\\...)", lambda: actions.copy_path(ctx, True))
             with tb("more_horiz", "Choose the view shortcuts shown in this toolbar", lambda: None):
                 with ui.menu().props("square").classes("gf-tb-menu"):
                     self._toolbar_menu()
@@ -358,20 +358,20 @@ class Shell:
             with ui.element("div").classes("gf-pane-head"):
                 ui.icon("list_alt")
                 ui.label("Properties")
-            self.props_body = ui.element("div").classes("gf-pane-body")
+            self.props_body = ui.element("div").classes("gf-pane-body gf-props")
 
     def _console_pane(self) -> None:
         with ui.element("div").classes("gf-pane"):
             with ui.element("div").classes("gf-pane-head").style("padding:0 4px 0 0"):
                 with ui.tabs(value="log", on_change=lambda e: self._on_console_tab()).props("dense inline-label no-caps")\
                         .classes("gf-tabs").style("border:0;min-height:25px") as self.console_tabs:
-                    ui.tab("log", label="Console (solver log)", icon="terminal")
+                    ui.tab("log", label="Solver log", icon="terminal")
                     ui.tab("launcher", label="Launcher log", icon="description")
                     ui.tab("messages", label="Messages", icon="forum")
                 ui.space()
                 self.console_filter_in = ui.input(placeholder="Filter...", on_change=self._on_console_filter)\
                     .props("dense borderless clearable").classes("gf-input").style("width:180px")
-                ui.checkbox("Errors/warnings only", on_change=self._on_errors_only).props("dense")\
+                ui.checkbox("Errors and warnings only", on_change=self._on_errors_only).props("dense")\
                     .style("font-weight:400;font-size:11.5px")
                 self.follow_cb = ui.checkbox("Follow", value=True, on_change=self._on_follow).props("dense")\
                     .style("font-weight:400;font-size:11.5px")
@@ -480,28 +480,30 @@ class Shell:
                 return
             ro = ctx.readonly_reason()
             ui.html('<div class="gf-props-sec">Case</div>', sanitize=False)
-            kv([("Name", info.name), ("Path", str(info.path)), ("Windows", win_path(info.path, ctx.distro)),
+            # one line per value (full text in the tooltip); the paths in full are on Case > Overview
+            kv([("Name", info.name), ("Folder", str(info.path)),
                 ("Root", info.root.label if info.root else DASH),
-                ("Writable", "no: " + ro if ro else "yes")])
+                ("Access", "read-only: " + ro if ro else "writable")])
             ui.html('<div class="gf-props-sec">Run</div>', sanitize=False)
             proc = ctx.proc
-            rows = [("Status", info.status.label + (f" ({info.status.detail})" if info.status.detail else ""))]
+            rows = [("Status", info.status.label + (f": {info.status.detail}" if info.status.detail else ""))]
             if proc:
                 rows += [("PID", str(proc.pid)), ("Process age", fdur(proc.elapsed)),
                          ("Started", fclock(proc.started))]
             snap = info.path / str(ctx.cfg.get("gpufv.snapshot_dir")) / "commit.txt"
             try:
-                rows.append(("Binaries", snap.read_text().strip()[:80]))
+                commit = snap.read_text().strip()
+                rows.append(("Binaries", f"gpuFV {commit.split()[0]}" if commit else DASH, commit))
             except OSError:
                 rows.append(("Binaries", "no snapshot"))
             mon = ctx.monitor()
             if mon and mon.events:
-                rows.append(("gpuFV session", mon.events.run_id))
+                rows.append(("Session", mon.events.run_id))
             rows.append(("Last activity", fage(info.last_activity)))
             kv(rows)
             ui.html('<div class="gf-props-sec">Time</div>', sanitize=False)
             kv([("End time", f"{fnum(info.end_time)} s"), ("Write interval", f"{fnum(info.write_interval)} s"),
-                ("Written times", f"{len(info.times)} (latest {info.times[-1][1] if info.times else DASH} s)"),
+                ("Written times", f"{len(info.times)} (latest {fnum(info.latest_time)} s)" if info.times else "0"),
                 ("Start from", info.start_from or DASH)])
             cool = co.load(info.path)
             if cool is not None and (cool.enabled or cool.actions):

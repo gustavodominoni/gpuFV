@@ -18,7 +18,7 @@ from .context import Ctx
 from .shell import register
 
 
-@register("run", "Solution", "Run calculation", "play_arrow")
+@register("run", "Solution", "Run control", "play_arrow")
 def run_view(ctx: Ctx) -> None:
     if ctx.case is None:
         with ui.element("div").classes("gf-ws"):
@@ -30,10 +30,10 @@ def run_view(ctx: Ctx) -> None:
     run_sh = case / str(ctx.cfg.get("files.run_script", "run.sh"))
     with ui.element("div").classes("gf-ws"):
         if ctx.cfg.dry_run:
-            banner("DRY-RUN mode: Start, Stop, Resume, Write and queue actions only print their commands (console > "
-                   "Messages). Click the DRY-RUN chip in the title bar to go live.", "science", "warn")
+            banner("Dry-run mode: Start, Resume, Stop, Write and the queue only print their commands (console › "
+                   "Messages). Click the DRY-RUN chip in the title bar to switch to live.", "science", "warn")
         with group("Status", "monitor_heart"):
-            rows = [("Case", str(case)), ("Status", info.status.label + (f" ({info.status.detail})"
+            rows = [("Case", str(case)), ("Status", info.status.label + (f": {info.status.detail}"
                                                                           if info.status.detail else ""))]
             if proc:
                 rows += [("Process", f"PID {proc.pid}, running {fdur(proc.elapsed)} (since {fclock(proc.started)})"),
@@ -41,20 +41,20 @@ def run_view(ctx: Ctx) -> None:
             others = [p for k, p in ctx.state.procs.items() if proc is None or p.pid != proc.pid]
             rows.append(("GPU", "busy: " + ", ".join(f"PID {p.pid} ({p.case})" for p in others) if others
                          else ("used by this case" if proc else "free")))
-            rows.append(("run.sh", str(run_sh) if run_sh.exists() else "none (create the case with File > New run)"))
+            rows.append(("Run script", str(run_sh) if run_sh.exists() else "none (create the case with File › New run)"))
             ro = ctx.readonly_reason()
-            rows.append(("Writable", "no: " + ro if ro else "yes"))
+            rows.append(("Access", "read-only: " + ro if ro else "writable"))
             kv(rows)
         with group("Actions", "play_circle_outline"):
             with ui.row().style("gap:6px"):
                 b1 = button("Start", lambda: actions.start(ctx), icon="play_arrow", primary=True,
-                            tip="Start detached (survives the UI); continues from the latest written time")
+                            tip="Start in the background (keeps running if the UI closes), from the latest written time")
                 b2 = button("Resume", lambda: actions.start(ctx, resume=True), icon="redo",
-                            tip="Relaunch with startFrom latestTime")
+                            tip="Start again from the latest written time (startFrom latestTime)")
                 b3 = button("Stop...", lambda: actions.stop(ctx), icon="stop", danger=True,
-                            tip="SIGINT: gpuFVRun finishes the step, writes the fields and exits")
+                            tip="gpuFV finishes the current step, writes the fields and exits")
                 b4 = button("Write fields now", lambda: actions.command(ctx, "write", "Write fields now"), icon="save",
-                            tip="gpuFV command file: write at the next step boundary")
+                            tip="gpuFV writes the fields at the next step; the run continues")
                 b5 = button("Add to queue", lambda: actions.queue_add(ctx), icon="queue")
                 button("New run from this case...", lambda: actions.new_run_dialog(ctx), icon="add_circle_outline")
             can = not ctx.readonly_reason() and run_sh.exists() and not ctx.state.procs
@@ -64,7 +64,8 @@ def run_view(ctx: Ctx) -> None:
                 b.disable() if proc is None else None
             if not run_sh.exists():
                 b5.disable()
-        with group("Terminal equivalents", "terminal"):
+        with group("Terminal commands", "terminal"), ui.expansion("Show the equivalent terminal commands")\
+                .props("dense").classes("gf-expand w-full"):
             argv, human = la.launch_commands(case, ctx.cfg)
             lines = ["# start or resume (startFrom latestTime): ", *human]
             if proc:
@@ -81,8 +82,9 @@ def run_view(ctx: Ctx) -> None:
 def queue_view(ctx: Ctx) -> None:
     q = ctx.state.queue
     with ui.element("div").classes("gf-ws"):
-        banner("One GPU: the next queued case starts only when no gpuFVRun is running, only while auto-start is on, "
-               "and only while this UI server runs." + (" DRY-RUN: the queue only reports what it would start."
+        banner("Runs one case at a time on the GPU. The next queued case starts when the GPU is free, while "
+               "auto-start is on and this UI server is running." + (" Dry-run mode: the queue only reports what it "
+                                                                    "would start."
                                                         if ctx.cfg.dry_run else ""), "info")
         with ui.row().classes("items-center").style("gap:8px"):
             sw = ui.switch("Auto-start the next queued run when the GPU is free", value=q.auto_start).props("dense")
@@ -107,7 +109,8 @@ def queue_view(ctx: Ctx) -> None:
         box.clear()
         with box:
             if not q.items:
-                ui.label("The queue is empty. Add cases with Run > Add to queue or from a sweep.").classes("gf-muted")
+                ui.label("The queue is empty. Add cases with Run › Add to queue, or create them with a parameter "
+                         "sweep.").classes("gf-muted")
                 return
             with ui.element("div").classes("gf-group"):
                 with ui.row().classes("items-center no-wrap w-full").style(
@@ -149,8 +152,9 @@ def sweep_view(ctx: Ctx) -> None:
     except OSError:
         fv = {}
     with ui.element("div").classes("gf-ws"):
-        banner("Builds a grid of case copies (one per combination), each with its own run.sh. Cases are created "
-               "and optionally queued; nothing is started here. Values are written exactly as typed.", "info")
+        banner("Creates one copy of this case per combination of the values below, each with its own run.sh. The "
+               "copies are created (and queued, if ticked) but not started. Values are written exactly as typed.",
+               "info")
         with group("Source", "source"):
             with ui.element("div").classes("gf-form"):
                 ui.label("Source case").classes("lbl")
@@ -194,8 +198,9 @@ def sweep_view(ctx: Ctx) -> None:
         with axes_box:
             with ui.element("div").classes("gf-group"):
                 with ui.element("div").classes("gf-group-title"):
-                    ui.icon("tune").style("font-size:14px")
-                    ui.label("Parameters (values separated by commas or spaces)")
+                    ui.icon("tune").style("font-size:15px")
+                    ui.label("Parameters")
+                    ui.label("values separated by commas or spaces").classes("src")
                 with ui.element("div").classes("gf-group-body"):
                     for k, a in enumerate(axes):
                         with ui.row().classes("items-center no-wrap").style("gap:8px;margin-bottom:4px"):
@@ -241,7 +246,8 @@ def sweep_view(ctx: Ctx) -> None:
             f"<td class='num gf-mono'>{esc(p[a.setting.id])}</td>" for a in ax) + "</tr>"
                        for n, p in list(zip(names, pts))[:60])
         more = f"<div class='gf-muted'>... and {len(pts) - 60} more</div>" if len(pts) > 60 else ""
-        preview.content = (f"<div class='gf-note' style='margin-bottom:4px'>{len(pts)} case(s)</div>"
+        preview.content = (f"<div class='gf-note' style='margin-bottom:4px'>{len(pts)} case"
+                           f"{'s' if len(pts) != 1 else ''}</div>"
                            f"<table class='gf-plain'><tr><th>Case</th>{head}</tr>{rows}</table>{more}")
 
     async def create() -> None:

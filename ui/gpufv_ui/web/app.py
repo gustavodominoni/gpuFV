@@ -108,7 +108,7 @@ def download(case: str, name: str) -> FileResponse:
 
 @app.get("/api/report")
 def report_page(case: str, name: str) -> FileResponse:
-    """A run report of a known case (File > Run report)."""
+    """A run report of a known case (File › Run report)."""
     from .report import NAME_RX, report_dir
     state = get_state()
     if case not in {str(c.path) for c in state.cases}:

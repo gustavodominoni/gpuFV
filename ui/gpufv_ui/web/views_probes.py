@@ -1,4 +1,4 @@
-"""Results > Probes & plots: point probes over time (ParaView's Probe Location + Plot Data Over Time), plot over a
+"""Results › Probes & plots: point probes over time (ParaView's Probe Location + Plot Data Over Time), plot over a
 line (Plot Over Line) and domain integrals over time (Integrate Variables + Plot Data Over Time).
 
 The numbers come from adapter.probes (pure, unit-tested; every field is read through adapter.derived, so derived
@@ -296,7 +296,7 @@ def _probe_panel(ctx: Ctx, case: Path, g, tnames: list[str], avail: list[str], t
             beam_btn = button("Beam centre at the surface", icon="adjust",
                               tip="The beam centre on the surface at the chosen time (from fvSolution)")
             pick_btn = button("Picked cell", icon="touch_app",
-                              tip="The cell clicked in Results > Field preview")
+                              tip="The cell clicked in Results › Field preview")
             clear_btn = button("Clear all", icon="delete_sweep", tip="Remove every point")
         with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
             ui.label("Fields").classes("gf-muted")
@@ -369,7 +369,7 @@ def _probe_panel(ctx: Ctx, case: Path, g, tnames: list[str], avail: list[str], t
     def add_pick() -> None:
         pt = p.get("pv_point") if p.get("pv_case") == str(case) else None
         if not pt:
-            ui.notify("No cell picked: click a cell in Results > Field preview (Pan / zoom mode)", type="info")
+            ui.notify("No cell picked: click a cell in Results › Field preview (Pan / zoom mode)", type="info")
             return
         try:
             i, j, k = (int(q) for q in pt)
@@ -595,7 +595,7 @@ def _integral_panel(ctx: Ctx, case: Path, g, tnames: list[str], avail: list[str]
     state: dict[str, Any] = {"traces": []}
     vol_unit = "mm³" if g.source != "indices" else "cells"
     with group("Domain integrals over time", "functions", classes="w-full"):
-        ui.label(f"Over a region (Results > Filters & pipeline defines more): volume [{vol_unit}], the integral of a "
+        ui.label(f"Over a region (Results › Filters & pipeline defines more): volume [{vol_unit}], the integral of a "
                  f"field ∫f dV [field unit·{vol_unit}], its volume-weighted mean, minimum and maximum.")\
             .classes("gf-note")
         with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):

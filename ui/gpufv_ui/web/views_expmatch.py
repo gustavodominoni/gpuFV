@@ -1,4 +1,4 @@
-"""Results > Experiment match: the simulated fusion zone's cross-section
+"""Results › Experiment match: the simulated fusion zone's cross-section
 against an experimental contour (Jaccard index, as exportmeltg.py), live while
 a run writes new times."""
 
@@ -21,12 +21,11 @@ from .views_monitor import kpi
 BOX = (460, 430)                 # the overlay chart [px]: equal scale on both axes
 
 NOTE = ("Experimental contour: X, Y in mm (the last two numbers of each row, as exportmeltg.py reads them; ImageJ "
-        "exports work as they are), its smallest Y taken as the plate surface. Simulated: the x-y cross-section "
-        "at z of the cells the zone field marks as fused, below the original metal surface (the top of the metal "
-        "in the first written time; reinforcement above it is left out, as in the macrograph contour), full cell "
-        "extents. Both are centred on the same axis and rasterised on one pixel grid; IoU = |S ∩ E| / |S ∪ E| "
-        "(green ≥ 0.75, amber ≥ 0.5). Results are cached in ui/.runtime (never in the case); the settings are "
-        "kept in the case's .gpufv-ui/experiment.json.")
+        "exports work as they are); its smallest Y is the plate surface. Simulated: the cells the zone field "
+        "marks as fused in the x-y cross-section, below the original metal surface (reinforcement above it is "
+        "left out, as in a macrograph), at full cell extents. Both are centred on the same axis and rasterised "
+        "on one pixel grid; IoU = |S ∩ E| / |S ∪ E| (green ≥ 0.75, amber ≥ 0.5). The settings are saved with "
+        "the case.")
 
 
 def local_path(text: str) -> Path:
@@ -84,7 +83,7 @@ def expmatch(ctx: Ctx) -> None:
                     return ui.select(opts, value=value).props("dense outlined options-dense")\
                         .classes("gf-input").style(f"width:{width}")
             with ui.row().classes("items-center").style("gap:6px 16px"):
-                t_opts = {"latest": "latest written", **{n: n for n in reversed(names)}}
+                t_opts = {"latest": "Latest written", **{n: n for n in reversed(names)}}
                 t_sel = sel("Time [s]", t_opts, s.time if s.time in t_opts else "latest", "130px")
                 src = sel("Zone", em.SOURCES, s.source, "330px")
                 al = sel("Centring", em.ALIGNS, s.align, "170px")
@@ -96,12 +95,12 @@ def expmatch(ctx: Ctx) -> None:
                         .props("dense outlined suffix=mm").classes("gf-input").style("width:110px")
             with ui.row().classes("items-center no-wrap q-mt-xs").style("gap:8px"):
                 go = button("Compute", lambda: compute(), icon="calculate", primary=True)
-                button("Compare runs...", lambda: ctx.go("contours"), icon="stacked_line_chart",
-                       tip="Overlay several runs and exportmeltg analyses with this contour (Results > Contour "
+                button("Compare runs", lambda: ctx.go("contours"), icon="stacked_line_chart",
+                       tip="Overlay several runs and exportmeltg analyses with this contour (Results › Contour "
                            "compare)")
                 status = ui.label("").classes("gf-muted")
-            ui.label("Only solidified cross-sections are picked (no molten metal left in them). With "
-                     "'latest written' the match is computed again whenever the run writes a new time.")\
+            ui.label("Only solidified cross-sections are used (no molten metal left in them). With Latest "
+                     "written, the match is computed again whenever the run writes a new time.")\
                 .classes("gf-muted")
         note_box = ui.element("div").classes("w-full")
         kpis = ui.html("", sanitize=False)
@@ -271,6 +270,6 @@ def expmatch(ctx: Ctx) -> None:
         latest = t[-1][1] if t else None
         if latest != st["latest"]:
             st["latest"] = latest
-            t_sel.set_options({"latest": "latest written", **{n: n for _, n in reversed(t)}}, value="latest")
+            t_sel.set_options({"latest": "Latest written", **{n: n for _, n in reversed(t)}}, value="latest")
             await compute()
     ctx.on_tick(tick)

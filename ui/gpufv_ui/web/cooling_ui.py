@@ -1,4 +1,4 @@
-"""Cooling-mode widgets: the Setup > Run settings group and the panel of the
+"""Cooling-mode widgets: the Setup › Run settings group and the panel of the
 Start/Resume dialog (adapter/cooling.py has the logic, services/cooling.py
 the watcher)."""
 
@@ -116,15 +116,14 @@ def settings_form(s: co.Settings) -> Callable[[], co.Settings]:
 
 
 def cooling_group(case: Path, cfg: Config, running: bool, readonly: str, log: Callable[[str, str], None]) -> None:
-    """Setup > Run settings > Cooling mode."""
+    """Setup › Run settings › Cooling mode."""
     lo = co.laser_off_case(case)
     st = co.load(case) or co.State()
     st.set_laser(lo)
-    ui.label("Optional, set per run. After the laser switches off and the melt pool has fully solidified, the run is "
-             "stopped, maxDeltaT is increased and the run is resumed. Once the thermally relevant period is over, "
-             "the write interval is coarsened in the same way. The UI server applies these steps without an open "
-             "browser session. Every action is recorded in log.run and in Messages, the applied settings are "
-             "recorded in .gpufv-ui/origin.json, and controlDict is backed up before each change.").classes("gf-note")
+    ui.label("Optional, per run. Once the laser is off and the melt pool has solidified, the run is stopped, "
+             "maxDeltaT is increased and the run is resumed; later the write interval is coarsened the same way. "
+             "The UI server does this even with no browser open. Every action is logged in log.run and Messages, "
+             "and controlDict is backed up before each change.").classes("gf-note")
     kv(summary_rows(case, cfg, st, lo))
     if lo.t_off is None:
         ui.label(f"Not available for this case: {lo.rule}.").classes("gf-note st-warn")

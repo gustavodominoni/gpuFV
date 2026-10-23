@@ -1,4 +1,4 @@
-"""Results > Filters & pipeline: the case's derived fields (time statistics,
+"""Results › Filters & pipeline: the case's derived fields (time statistics,
 rates of change) and regions, kept in ui/.runtime/pipelines (adapter/derived.py),
 plus templates to reuse a pipeline on other runs. Derived fields appear in
 Field preview, the 3-D view and Probes & plots like written fields."""
@@ -32,7 +32,7 @@ def _num(v: Any) -> float | None:
 def pipeline_view(ctx: Ctx) -> None:
     if ctx.case is None:
         with ui.element("div").classes("gf-ws"):
-            banner("No case selected: pick one in the title bar or in Workspace > Runs & cases.")
+            banner("No case selected: pick one in the title bar or in Workspace › Runs & cases.")
         return
     case = ctx.case
     g = structured_grid(case)
@@ -53,10 +53,10 @@ def pipeline_view(ctx: Ctx) -> None:
         draw_list()
 
     with ui.element("div").classes("gf-ws"):
-        ui.label("Derived fields and regions for this case. Derived fields appear in Field preview, the 3-D view "
-                 "and Probes & plots alongside the written fields; regions are used by thresholds and integrals. "
-                 "Definitions and results are kept in the UI's runtime folder: the case itself is never modified, "
-                 "so read-only and running cases can be analysed too.").classes("gf-note")
+        ui.label("Derived fields and regions of this case. Derived fields appear in Field preview, the 3-D view "
+                 "and Probes & plots next to the written fields; regions limit what those views show and integrate. "
+                 "The case itself is never modified, so read-only and running cases can be analysed too.")\
+            .classes("gf-note")
         if g is None:
             banner("This mesh is not a single structured block: coordinate conditions and some views are not "
                    "available.", "info", "warn")
@@ -194,16 +194,16 @@ def pipeline_view(ctx: Ctx) -> None:
         with group("Time statistic (integrate over time)", "functions"):
             ui.label("A per-cell statistic of one field over a range of written times, e.g. the peak temperature, "
                      "the time spent above the solidus (liquid lifetime) or when each cell first melted. Uses the "
-                     "written times only (trapezoid rule, linear crossings): changes between writes are not seen; "
-                     "gpuFV's own Tmax and fusionZone are exact per time step.").classes("gf-note")
+                     "written times only (trapezoid rule, linear crossings), so changes between writes are not "
+                     "seen; gpuFV's own Tmax and fusionZone fields are exact per time step.").classes("gf-note")
             with ui.element("div").classes("gf-form"):
                 ui.label("Field").classes("lbl")
                 t_src = ui.select(field_options(), value=("Temperature" if "Temperature" in written else
-                                                         (written[0] if written else None))).props("dense outlined")
+                                                         (written[0] if written else None))).props("dense outlined options-dense").classes("gf-input")
                 ui.label("").classes("unit")
                 ui.label("").classes("orig")
                 ui.label("Statistic").classes("lbl")
-                t_op = ui.select(dv.TEMPORAL_OPS, value="max").props("dense outlined")
+                t_op = ui.select(dv.TEMPORAL_OPS, value="max").props("dense outlined options-dense").classes("gf-input")
                 ui.label("").classes("unit")
                 ui.label("").classes("orig")
                 t_thr_lbl = ui.label("Threshold").classes("lbl")
@@ -215,12 +215,12 @@ def pipeline_view(ctx: Ctx) -> None:
                             button(f"{lbl} {temps[k]:g} K", lambda v=temps[k]: set_thr(v))
                 ui.label("From").classes("lbl")
                 t_from = ui.select({"": "First written time", **{n: f"{n} s" for n in tnames}}, value="")\
-                    .props("dense outlined")
+                    .props("dense outlined options-dense").classes("gf-input")
                 ui.label("").classes("unit")
                 ui.label("").classes("orig")
                 ui.label("To").classes("lbl")
                 t_to = ui.select({"": "Latest written time (follows a running case)",
-                                  **{n: f"{n} s" for n in tnames}}, value="").props("dense outlined")
+                                  **{n: f"{n} s" for n in tnames}}, value="").props("dense outlined options-dense").classes("gf-input")
                 ui.label("").classes("unit")
                 ui.label("").classes("orig")
                 ui.label("Name").classes("lbl")
@@ -278,12 +278,12 @@ def pipeline_view(ctx: Ctx) -> None:
             with ui.element("div").classes("gf-form"):
                 ui.label("Field").classes("lbl")
                 d_src = ui.select(field_options(), value=("Temperature" if "Temperature" in written else
-                                                         (written[0] if written else None))).props("dense outlined")
+                                                         (written[0] if written else None))).props("dense outlined options-dense").classes("gf-input")
                 ui.label("").classes("unit")
                 ui.label("").classes("orig")
                 ui.label("Difference").classes("lbl")
                 d_scheme = ui.toggle({"backward": "Backward", "central": "Central"}, value="backward")\
-                    .props("dense no-caps unelevated toggle-color=primary")
+                    .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
                 ui.label("").classes("unit")
                 ui.label("").classes("orig")
                 ui.label("Name").classes("lbl")
@@ -324,7 +324,7 @@ def pipeline_view(ctx: Ctx) -> None:
                 ui.label("").classes("orig")
                 ui.label("Combine").classes("lbl")
                 r_comb = ui.toggle({"all": "All (and)", "any": "Any (or)"}, value="all")\
-                    .props("dense no-caps unelevated toggle-color=primary")
+                    .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
                 ui.label("").classes("unit")
                 ui.label("").classes("orig")
             cond_box = ui.element("div").classes("w-full")
@@ -343,8 +343,8 @@ def pipeline_view(ctx: Ctx) -> None:
                 for k, c in enumerate(conds):
                     with ui.row().classes("items-center no-wrap").style("gap:6px"):
                         f = ui.select(opts if c.get("field") in opts else opts + [c.get("field")],
-                                      value=c.get("field")).props("dense outlined").style("min-width:180px")
-                        op = ui.select(list(dv.COND_OPS), value=c.get("op", ">")).props("dense outlined")\
+                                      value=c.get("field")).props("dense outlined options-dense").classes("gf-input").style("min-width:180px")
+                        op = ui.select(list(dv.COND_OPS), value=c.get("op", ">")).props("dense outlined options-dense").classes("gf-input")\
                             .style("width:100px")
                         v1 = text_input("" if c.get("value") is None else f"{c['value']:g}", width="110px")
                         v2 = text_input("" if c.get("value2") is None else f"{c['value2']:g}", width="110px")
@@ -376,8 +376,9 @@ def pipeline_view(ctx: Ctx) -> None:
             with ui.row().classes("items-center").style("gap:8px"):
                 tpl_name = text_input("", placeholder="Template name", width="220px")
                 button("Save as template", lambda: save_tpl(), icon="bookmark_add")
-                tpl_sel = ui.select(dv.templates(), value=None, label="Template").props("dense outlined")\
-                    .style("min-width:220px")
+                ui.label("Template").classes("gf-muted")
+                tpl_sel = ui.select(dv.templates(), value=None).props("dense outlined options-dense")\
+                    .classes("gf-input").style("min-width:220px")
                 button("Apply to this case", lambda: apply_tpl(), icon="playlist_add")
 
         def save_tpl() -> None:

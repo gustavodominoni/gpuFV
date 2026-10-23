@@ -1,4 +1,4 @@
-"""Setup > Materials: phase properties (constant/physicalProperties.phase1
+"""Setup › Materials: phase properties (constant/physicalProperties.phase1
 and .phase2) and interface/vaporisation properties (constant/phaseProperties).
 
 The entries come from config.toml [[materials.phase]] / [[materials.interface]]
@@ -126,9 +126,9 @@ class MaterialsPage:
             pending_bar(ctx)
             for w in unsupported_files(ctx.case, ctx.cfg):
                 banner(w, "warning", "warn")
-            banner("Only the numbers change: a dimension prefix such as [0 2 -1 0 0 0 0] stays as written, and so "
-                   "does every other byte of the files. Review & save shows the line-level diff first and keeps a "
-                   "backup; a read-only or running case takes the changes into a new run.", "info")
+            banner("Only the numbers are changed: units such as [0 2 -1 0 0 0 0] and the rest of each file stay as "
+                   "written. Review & save shows the diff first and keeps a backup; a read-only or running case "
+                   "takes the changes into a new run.", "info")
             with ui.row().classes("w-full no-wrap items-start").style("gap:10px"):
                 with ui.element("div").style("flex:2.2 1 0;min-width:0;display:flex;flex-direction:column;gap:10px"):
                     self._metal_b_group()
@@ -170,7 +170,7 @@ class MaterialsPage:
                              if undo else
                              f"{self.b_label} is off: beamWeldFoam runs one metal. Adding it creates "
                              f"{self.b_rel} and {metalb.ALPHA} (0 everywhere: the plate regions of metal B come "
-                             f"from Setup > Geometry & mesh).").classes("gf-note").style("flex:1;min-width:0")
+                             f"from Setup › Geometry & mesh).").classes("gf-note").style("flex:1;min-width:0")
                     button("Undo the removal" if undo else f"Add {self.b_label}...", self.add_metal_b,
                            icon="undo" if undo else "add", primary=not undo,
                            tip="Stage the new files; nothing is written before Review & save")

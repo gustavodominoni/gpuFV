@@ -1,4 +1,4 @@
-"""Results > Contour compare: the fusion-zone cross-sections of several gpuFV runs and exportmeltg analyses
+"""Results › Contour compare: the fusion-zone cross-sections of several gpuFV runs and exportmeltg analyses
 (Simufact screenshots) overlaid in mm with one experimental contour, with a metrics table relative to a
 reference run (like exportmeltg_gui's "Compare selected")."""
 
@@ -13,7 +13,7 @@ from ..adapter import contours as cn
 from ..adapter import expmatch as em
 from ..adapter.fields import field_exists
 from . import charts
-from .common import DASH, banner, button, esc, group
+from .common import DASH, banner, button, esc, fnum, group
 from .context import Ctx
 from .shell import register
 from .views_expmatch import local_path
@@ -57,7 +57,7 @@ def gpufv_rows(ctx: Ctx, mp: dict) -> list[dict]:
             continue
         iou = em.cached_iou(c.path, mp)
         rows.append({"key": f"gpufv:{c.path}", "source": "gpuFV", "name": c.display_name,
-                     "when": f"t = {c.times[-1][1]} s", "notes": c.status.label,
+                     "when": f"t = {fnum(c.latest_time)} s", "notes": c.status.label,
                      "iou": f"{iou:.3f}" if iou is not None else ""})
     return rows
 
@@ -85,10 +85,10 @@ def contours(ctx: Ctx) -> None:
             with ui.row().classes("items-center no-wrap").style("gap:8px"):
                 flt = ui.input(placeholder="Filter...").props("dense outlined clearable hide-bottom-space")\
                     .classes("gf-input").style("width:240px")
-                ui.label("gpuFV runs with a fusionZone (or Tmax) field, and exportmeltg analyses from "
-                         + (str(root) if root else "(set experiment.exportmeltg_runs in config.toml)")
-                         + ". Tick several; the stored IoU is each one's own (gpuFV: its Experiment match, "
-                           "exportmeltg: its run.json).").classes("gf-muted")
+                ui.label("Tick the runs to overlay: gpuFV runs with a fusionZone (or Tmax) field, and exportmeltg "
+                         "analyses. Stored IoU: each run's own score (its Experiment match or its run.json).")\
+                    .classes("gf-muted").tooltip("exportmeltg analyses are read from " + (str(root) if root else
+                                                  "experiment.exportmeltg_runs in config.toml (not set)"))
             cols = [{"name": "source", "label": "Source", "field": "source", "align": "left", "sortable": True},
                     {"name": "name", "label": "Run", "field": "name", "align": "left", "sortable": True},
                     {"name": "when", "label": "Time / date", "field": "when", "align": "left", "sortable": True},
@@ -130,13 +130,12 @@ def contours(ctx: Ctx) -> None:
                 button("Copy table", lambda: copy(), icon="content_copy", tip="Tab-separated: pastes into Excel")
                 status = ui.label("").classes("gf-muted")
             if not exps:
-                banner("No common experimental contour yet: load one in Results > Experiment match (or compare each "
+                banner("No common experimental contour yet: load one in Results › Experiment match (or compare each "
                        "run against its own).", "info", "warn")
         out = ui.element("div").classes("w-full column").style("gap:8px")
-        ui.label("Every run is scored here against the same contour with the same centring and raster as the "
-                 "Experiment match, so the IoU values are comparable (exportmeltg's stored IoU used its own "
-                 "exp.csv and settings). gpuFV runs: the solidified cross-section chosen above, full cell extents; "
-                 "exportmeltg: its melted_zone_contour.csv. Δ = value - the reference's.").classes("gf-note")
+        ui.label("All runs are scored the same way (same contour, centring and raster as the Experiment match), "
+                 "so their IoU values are comparable; exportmeltg's stored IoU used its own exp.csv and settings. "
+                 "Δ = value − the reference run's value.").classes("gf-note")
 
     def exp_points() -> np.ndarray | None:
         e = next((e for e in exps if e.key == exp_sel.value), None)

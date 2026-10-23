@@ -117,24 +117,40 @@ def status_html(st: CaseStatus | None) -> str:
             f'<span>{esc(st.label)}</span></span>')
 
 
+def split_title(title: str) -> tuple[str, str]:
+    """'Time control (system/controlDict)' -> ('Time control', 'system/controlDict'): the trailing
+    parenthesis of a section title (its source file or a qualifier) is shown apart, muted."""
+    t = title.rstrip()
+    if t.endswith(")") and " (" in t:
+        head, _, tail = t.rpartition(" (")
+        if head and tail.count("(") == tail.count(")") - 1:
+            return head, tail[:-1]
+    return t, ""
+
+
 @contextmanager
 def group(title: str, icon: str | None = None, *, classes: str = "") -> Iterator[ui.element]:
+    head, src = split_title(title)
     with ui.element("div").classes(f"gf-group {classes}"):
         with ui.element("div").classes("gf-group-title"):
             if icon:
-                ui.icon(icon).style("font-size:14px")
-            ui.label(title)
+                ui.icon(icon).style("font-size:15px")
+            ui.label(head)
+            if src:
+                ui.label(src).classes("src")
         with ui.element("div").classes("gf-group-body") as body:
             yield body
 
 
 def kv(rows: list[tuple[str, str] | tuple[str, str, str]]) -> ui.element:
-    """Property grid; values are text (escaped)."""
+    """Property grid; values are text (escaped). A long value also gets its full text as a tooltip
+    (the Properties pane shows each value on one line)."""
     parts = []
     for r in rows:
         k, v = r[0], r[1]
         tip = f' title="{html.escape(r[2])}"' if len(r) > 2 and r[2] else ""
-        parts.append(f'<div class="k"{tip}>{esc(k)}</div><div class="v">{esc(v)}</div>')
+        vtip = f' title="{html.escape(v)}"' if len(v) > 24 else ""
+        parts.append(f'<div class="k"{tip}>{esc(k)}</div><div class="v"{vtip}>{esc(v)}</div>')
     return ui.html('<div class="gf-kv">' + "".join(parts) + "</div>", sanitize=False)
 
 

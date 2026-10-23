@@ -74,7 +74,7 @@ async def stop(ctx: Ctx) -> None:
         "echo '{\"command\":\"stop\",\"args\":{\"write\":true}}' >> " + shlex.quote(
             str(ctx.case / str(ctx.cfg.get("files.command_file"))))]
     if not await confirm("Stop run", f"Stop {ctx.case.name} (PID {proc.pid})? gpuFVRun finishes the current step, "
-                         f"writes the fields and exits. Resume later with Run > Resume.{_dry_tag(ctx)}",
+                         f"writes the fields and exits. Resume later with Run › Resume.{_dry_tag(ctx)}",
                          ok_label="Stop run", danger=True, details=human):
         return
     res = await run.io_bound(la.stop, ctx.case, ctx.cfg, proc, dry_run=ctx.cfg.dry_run)
@@ -104,11 +104,11 @@ async def queue_add(ctx: Ctx) -> None:
         ui.notify(f"Cannot queue: the case is {why}", type="warning")
         return
     if not (ctx.case / str(ctx.cfg.get("files.run_script", "run.sh"))).exists():
-        ui.notify("The case has no run.sh: create it with File > New run from this case", type="warning")
+        ui.notify("The case has no run.sh: create it with File › New run from this case", type="warning")
         return
     ctx.state.queue.add(ctx.case)
     ctx.log("info", f"queued {ctx.case}")
-    ui.notify(f"Queued {ctx.case.name}" + ("" if ctx.state.queue.auto_start else " (auto-start is off: Solution > Queue)"))
+    ui.notify(f"Queued {ctx.case.name}" + ("" if ctx.state.queue.auto_start else " (auto-start is off: Solution › Queue)"))
 
 
 async def toggle_dry_run(ctx: Ctx) -> None:
@@ -191,7 +191,7 @@ def _names(names: list[str], n: int = 4) -> str:
 
 
 async def clear_times(ctx: Ctx) -> None:
-    """Run > Clear time steps: deletes written time directories after a warning."""
+    """Run › Clear time steps: deletes written time directories after a warning."""
     case = ctx.case
     if case is None:
         return
@@ -224,7 +224,7 @@ async def clear_times(ctx: Ctx) -> None:
                                   "progress and Residuals start empty; boundary conditions become editable again)")\
                 .props("dense")
             summary = ui.html("", sanitize=False).classes("gf-note")
-            banner("Deleted files cannot be recovered. To keep them, copy the case first (File > New run from this "
+            banner("Deleted files cannot be recovered. To keep them, copy the case first (File › New run from this "
                    "case, which copies one chosen time).", "warning", "crit")
             ui.label("Equivalent terminal command:").classes("gf-muted")
             cmd_box = ui.element("div")
@@ -321,7 +321,7 @@ def _report_url(case: Path, name: str) -> str:
 
 
 async def run_report(ctx: Ctx) -> None:
-    """File > Run report: one HTML page (printable to PDF) with the case's settings, timing, melt pool,
+    """File › Run report: one HTML page (printable to PDF) with the case's settings, timing, melt pool,
     experiment match and cross-sections."""
     from ..adapter import expmatch as em
     from . import report
@@ -345,7 +345,7 @@ async def run_report(ctx: Ctx) -> None:
                      "button saves it as PDF.").classes("gf-note")
             all_cb = ui.checkbox(f"Melt pool at every written time ({missing} of {len(later)} not computed yet"
                                  + (", about 0.2 s each)" if missing else ")"), value=missing <= 60).props("dense")
-            exp_cb = ui.checkbox("Experiment match" + ("" if has_exp else " (no contour: Results > Experiment match)"),
+            exp_cb = ui.checkbox("Experiment match" + ("" if has_exp else " (no contour: Results › Experiment match)"),
                                  value=has_exp).props("dense")
             if not has_exp:
                 exp_cb.disable()
