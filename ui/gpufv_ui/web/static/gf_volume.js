@@ -495,10 +495,46 @@ void main() {
       cv.addEventListener("pointerdown", e => { if (e.button === 1) e.preventDefault();
         last = [e.clientX, e.clientY]; btn = e.button === 0 && !e.shiftKey ? 0 : 1;
         down = btn === 0 ? [e.clientX, e.clientY] : null;
-        cv.setPointerCapture(e.pointerId); this.moving = true; });
+        cv.setPointerCapture(e.pointerId);
+        // Radius ruler: the press picks the centre, the drag (not a rotation) draws the circle facing the camera
+        if (this.opt.pick && this.opt.rulerDrag && btn === 0) {
+          const p0 = this.pickAt(e.clientX, e.clientY);
+          if (p0) { this.rdrag = { p0, w0: this.toWorld(p0), x0: e.clientX, y0: e.clientY }; last = null; return; }
+        }
+        this.moving = true; });
+      // Radius ruler: the edge is the point under the pointer in the plane through the centre facing the camera
+      const radiusEnd = e => {
+        const d = this.rdrag, dx = e.clientX - d.x0, dy = e.clientY - d.y0;
+        const { V } = this.matrices(), r = [V[0], V[4], V[8]], u = [V[1], V[5], V[9]], b = [V[2], V[6], V[10]];
+        const depth = -(V[2] * d.w0[0] + V[6] * d.w0[1] + V[10] * d.w0[2] + V[14]);
+        const s = 2 * depth * Math.tan(15 * Math.PI / 180) / Math.max(this.cv.clientHeight, 1);   // world per px
+        const w1 = d.w0.map((w, i) => w + (dx * r[i] - dy * u[i]) * s), f = this.hdr.flip || "";
+        return { q: this.fromWorld(w1), n: b.map((x, i) => "xyz"[i] === f ? -x : x), px: Math.hypot(dx, dy) };
+      };
+      const ring = () => {
+        if (!this.ring) {
+          this.ring = document.createElement("div");
+          this.ring.style.cssText = "position:absolute;pointer-events:none;border:2px solid var(--gf-accent);" +
+            "border-radius:50%;box-sizing:border-box";
+          this.ov.appendChild(this.ring);
+        }
+        return this.ring;
+      };
+      cv.addEventListener("pointermove", e => {
+        if (!this.rdrag) return;
+        const d = this.rdrag, rr = cv.getBoundingClientRect(), px = Math.hypot(e.clientX - d.x0, e.clientY - d.y0);
+        Object.assign(ring().style, { display: "block", left: (d.x0 - rr.left - px) + "px",
+          top: (d.y0 - rr.top - px) + "px", width: 2 * px + "px", height: 2 * px + "px" });
+      });
+      cv.addEventListener("pointerup", e => {
+        if (!this.rdrag) return;
+        const end = radiusEnd(e), p0 = this.rdrag.p0;
+        this.rdrag = null; if (this.ring) this.ring.style.display = "none";
+        if (end.px > 3 && typeof emitEvent === "function") emitEvent("gfv_pick", { cid: cv.id, p: p0, q: end.q, n: end.n });
+      });
       // ruler: a click (no drag) while picking sends the first visible point under the pointer to the server
       cv.addEventListener("pointerup", e => {
-        if (!this.opt.pick || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+        if (!this.opt.pick || this.opt.rulerDrag || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
         this.moving = false;
         const p = this.pickAt(e.clientX, e.clientY);
         if (typeof emitEvent === "function") emitEvent("gfv_pick", { cid: cv.id, p: p });
@@ -705,20 +741,26 @@ void main() {
       }
       gl.disable(gl.BLEND); gl.disableVertexAttribArray(al);
     }
-    // ruler: each measurement {a, b (mm), label} a segment with a cross at both ends, its label at the middle;
-    // the first point of the next one (rulerA) a cross alone
+    // ruler: each measurement {lines (polylines), marks (points), at, label; all in mm}: its lines, a cross at each
+    // mark and the label at 'at' (a distance: the segment; a radius: the circle and centre to the first point); the
+    // points picked so far of the next one (rulerP) crosses alone
     drawRulers(VP) {
       const gl = this.gl, o = this.opt, rs = o.rulers || [], cv = this.cv;
-      const ends = rs.map(r => [r.a, r.b]).concat(o.rulerA ? [[o.rulerA]] : []);
       const v = [], s = 0.012 * Math.hypot(...this.L);
-      for (const pts of ends) {
-        const w = pts.map(q => this.toWorld(q));
-        if (w.length === 2) v.push(...w[0], ...w[1]);
-        for (const c of w) for (let k = 0; k < 3; k++) {
+      const cross = c => {
+        for (let k = 0; k < 3; k++) {
           const d = [0, 0, 0]; d[k] = s;
           v.push(c[0] - d[0], c[1] - d[1], c[2] - d[2], c[0] + d[0], c[1] + d[1], c[2] + d[2]);
         }
+      };
+      for (const r of rs) {
+        for (const line of r.lines || []) {
+          const w = line.map(q => this.toWorld(q));
+          for (let k = 1; k < w.length; k++) v.push(...w[k - 1], ...w[k]);
+        }
+        for (const q of r.marks || []) cross(this.toWorld(q));
       }
+      for (const q of o.rulerP || []) cross(this.toWorld(q));
       if (v.length) {
         const lp = this.lprog; gl.useProgram(lp);
         gl.uniformMatrix4fv(gl.getUniformLocation(lp, "VP"), false, VP);
@@ -740,8 +782,7 @@ void main() {
             "border:1px solid var(--gf-accent)";
           this.ov.appendChild(el); this.labels.push(el);
         }
-        const a = this.toWorld(r.a), b = this.toWorld(r.b);
-        const c = xf(VP, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, 1]);
+        const c = xf(VP, [...this.toWorld(r.at), 1]);
         el.textContent = r.label;
         el.style.display = c[3] > 0 ? "block" : "none";
         el.style.left = ((c[0] / c[3]) * 0.5 + 0.5) * cv.clientWidth + "px";

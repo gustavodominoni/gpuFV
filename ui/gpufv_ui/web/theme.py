@@ -244,6 +244,11 @@ kbd { font-family: inherit; font-size: 11px; padding: 0 5px; border: 1px solid v
 .gf-group-body { padding: 8px 10px; }
 .gf-expand .q-item { min-height: 28px; padding: 0 4px; font-size: 12px; color: var(--gf-accent-ink); }
 .gf-expand .q-item__section--avatar { min-width: 0; }
+.gf-measure { display: inline-flex; align-items: center; gap: 2px; padding: 0 1px 0 6px; font-size: 11px;
+  font-family: var(--gf-mono); border: 1px solid var(--gf-border); border-radius: 3px;
+  background: var(--gf-panel); white-space: nowrap; }
+.gf-measure .q-btn { color: var(--gf-muted); min-height: 18px; min-width: 18px; }
+.gf-measure .q-btn:hover { color: var(--gf-text); }
 .gf-note { color: var(--gf-text2); font-size: 11.5px; line-height: 1.45; }
 .gf-muted { color: var(--gf-muted); }
 .gf-mono { font-family: var(--gf-mono); font-size: 11.5px; }

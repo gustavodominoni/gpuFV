@@ -13,6 +13,7 @@ from nicegui import ui
 from nicegui.elements.mixins.validation_element import ValidationElement
 
 from ..adapter.cases import CaseStatus
+from ..adapter.fields import time_dirs
 from .theme import STATUS
 
 DASH = "–"
@@ -172,6 +173,34 @@ def button(text: str, on_click=None, *, icon: str | None = None, tip: str = "", 
     if tip:
         b.tooltip(tip)
     return b
+
+
+def refresh_times_button(case: Path, tnames: list[str], selects: list[ui.select]) -> ui.button:
+    """A small button that re-reads the case's written times into tnames (in place, for whoever holds the list)
+    and the time selects; each select keeps its time when it is still written."""
+    def refresh() -> None:
+        new = [n for _, n in time_dirs(case)]
+        if not new:
+            ui.notify("No written time directory.", type="warning")
+            return
+        added = len([n for n in new if n not in tnames])
+        tnames[:] = new
+        for s in selects:
+            s.set_options(new, value=s.value if s.value in new else new[-1])
+        ui.notify(f"{plural(len(new), 'written time')}" + (f", {added} new" if added else ", none new"))
+    return button("", refresh, icon="refresh", tip="Re-read the written times (a running case adds new ones)")
+
+
+def measure_list(box: ui.element, rows: list[tuple[str, str]], on_remove: Callable[[int], None]) -> None:
+    """Refills box with the ruler's measurements: one chip per (short text, full text on hover), each with a ✕
+    that calls on_remove(its index)."""
+    box.clear()
+    with box:
+        for k, (text, full) in enumerate(rows):
+            with ui.element("span").classes("gf-measure"):
+                ui.label(text).tooltip(full)
+                ui.button(icon="close", on_click=lambda k=k: on_remove(k)).props("flat dense round size=xs")\
+                    .tooltip("Remove this measurement")
 
 
 def text_input(value: str = "", *, placeholder: str = "", width: str = "100%", validation=None) -> ui.input:

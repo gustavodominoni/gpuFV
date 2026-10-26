@@ -31,11 +31,11 @@ from ..adapter import vectors
 from ..adapter import volume as vo
 from ..adapter.fields import FieldFormatError, read_field, scalar_fields_in, structured_grid, time_dirs
 from . import charts
-from .common import banner, button, fbytes, group, text_input
+from .common import banner, button, fbytes, group, measure_list, refresh_times_button, text_input
 from .context import Ctx
 from .shell import register
 from .theme import COLORMAPS, colormap_name
-from .views_results import UNITS
+from .views_results import RULER_KINDS, UNITS
 
 STATIC = Path(__file__).parent / "static"
 app.add_static_files("/gpufv_vol", str(STATIC))
@@ -138,6 +138,8 @@ def view3d(ctx: Ctx) -> None:
             ui.label("Time [s]")
             t_sel = ui.select(tnames, value=p.get("v3_time") if p.get("v3_time") in tnames else tnames[-1])\
                 .props("dense outlined options-dense").classes("gf-input").style("width:120px")
+            time_sels = [t_sel]                  # + the playback's from / to (below)
+            refresh_times_button(case, tnames, time_sels)
             ui.label("Field")
             f_sel = ui.select([], value=None).props("dense outlined options-dense").classes("gf-input")\
                 .style("width:150px")
@@ -364,22 +366,30 @@ def view3d(ctx: Ctx) -> None:
                         ui.icon("straighten").style("font-size:14px")
                         ui.label("Ruler")
                     with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:3px"):
-                        rl_pick = ui.switch("Pick points in the view", value=False).props("dense")\
-                            .tooltip("Click two points: each is the first visible thing under the pointer (a slice, "
-                                     "a surface, or the first cell above the minimum opacity). Dragging still "
-                                     "rotates.")
-                        for k in "AB":
-                            with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                        with ui.row().classes("no-wrap items-center").style("gap:6px"):
+                            rl_kind = ui.toggle(RULER_KINDS, value="dist")\
+                                .props("dense no-caps unelevated size=sm toggle-color=primary")\
+                                .style("font-size:11px")\
+                                .tooltip("Distance: two points. Radius: press on the centre and drag to the edge (a "
+                                         "circle facing you; typed: A the centre, B on the circle, in the x-y "
+                                         "plane). Arc: three points on an edge or arc, for the circle through them")
+                            rl_pick = ui.button(icon="ads_click").props("flat dense round size=sm")\
+                                .tooltip("Pick the points in the view (on: highlighted). Each is the first visible "
+                                         "thing under the pointer (a slice, a surface, or the first cell above the "
+                                         "minimum opacity). Dragging still rotates, except with Radius, where the "
+                                         "drag sets the radius.")
+                        pick_on = [False]
+                        rl_in, rl_rows = [], []
+                        for k in "ABC":
+                            with ui.row().classes("no-wrap items-center").style("gap:4px") as row:
                                 ui.label(k).classes("gf-muted").style("font-size:11px;width:10px")
-                                inp = text_input("", placeholder="x, y, z [mm]")
-                                if k == "A":
-                                    rl_a = inp
-                                else:
-                                    rl_b = inp
+                                rl_in.append(text_input("", placeholder="x, y, z [mm]"))
+                            rl_rows.append(row)
+                        rl_rows[2].set_visibility(False)
                         with ui.row().classes("no-wrap items-center").style("gap:4px"):
-                            rl_add = button("Measure", icon="straighten", tip="The distance between the typed points")
-                            rl_clear = button("Clear", icon="clear", tip="Remove all measurements")
-                        rl_list = ui.html("", sanitize=False).style("font-size:11px")
+                            rl_add = button("Measure", icon="straighten", tip="Measure with the typed points")
+                            rl_clear = button("Clear all", icon="clear", tip="Remove all measurements")
+                        rl_list = ui.row().classes("items-center").style("gap:4px;flex-wrap:wrap")
                 with group("Streamlines (Stream Tracer)", "air", classes="w-full"):
                     with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
                         ui.label("Vector").classes("gf-muted")
@@ -424,6 +434,7 @@ def view3d(ctx: Ctx) -> None:
                         ui.label("to").classes("gf-muted")
                         pt1 = ui.select(tnames, value=p.get("v3_to") if p.get("v3_to") in tnames else tnames[-1])\
                             .props("dense outlined options-dense").classes("gf-input").style("width:110px")
+                        time_sels += [pt0, pt1]
                         ui.label("every").classes("gf-muted")
                         pevery = ui.number(value=int(p.get("v3_every", 1)), min=1, max=1000, step=1, precision=0)\
                             .props("dense outlined").classes("gf-input").style("width:70px")
@@ -473,8 +484,8 @@ def view3d(ctx: Ctx) -> None:
         contours.append({"on": bool(p.get("v3_iso_on")), "value": str(p.get("v3_iso") or ""), "colour": "",
                          "alpha": float(p.get("v3_iso_a", 0.85))})
     conds: list[dict[str, Any]] = [dict(c) for c in ths.get("conds") or [] if isinstance(c, dict)]
-    measures: list[dict[str, Any]] = []         # ruler: the last few measurements
-    ruler: dict[str, Any] = {"a": None}         # the first point of the next one (picked)
+    measures: list[dict[str, Any]] = []         # ruler: the last few measurements (vo.make_measure)
+    ruler: dict[str, Any] = {"pts": []}         # the points picked so far of the next one
 
     def js(code: str) -> None:
         ui.run_javascript(code)
@@ -507,9 +518,10 @@ def view3d(ctx: Ctx) -> None:
              "stops": COLORMAPS[cm_sel.value], "show": {k: bool(s.value) for k, s in shows.items()}}
         o.update(contours=vo.contour_list(contours, unit), contourBy=bool(state["xnames"][1]),
                  cstops=COLORMAPS[ccm_sel.value], ifaceOn=bool(if_sw.value), ifaceA=float(if_a.value),
-                 vclip=vclip_opts(unit), pick=bool(rl_pick.value), rulerA=ruler["a"],
-                 rulers=[{"a": m["a"], "b": m["b"], "label": f"{k + 1}: {m['d']:.4g} mm"}
-                         for k, m in enumerate(measures)])
+                 vclip=vclip_opts(unit), pick=pick_on[0], rulerP=ruler["pts"],
+                 rulerDrag=rl_kind.value == "radius",
+                 rulers=[{"lines": m["lines"], "marks": m["marks"], "at": m["at"],
+                          "label": f"{k + 1}: {vo.measure_label(m)}"} for k, m in enumerate(measures)])
         def along(a: str, f: float) -> float:      # slider fraction -> position along the axis (display units)
             e = g.edges(a) * scale
             return float(e[0] + f * (e[-1] - e[0]))
@@ -709,18 +721,26 @@ def view3d(ctx: Ctx) -> None:
 
     # ruler
     def show_measures() -> None:
-        rows = []
-        for k, m in enumerate(measures):
-            dx, dy, dz = m["delta"]
-            rows.append(f"<div><span class='gf-mono'>{k + 1}: {m['d']:.4g} mm</span> <span class='gf-muted'>"
-                        f"(Δx {dx:.3g}, Δy {dy:.3g}, Δz {dz:.3g} mm)</span></div>")
-        rl_list.content = "".join(rows)
+        measure_list(rl_list, [(f"{k + 1}: {vo.measure_label(m)}", vo.measure_label(m, names="xyz"))
+                               for k, m in enumerate(measures)], remove_measure)
 
-    def add_measure(a: list[float], b: list[float]) -> None:
-        measures.append(vo.measure(a, b))
-        del measures[:-10]
-        show_measures()
+    def add_measure(pts: list[list[float]], normal: list[float] | None = None) -> None:
+        m = vo.make_measure(rl_kind.value, pts, normal)
+        if m is None:
+            ui.notify("The three points are on one line: no circle goes through them. Pick them along the arc."
+                      if rl_kind.value == "arc" else "The two points are the same.", type="warning")
+        else:
+            measures.append(m)
+            del measures[:-10]
         push_opts()
+        show_measures()
+
+    def remove_measure(k: int) -> None:
+        # the view first: show_measures deletes the clicked x, and NiceGUI then refuses JavaScript from its handler
+        if 0 <= k < len(measures):
+            del measures[k]
+        push_opts()
+        show_measures()
 
     def pt_text(pt: list[float]) -> str:
         return ", ".join(f"{x:.5g}" for x in pt)
@@ -734,29 +754,46 @@ def view3d(ctx: Ctx) -> None:
             ui.notify("Nothing visible under the pointer.", type="info")
             return
         pt = [float(x) for x in pt]
-        if ruler["a"] is None:
-            ruler["a"] = pt
-            rl_a.value, rl_b.value = pt_text(pt), ""
+        q, nv = a.get("q"), a.get("n")
+        if rl_kind.value == "radius":         # a drag: the centre (p), the edge (q), the view direction (n)
+            if not (isinstance(q, list) and len(q) == 3 and isinstance(nv, list) and len(nv) == 3):
+                return
+            q = [float(x) for x in q]
+            rl_in[0].value, rl_in[1].value = pt_text(pt), pt_text(q)
+            ruler["pts"] = []
+            add_measure([pt, q], [float(x) for x in nv])
+            return
+        pts = ruler["pts"] + [pt]
+        for k, inp in enumerate(rl_in):
+            inp.value = pt_text(pts[k]) if k < len(pts) else ""
+        if len(pts) < vo.RULER_POINTS[rl_kind.value]:
+            ruler["pts"] = pts
             push_opts()
         else:
-            rl_b.value = pt_text(pt)
-            a0, ruler["a"] = ruler["a"], None
-            add_measure(a0, pt)
+            ruler["pts"] = []
+            add_measure(pts)
 
     def measure_typed() -> None:
-        a, b = vo.parse_point(rl_a.value), vo.parse_point(rl_b.value)
-        if a is None or b is None:
-            ui.notify("Type both points as x, y, z in mm.", type="warning")
+        n = vo.RULER_POINTS[rl_kind.value]
+        pts = [vo.parse_point(inp.value) for inp in rl_in[:n]]
+        if any(q is None for q in pts):
+            ui.notify(f"Type {'both' if n == 2 else 'all three'} points as x, y, z in mm.", type="warning")
             return
-        ruler["a"] = None
-        add_measure(a, b)
+        ruler["pts"] = []
+        add_measure(pts)
+
+    def on_kind(e) -> None:
+        rl_rows[2].set_visibility(e.value == "arc")
+        ruler["pts"] = []
+        push_opts()
 
     def clear_measures() -> None:
         measures.clear()
-        ruler["a"] = None
-        rl_a.value = rl_b.value = ""
-        show_measures()
+        ruler["pts"] = []
+        for inp in rl_in:
+            inp.value = ""
         push_opts()
+        show_measures()
 
     def overlay_lines(vol: vo.Volume, tname: str) -> list[dict[str, Any]]:
         lo, hi = vol.lo, vol.hi
@@ -1242,8 +1279,14 @@ def view3d(ctx: Ctx) -> None:
     gas_sw.on_value_change(lambda _: ui.timer(0.01, load, once=True))
     for w in (mode_tg, cm_sel, zero_sw, inv_sw, *shows.values(), min_op, max_op, gamma, dens, if_sw, if_a,
               *(w for c in clips.values() for w in c[:3]), *(w for s in slices.values() for w in s[:2]), sl_a,
-              ccm_sel, vc_keep, vc_a, rl_pick):
+              ccm_sel, vc_keep, vc_a):
         w.on_value_change(push_opts)
+
+    def toggle_pick() -> None:
+        pick_on[0] = not pick_on[0]
+        rl_pick.props("unelevated color=primary" if pick_on[0] else "flat", remove="flat unelevated color")
+        push_opts()
+    rl_pick.on_click(toggle_pick)
     # filters
     draw_contours()
     draw_conds()
@@ -1255,6 +1298,7 @@ def view3d(ctx: Ctx) -> None:
     vc_in.on("blur", vc_sync)
     thr_add.on_click(add_cond)
     thr_apply.on_click(refilter)
+    rl_kind.on_value_change(on_kind)
     rl_add.on_click(measure_typed)
     rl_clear.on_click(clear_measures)
     ui.on("gfv_pick", on_pick)

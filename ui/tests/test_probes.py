@@ -288,13 +288,17 @@ def test_view_helpers():
     assert vp.parse_floats(["1", " 2,5 ", "-3e-2"]) == [1.0, 2.5, -0.03]
     assert vp.parse_floats(["1", ""]) is None and vp.parse_floats(["nan"]) is None and vp.parse_floats(["inf"]) is None
 
-def test_ruler_helpers():
+def test_measure_series():
+    from gpufv_ui.adapter import volume as vo
     from gpufv_ui.web import charts
-    assert charts.ruler_info([[0, 0]], "x", "y", "mm") == ""
-    assert charts.ruler_info([[1.0, 2.0], [4.0, 6.0]], "z", "y", "mm") == "5 mm  (Δz = 3 mm, Δy = 4 mm)"
-    assert charts.ruler_series([], "x", "y", "mm") == []
-    one = charts.ruler_series([[1, 2]], "x", "y", "mm")
-    assert len(one) == 2 and all(s["type"] == "line" for s in one)
-    two = charts.ruler_series([[1, 2], [4, 6], [9, 9]], "x", "y", "mm", dark=True)
-    assert len(two) == 3 and two[2]["data"] == [[2.5, 4.0]] and "5 mm" in two[2]["label"]["formatter"]
-    assert two[0]["data"] == [[1.0, 2.0], [4.0, 6.0]]
+    assert charts.measure_series({}) == []
+    pend = charts.measure_series({"marks": [[1, 2]]})              # a point picked: dots only, no label
+    assert [s["type"] for s in pend] == ["scatter", "scatter"] and pend[1]["data"] == [[1.0, 2.0]]
+    d = charts.measure_series(vo.make_measure("dist", [[1, 2], [4, 6]]), "1: 5 mm", dark=True)
+    assert [s["type"] for s in d] == ["line", "line", "scatter", "scatter", "scatter"]
+    assert d[1]["data"] == [[1.0, 2.0], [4.0, 6.0]] and d[4]["data"] == [[2.5, 4.0]]
+    assert d[4]["label"]["formatter"] == "1: 5 mm"
+    r = charts.measure_series(vo.make_measure("arc", [[1, 0], [0, 1], [-1, 0]]), "2: R 1 mm")
+    rings = [s for s in r if s["type"] == "line"]
+    assert len(rings) == 4 and len(rings[1]["data"]) == 73                 # circle (closed) + radius line, 2 each
+    assert r[-1]["data"][0] == pytest.approx([0.0, 0.0], abs=1e-12)        # label at the centre

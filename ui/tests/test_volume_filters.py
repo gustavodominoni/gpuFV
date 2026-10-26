@@ -109,3 +109,58 @@ def test_parse_point_and_measure():
     assert vo.parse_point("1, 2") is None and vo.parse_point("a, b, c") is None and vo.parse_point(None) is None
     m = vo.measure([0, 0, 0], [3, 4, 12])
     assert m["d"] == pytest.approx(13.0) and m["delta"] == [3.0, 4.0, 12.0]
+
+
+def test_circle_through_three_points():
+    # 2-D: three points of the circle centre (2, -1), radius 0.5
+    c = vo.circle([[2.5, -1.0], [2.0, -0.5], [2.0 + 0.5 * np.cos(4.0), -1.0 + 0.5 * np.sin(4.0)]])
+    assert c["centre"] == pytest.approx([2.0, -1.0]) and c["r"] == pytest.approx(0.5)
+    assert len(c["ring"]) == 73 and all(len(q) == 2 for q in c["ring"])
+    assert c["ring"][0] == pytest.approx(c["ring"][-1])                 # closed
+    # 3-D, in a tilted plane: every ring point is at r from the centre and in the plane of the three points
+    o, e1, e2 = np.array([1.0, 2.0, 3.0]), np.array([1.0, 1.0, 0.0]) / 2 ** 0.5, np.array([0.0, 0.0, 1.0])
+    pts = [o + 0.3 * (np.cos(t) * e1 + np.sin(t) * e2) for t in (0.1, 1.2, 2.9)]
+    c = vo.circle(pts)
+    assert c["centre"] == pytest.approx(o.tolist()) and c["r"] == pytest.approx(0.3)
+    ring = np.array(c["ring"])
+    assert np.allclose(np.linalg.norm(ring - o, axis=1), 0.3)
+    assert np.allclose((ring - o) @ np.cross(e1, e2), 0.0)
+    # no circle: three points on a line, or a point twice
+    assert vo.circle([[0, 0, 0], [1, 1, 1], [2, 2, 2]]) is None
+    assert vo.circle([[0, 0], [1, 0], [1, 0]]) is None
+    assert vo.circle([[0, 0], [1, 0]]) is None
+
+
+def test_make_measure_and_label():
+    d = vo.make_measure("dist", [[0, 0, 0], [3, -4, 0]])
+    assert d["kind"] == "dist" and d["d"] == pytest.approx(5.0) and d["at"] == [1.5, -2.0, 0.0]
+    assert d["lines"] == [[[0.0, 0.0, 0.0], [3.0, -4.0, 0.0]]]
+    assert vo.measure_label(d) == "5 mm"
+    assert vo.measure_label(d, names="xyz") == "5 mm  (Δx 3, Δy 4, Δz 0 mm)"
+    r = vo.make_measure("arc", [[1, 0], [0, 1], [-1, 0]])
+    assert r["r"] == pytest.approx(1.0) and len(r["marks"]) == 4                # the three points + the centre
+    assert r["lines"][1] == [r["centre"], [1.0, 0.0]]                          # centre to the first point
+    assert vo.measure_label(r) == "R 1 mm (Ø 2 mm)"
+    assert vo.make_measure("arc", [[0, 0], [1, 1], [2, 2]]) is None
+    assert vo.make_measure("arc", [[0, 0], [1, 1]]) is None and vo.make_measure("area", [[0, 0]]) is None
+    # radius: the centre and a point on the circle (the drag)
+    c = vo.make_measure("radius", [[2, 1], [2, 1.5]])
+    assert c["r"] == pytest.approx(0.5) and c["centre"] == [2.0, 1.0] and c["marks"] == [[2.0, 1.0], [2.0, 1.5]]
+    assert np.allclose(np.linalg.norm(np.array(c["ring"]) - [2, 1], axis=1), 0.5)
+    assert c["lines"][1] == [[2.0, 1.0], [2.0, 1.5]] and vo.measure_label(c) == "R 0.5 mm (Ø 1 mm)"
+    assert vo.make_measure("radius", [[1, 1], [1, 1]]) is None
+
+
+def test_circle_at_in_3d_plane():
+    # facing the camera: the ring is in the plane normal to the view direction, radius |edge - centre|
+    n = np.array([0.0, 1.0, 1.0]) / 2 ** 0.5
+    c = vo.circle_at([1, 2, 3], [1.4, 2.0, 3.0], n)
+    ring = np.array(c["ring"]) - [1, 2, 3]
+    assert c["r"] == pytest.approx(0.4) and np.allclose(np.linalg.norm(ring, axis=1), 0.4)
+    assert np.allclose(ring @ n, 0.0)
+    # typed (no view direction): the x-y plane, the weld cross-section
+    ring = np.array(vo.circle_at([0, 0, 5], [0, 0.3, 5])["ring"])
+    assert np.allclose(ring[:, 2], 5.0) and np.allclose(np.hypot(ring[:, 0], ring[:, 1]), 0.3)
+    # the edge along the normal: still a circle of that radius in the plane
+    ring = np.array(vo.circle_at([0, 0, 0], [0, 0, 2], [0, 0, 1])["ring"])
+    assert np.allclose(ring[:, 2], 0.0) and np.allclose(np.hypot(ring[:, 0], ring[:, 1]), 2.0)

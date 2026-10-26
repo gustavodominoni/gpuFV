@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -291,3 +292,77 @@ def measure(a: Any, b: Any) -> dict[str, Any]:
     d = np.asarray(b, dtype=np.float64) - np.asarray(a, dtype=np.float64)
     return {"a": [float(x) for x in a], "b": [float(x) for x in b], "d": float(np.linalg.norm(d)),
             "delta": [float(x) for x in d]}
+
+
+RULER_POINTS = {"dist": 2, "radius": 2, "arc": 3}   # the points each kind of ruler measurement takes
+
+
+def circle_at(centre: Any, edge: Any, normal: Any = None, n: int = 72) -> dict[str, Any] | None:
+    """The circle around centre through edge (2-D or 3-D, [mm]), in the plane normal to normal (3-D; default z,
+    the weld cross-section): its radius is |edge - centre|. None when the two points are the same."""
+    c, e = np.asarray(centre, dtype=np.float64), np.asarray(edge, dtype=np.float64)
+    dim = c.size
+    c3, d = np.pad(c, (0, 3 - dim)), np.pad(e - c, (0, 3 - dim))
+    r = float(np.linalg.norm(d))
+    nv = np.asarray(normal if normal is not None and dim == 3 else (0.0, 0.0, 1.0), dtype=np.float64)
+    if r == 0.0 or not np.linalg.norm(nv) > 0:
+        return None
+    nv = nv / np.linalg.norm(nv)
+    e1 = d - (d @ nv) * nv                            # the edge direction within the plane
+    if np.linalg.norm(e1) < 1e-9 * r:                 # edge along the normal: any direction in the plane
+        e1 = np.cross(nv, [1.0, 0.0, 0.0] if abs(nv[0]) < 0.9 else [0.0, 1.0, 0.0])
+    e1 /= np.linalg.norm(e1)
+    e2, th = np.cross(nv, e1), np.linspace(0.0, 2 * np.pi, n + 1)
+    ring = c3 + r * (np.cos(th)[:, None] * e1 + np.sin(th)[:, None] * e2)
+    return {"pts": [c.tolist(), e.tolist()], "centre": c.tolist(), "r": r, "ring": ring[:, :dim].tolist()}
+
+
+def circle(pts: Any, n: int = 72) -> dict[str, Any] | None:
+    """The circle through three points (2-D or 3-D, [mm]): its centre, radius and n + 1 points around it (closed);
+    None when the points are (nearly) on one line."""
+    p = np.asarray(pts, dtype=np.float64)
+    if p.shape not in ((3, 2), (3, 3)):
+        return None
+    dim = p.shape[1]
+    a, b, c = (np.pad(q, (0, 3 - dim)) for q in p)
+    u, v = b - a, c - a
+    w = np.cross(u, v)
+    ww = float(w @ w)
+    if ww <= 1e-12 * float(u @ u) * float(v @ v):     # sin of the angle at a below 1e-6, or two points the same
+        return None
+    o = a + (float(u @ u) * np.cross(v, w) + float(v @ v) * np.cross(w, u)) / (2 * ww)
+    r = float(np.linalg.norm(a - o))
+    e1, th = (a - o) / r, np.linspace(0.0, 2 * np.pi, n + 1)
+    e2 = np.cross(w / np.sqrt(ww), e1)
+    ring = o + r * (np.cos(th)[:, None] * e1 + np.sin(th)[:, None] * e2)
+    return {"pts": p.tolist(), "centre": o[:dim].tolist(), "r": r, "ring": ring[:, :dim].tolist()}
+
+
+def make_measure(kind: str, pts: Any, normal: Any = None) -> dict[str, Any] | None:
+    """A ruler measurement from its picked points (2-D or 3-D, [mm]): 'dist' (two points), 'radius' (the centre
+    and a point on the circle; 3-D: in the plane normal to normal) or 'arc' (three points on an edge or arc: the
+    circle through them). Adds what drawing it needs: 'lines' (polylines), 'marks' (the points to mark) and 'at'
+    (where its label goes). None when the points do not make one (the same point twice, three on a line)."""
+    pts = [[float(x) for x in q] for q in pts]
+    if len(pts) != RULER_POINTS.get(kind, 0):
+        return None
+    if kind == "dist":
+        mid = [(x + y) / 2 for x, y in zip(pts[0], pts[1])]
+        return {**measure(pts[0], pts[1]), "kind": kind, "pts": pts, "lines": [pts], "marks": pts, "at": mid}
+    c = circle_at(pts[0], pts[1], normal) if kind == "radius" else circle(pts)
+    if c is None:
+        return None
+    marks = pts if kind == "radius" else pts + [c["centre"]]
+    return {**c, "kind": kind, "normal": None if normal is None else [float(x) for x in normal],
+            "lines": [c["ring"], [c["centre"], pts[0] if kind == "arc" else pts[1]]], "marks": marks,
+            "at": c["centre"]}
+
+
+def measure_label(m: dict[str, Any], unit: str = "mm", names: Sequence[str] = ()) -> str:
+    """'5 mm' or 'R 0.45 mm (Ø 0.9 mm)'; with the axis names, a distance's components too."""
+    if m.get("kind") in ("radius", "arc"):
+        return f"R {m['r']:.4g} {unit} (Ø {2 * m['r']:.4g} {unit})"
+    s = f"{m['d']:.4g} {unit}"
+    if names:
+        s += "  (" + ", ".join(f"Δ{n} {abs(v):.3g}" for n, v in zip(names, m["delta"])) + f" {unit})"
+    return s

@@ -14,11 +14,13 @@ from nicegui import run, ui
 from ..adapter.fields import (FieldFormatError, field_exists, nearest_index, read_field, scalar_fields_in,
                               slice_plane, structured_grid, time_dirs)
 from ..adapter import derived, timeplot, vectors
+from ..adapter import volume as vo
 from ..adapter.foamdict import FoamDict
 from ..adapter.meltpool import MeltCache, MeltMetrics
 from ..config import expand
 from . import actions, charts
-from .common import DASH, banner, button, code_block, esc, fnum, group, kv, plural, text_input, win_path
+from .common import (DASH, banner, button, code_block, esc, fnum, group, kv, measure_list, plural,
+                     refresh_times_button, text_input, win_path)
 from .context import Ctx
 from ..adapter.views_store import ViewStore
 from .playback import Playback, views_bar
@@ -261,6 +263,10 @@ MODES = {"pan": "Pan / zoom", "select": "Select box"}
 DEPTHS = {"layer": "Slice layer", "range": "Range"}
 HINTS = {"pan": "Wheel: zoom at the cursor · drag: pan · hover: cell value",
          "select": "Drag a rectangle on the slice: the cells whose centres are inside are selected · wheel: zoom"}
+RULER_KINDS = {"dist": "Distance", "radius": "Radius", "arc": "Arc (3 points)"}
+RULER_HINTS = {"dist": "click two points", "radius": "press on the centre and drag to the edge",
+               "arc": "click three points on an edge or arc"}
+RULER_MAX = 20                        # measurements kept (all planes)
 
 
 def _take_brush_js(el_id: int) -> str:
@@ -270,13 +276,36 @@ def _take_brush_js(el_id: int) -> str:
             "brushMode: 'single'}}); else if (n++ < 100) setTimeout(go, 30); }; go(); })()" % el_id)
 
 
-def _ruler_js(el_id: int) -> str:
-    """Reports clicks inside the plot area of the chart (data coordinates of both axes) as the 'gfp_ruler' event."""
+def _ruler_js(el_id: int, drag: bool = False) -> str:
+    """Reports clicks inside the plot area of the chart (data coordinates of both axes) as the 'gfp_ruler' event;
+    drag (the Radius ruler): a press on the centre, a drag drawing the circle live (a round div over the chart: the
+    axes have equal scales) and the release as 'gfp_ruler_drag' {x0, y0 (the centre), x1, y1 (the edge)}."""
     return ("(() => { let n = 0; const go = () => { const e = getElement(%d); const c = e && e.chart; if (!c) { "
-            "if (n++ < 100) setTimeout(go, 30); return; } c.getZr().on('click', ev => { const q = [ev.offsetX, "
-            "ev.offsetY]; if (!c.containPixel('grid', q)) return; const d = c.convertFromPixel({xAxisIndex: 0, "
-            "yAxisIndex: 0}, q); if (d && isFinite(d[0]) && isFinite(d[1]) && typeof emitEvent === 'function') "
-            "emitEvent('gfp_ruler', {el: %d, x: d[0], y: d[1]}); }); }; go(); })()" % (el_id, el_id))
+            "if (n++ < 100) setTimeout(go, 30); return; } const zr = c.getZr(), drag = %s; "
+            "const data = q => { const d = c.convertFromPixel({xAxisIndex: 0, yAxisIndex: 0}, q); "
+            "return d && isFinite(d[0]) && isFinite(d[1]) ? d : null; }; "
+            "const send = (k, a) => { if (typeof emitEvent === 'function') emitEvent(k, Object.assign({el: %d}, a)); }; "
+            "if (!drag) { zr.on('click', ev => { const q = [ev.offsetX, ev.offsetY]; if (!c.containPixel('grid', q)) "
+            "return; const d = data(q); if (d) send('gfp_ruler', {x: d[0], y: d[1]}); }); return; } "
+            "const dom = c.getDom(); if (getComputedStyle(dom).position === 'static') dom.style.position = 'relative'; "
+            "let s = null; "
+            "zr.on('mousedown', ev => { const q = [ev.offsetX, ev.offsetY]; const d = data(q); "
+            "if (!c.containPixel('grid', q) || !d) return; const ring = document.createElement('div'); "
+            "ring.style.cssText = 'position:absolute;pointer-events:none;border:2px solid #fff;border-radius:50%%;"
+            "box-shadow:0 0 0 1.5px rgba(0,0,0,.65), inset 0 0 0 1.5px rgba(0,0,0,.65);z-index:5'; "
+            "const lab = document.createElement('div'); lab.style.cssText = 'position:absolute;pointer-events:none;"
+            "font:11px monospace;padding:1px 5px;background:rgba(0,0,0,.7);color:#fff;border-radius:2px;z-index:6'; "
+            "dom.append(ring, lab); s = {q, d, ring, lab}; }); "
+            "zr.on('mousemove', ev => { if (!s) return; const r = Math.hypot(ev.offsetX - s.q[0], ev.offsetY - s.q[1]); "
+            "Object.assign(s.ring.style, {left: (s.q[0] - r) + 'px', top: (s.q[1] - r) + 'px', width: 2 * r + 'px', "
+            "height: 2 * r + 'px'}); const d = data([ev.offsetX, ev.offsetY]); if (d) { s.lab.textContent = 'R ' + "
+            "Math.hypot(d[0] - s.d[0], d[1] - s.d[1]).toPrecision(4); Object.assign(s.lab.style, {left: (s.q[0] + 6) "
+            "+ 'px', top: (s.q[1] - r - 20) + 'px'}); } }); "
+            "const end = ev => { if (!s) return; const t = s; s = null; t.ring.remove(); t.lab.remove(); "
+            "const d = data([ev.offsetX, ev.offsetY]); if (d && Math.hypot(ev.offsetX - t.q[0], ev.offsetY - t.q[1]) > 3) "
+            "send('gfp_ruler_drag', {x0: t.d[0], y0: t.d[1], x1: d[0], y1: d[1]}); }; "
+            "zr.on('mouseup', end); zr.on('globalout', ev => { if (s) { s.ring.remove(); s.lab.remove(); s = null; } }); "
+            "}; go(); })()" % (el_id, "true" if drag else "false", el_id))
 
 
 def _depth_bar(dom: tuple[float, float], rng: tuple[float, float], pos: float) -> str:
@@ -317,7 +346,7 @@ def preview(ctx: Ctx) -> None:
         tnames = [n for _, n in times]
         if p.get("pv_case") != str(case):
             p.update(pv_case=str(case), pv_time=tnames[-1], pv_field=None, pv_plane="xy", pv_index=None,
-                     pv_sel=None, pv_zoom=None, pv_point=None, pv_ruler=None)
+                     pv_sel=None, pv_zoom=None, pv_point=None, pv_ruler=None, pv_rulers=None)
             if not p.get("pv_lock"):
                 p["pv_range"] = None
         p["pv_cmap"] = colormap_name(p.get("pv_cmap"))          # old names ("Blue (sequential)") still work
@@ -327,6 +356,7 @@ def preview(ctx: Ctx) -> None:
             ui.label("Time [s]")
             t_sel = ui.select(tnames, value=p.get("pv_time") if p.get("pv_time") in tnames else tnames[-1])\
                 .props("dense outlined options-dense").classes("gf-input").style("width:120px")
+            refresh_times_button(case, tnames, [t_sel])
             ui.label("Field")
             f_sel = ui.select([], value=None).props("dense outlined options-dense").classes("gf-input")\
                 .style("width:150px")
@@ -355,9 +385,16 @@ def preview(ctx: Ctx) -> None:
             clear_btn = button("Clear selection", icon="deselect", tip="Remove the selection box")
             hint = ui.label(HINTS[mode_tg.value]).classes("gf-muted").style("font-size:11px")
             ruler_sw = ui.switch("Ruler", value=bool(p.get("pv_ruler_on"))).props("dense")\
-                .tooltip("Measure: click two points on the slice to see their distance (works in either mode)")
-            ruler_clear = button("Clear ruler", icon="straighten", tip="Remove the measured segment")
-            ruler_lbl = ui.label("").classes("gf-mono").style("font-size:11px")
+                .tooltip("Measure on the slice. Distance: click two points. Radius: press on the centre and drag "
+                         "to the edge (the drag measures instead of panning). Arc: click three points on an edge or "
+                         "arc, for the circle through them")
+            ruler_kind = ui.toggle(RULER_KINDS, value=p.get("pv_ruler_kind") if p.get("pv_ruler_kind") in RULER_KINDS
+                                   else "dist")\
+                .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")
+            ruler_clear = button("Clear all", icon="straighten", tip="Remove all measurements on this plane")
+        with ui.row().classes("items-center").style("gap:4px;flex-wrap:wrap") as ruler_row:
+            ruler_box = ui.row().classes("items-center").style("gap:4px;flex-wrap:wrap")
+            ruler_lbl = ui.label("").classes("gf-muted").style("font-size:11px")
         with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
             gl_sw = ui.switch("Arrows", value=bool(p.get("pv_gl"))).props("dense")\
                 .tooltip("Velocity arrows (in-plane components of a vector field) on the slice")
@@ -678,8 +715,21 @@ def preview(ctx: Ctx) -> None:
         sel_out.clear()
         redraw()
 
+    def plane_rulers(pl: str) -> list[tuple[int, dict]]:
+        """(index in pv_rulers, measurement) of the finished measurements on plane pl."""
+        out = []
+        for i, r in enumerate(p.get("pv_rulers") or []):
+            try:
+                m = vo.make_measure(r["kind"], r["pts"]) if r.get("plane") == pl else None
+            except (AttributeError, KeyError, TypeError, ValueError):
+                m = None
+            if m is not None:
+                out.append((i, m))
+        return out
+
     def on_ruler_click(e) -> None:
-        """A click on the slice while the ruler is on (from _ruler_js): the 1st and 2nd point; a 3rd starts over."""
+        """A click on the slice while the ruler is on (from _ruler_js): a point of the measurement being picked;
+        its last point (the 2nd of a distance, the 3rd of a radius) adds it to the list."""
         a = e.args if isinstance(e.args, dict) else {}
         if not p.get("pv_ruler_on") or a.get("el") != last.get("el_id"):
             return
@@ -687,17 +737,56 @@ def preview(ctx: Ctx) -> None:
             pt = [float(a["x"]), float(a["y"])]
         except (KeyError, TypeError, ValueError):
             return
-        cur = p.get("pv_ruler") if (p.get("pv_ruler") or {}).get("plane") == pl_sel.value else None
-        pts = list(cur["pts"]) if cur and len(cur["pts"]) < 2 else []
-        p["pv_ruler"] = {"plane": pl_sel.value, "pts": pts + [pt]}
+        kind, cur = ruler_kind.value, p.get("pv_ruler") or {}
+        if kind == "radius":
+            return                      # a drag (on_ruler_drag)
+        pts = list(cur["pts"]) if cur.get("plane") == pl_sel.value and cur.get("kind") == kind else []
+        pts.append(pt)
+        p["pv_ruler"] = {"plane": pl_sel.value, "kind": kind, "pts": pts}
+        if len(pts) >= vo.RULER_POINTS[kind]:
+            p["pv_ruler"] = None
+            add_ruler(kind, pts)
         redraw()
+
+    def on_ruler_drag(e) -> None:
+        """The Radius ruler's drag on the slice (from _ruler_js): the centre and the point released on."""
+        a = e.args if isinstance(e.args, dict) else {}
+        if not p.get("pv_ruler_on") or a.get("el") != last.get("el_id") or ruler_kind.value != "radius":
+            return
+        try:
+            pts = [[float(a["x0"]), float(a["y0"])], [float(a["x1"]), float(a["y1"])]]
+        except (KeyError, TypeError, ValueError):
+            return
+        add_ruler("radius", pts)
+        redraw()
+
+    def add_ruler(kind: str, pts: list[list[float]]) -> None:
+        if vo.make_measure(kind, pts) is None:
+            ui.notify("The three points are on one line: no circle goes through them. Pick them along the arc.",
+                      type="warning")
+            return
+        p["pv_rulers"] = (list(p.get("pv_rulers") or []) + [{"plane": pl_sel.value, "kind": kind,
+                                                              "pts": pts}])[-RULER_MAX:]
 
     def on_ruler_switch(e) -> None:
         p["pv_ruler_on"] = bool(e.value)
         redraw()
 
+    def on_ruler_kind(e) -> None:
+        p["pv_ruler_kind"], p["pv_ruler"] = e.value, None
+        redraw()
+
+    def remove_ruler(i: int) -> None:
+        rl = list(p.get("pv_rulers") or [])
+        if 0 <= i < len(rl):
+            del rl[i]
+        p["pv_rulers"] = rl
+        redraw()
+
     def clear_ruler() -> None:
         p["pv_ruler"] = None
+        p["pv_rulers"] = [r for r in p.get("pv_rulers") or [] if not isinstance(r, dict)
+                          or r.get("plane") != pl_sel.value]
         redraw()
 
     def reset_zoom() -> None:
@@ -894,10 +983,26 @@ def preview(ctx: Ctx) -> None:
                                       field=field, grid_px=(gw, gh), x_edges=list(he), y_edges=list(ve), zoom=zoom,
                                       select=select, outline=outline, outline_solid=solid, marker=marker,
                                       marker_solid=marker_solid, beam=pl != "xy")
-        rl = p.get("pv_ruler") if (p.get("pv_ruler") or {}).get("plane") == pl else None
-        ruler_lbl.text = charts.ruler_info(rl["pts"], hname, vname, unit) if rl else ""
-        if rl:
-            opts["series"].extend(charts.ruler_series(rl["pts"], hname, vname, unit, ctx.dark))
+        shown = plane_rulers(pl)
+        rows = []
+        for k, (_, m) in enumerate(shown):
+            opts["series"].extend(charts.measure_series(m, f"{k + 1}: {vo.measure_label(m, unit)}", ctx.dark))
+            rows.append((f"{k + 1}: {vo.measure_label(m, unit)}", vo.measure_label(m, unit, (hname, vname))))
+        measure_list(ruler_box, rows, lambda k: remove_ruler(shown[k][0]))
+        cur = p.get("pv_ruler") or {}
+        pend = (cur.get("pts") or []) if cur.get("plane") == pl and cur.get("kind") == ruler_kind.value else []
+        if pend:
+            opts["series"].extend(charts.measure_series({"marks": pend}, "", ctx.dark))
+        need = vo.RULER_POINTS.get(ruler_kind.value, 2) - len(pend)
+        ruler_lbl.text = ("" if not p.get("pv_ruler_on") else
+                          f"{need} more point{'s' if need != 1 else ''}" if pend else
+                          RULER_HINTS.get(ruler_kind.value, ""))
+        drag = bool(p.get("pv_ruler_on")) and ruler_kind.value == "radius"
+        if drag:                        # the drag measures: no panning (or brushing) meanwhile
+            for dz in opts.get("dataZoom") or []:
+                if dz.get("type") == "inside":
+                    dz["moveOnMouseMove"] = False
+        ruler_row.set_visibility(bool(rows) or bool(p.get("pv_ruler_on")))
         gl_note.text = ""
         p.update(pv_gl=bool(gl_sw.value), pv_gl_vec=gl_vec.value, pv_gl_phase=gl_phase.value,
                  pv_gl_stride=int(gl_stride.value) if gl_stride.value else None, pv_gl_scale=float(gl_scale.value))
@@ -945,10 +1050,10 @@ def preview(ctx: Ctx) -> None:
             ec.on("chart:datazoom", on_zoom, ["batch", "start", "end", "dataZoomId"], throttle=0.2)
             ec.on("chart:brushEnd", on_brush, ["areas"])
             ec.on("chart:click", on_click, ["value", "seriesIndex"])
-        if select:
+        if select and not drag:
             ec.client.run_javascript(_take_brush_js(ec.id))
         if p.get("pv_ruler_on"):
-            ec.client.run_javascript(_ruler_js(ec.id))
+            ec.client.run_javascript(_ruler_js(ec.id, drag))
         last["el_id"] = ec.id
         if pb[0] is not None:
             pb[0].on_chart(view_state())
@@ -1060,8 +1165,10 @@ def preview(ctx: Ctx) -> None:
     zoom_btn.on_click(reset_zoom)
     clear_btn.on_click(clear_sel)
     ruler_sw.on_value_change(on_ruler_switch)
+    ruler_kind.on_value_change(on_ruler_kind)
     ruler_clear.on_click(clear_ruler)
     ui.on("gfp_ruler", on_ruler_click)
+    ui.on("gfp_ruler_drag", on_ruler_drag)
     apply_sel_btn.on_click(apply_bounds)
     for a in "xyz":
         lo_in[a].on("keydown.enter", apply_bounds)
