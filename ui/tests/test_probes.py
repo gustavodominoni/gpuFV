@@ -296,9 +296,20 @@ def test_measure_series():
     assert [s["type"] for s in pend] == ["scatter", "scatter"] and pend[1]["data"] == [[1.0, 2.0]]
     d = charts.measure_series(vo.make_measure("dist", [[1, 2], [4, 6]]), "1: 5 mm", dark=True)
     assert [s["type"] for s in d] == ["line", "line", "scatter", "scatter", "scatter"]
-    assert d[1]["data"] == [[1.0, 2.0], [4.0, 6.0]] and d[4]["data"] == [[2.5, 4.0]]
-    assert d[4]["label"]["formatter"] == "1: 5 mm"
+    assert d[1]["data"] == [[1.0, 2.0], [4.0, 6.0]] and d[4]["data"][0]["value"] == [2.5, 4.0]
+    assert d[4]["data"][0]["label"]["formatter"] == "1: 5 mm"
+    both = charts.measure_labels([([0, 0], "1: R 0.3 mm"), ([0.1, 0], "2: R 0.35 mm")])
+    assert len(both) == 1 and [q["label"]["formatter"] for q in both[0]["data"]] == ["1: R 0.3 mm", "2: R 0.35 mm"]
+    assert charts.measure_labels([]) == []
+    # two concentric radii dragged the same way: labels 3 px apart at 100 px/mm, the 2nd moves up a line;
+    # one far away stays; a 3rd on the same spot goes up two lines
+    items = [([0.3, 1.0], "1: R 0.3 mm (Ø 0.6 mm)"), ([0.33, 1.0], "2: R 0.33 mm (Ø 0.66 mm)"),
+             ([3.0, 1.0], "3: R 3 mm (Ø 6 mm)"), ([0.31, 1.0], "4: R 0.31 mm (Ø 0.62 mm)")]
+    dy = charts.label_offsets(items, 100.0)
+    assert dy[0] == 0 and dy[1] == charts.LABEL_H_PX + 2 and dy[2] == 0 and dy[3] == 2 * (charts.LABEL_H_PX + 2)
+    lab = charts.measure_labels(items, px_per_unit=100.0)[0]["data"]
+    assert [q["label"]["offset"] for q in lab] == [[0, -d] for d in dy]
     r = charts.measure_series(vo.make_measure("arc", [[1, 0], [0, 1], [-1, 0]]), "2: R 1 mm")
     rings = [s for s in r if s["type"] == "line"]
     assert len(rings) == 4 and len(rings[1]["data"]) == 73                 # circle (closed) + radius line, 2 each
-    assert r[-1]["data"][0] == pytest.approx([0.0, 0.0], abs=1e-12)        # label at the centre
+    assert r[-1]["data"][0]["value"] == [1.0, 0.0]         # label on the circle (concentric ones apart)

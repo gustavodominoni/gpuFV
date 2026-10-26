@@ -579,7 +579,6 @@ def measure_series(m: dict[str, Any], label: str = "", dark: bool = False) -> li
     """Series for one ruler measurement on a slice (adapter.volume.make_measure in the plane's two axes): its
     'lines' white on a dark halo, its 'marks' as dots and the label at 'at'. A measurement still being picked is
     only {'marks': [...]}."""
-    c = chrome(dark)
     out: list[dict[str, Any]] = []
     base = {"name": "ruler", "silent": True, "z": 8, "animation": False, "clip": False, "tooltip": {"show": False}}
     for line in m.get("lines") or []:
@@ -591,9 +590,42 @@ def measure_series(m: dict[str, Any], label: str = "", dark: bool = False) -> li
         for size, color in ((11, HALO), (7, HILITE)):
             out.append({**base, "type": "scatter", "data": marks, "symbolSize": size, "itemStyle": {"color": color}})
     if label and m.get("at") is not None:
-        out.append({**base, "type": "scatter", "data": [[float(m["at"][0]), float(m["at"][1])]], "symbolSize": 1,
-                    "z": 9, "label": {"show": True, "formatter": label, "position": "top", "distance": 8,
-                                      "color": c["ink"], "fontSize": 11, "fontFamily": MONO, "padding": [3, 6],
-                                      "backgroundColor": c["tooltip_bg"], "borderColor": c["tooltip_border"],
-                                      "borderWidth": 1}})
+        out += measure_labels([(m["at"], label)], dark)
     return out
+
+
+LABEL_CHAR_PX, LABEL_H_PX = 6.7, 19        # the ruler labels' size (11 px monospace, padding and border)
+
+
+def label_offsets(items: Sequence[tuple[Sequence[float], str]], px_per_unit: float,
+                  invert_y: bool = False) -> list[float]:
+    """Upward pixel shifts that keep the ruler labels (where, text) apart, in order: a label whose box would cover
+    one placed before moves up a line at a time. px_per_unit: the chart's scale (the same on both axes; zooming in
+    only spreads the labels further)."""
+    placed: list[tuple[float, float, float]] = []
+    out = []
+    for at, text in items:
+        x, y = at[0] * px_per_unit, (at[1] if invert_y else -at[1]) * px_per_unit      # screen y points down
+        w, dy = len(text) * LABEL_CHAR_PX + 14, 0.0
+        while any(abs(x - px) < (w + pw) / 2 and abs(y - dy - py) < LABEL_H_PX for px, py, pw in placed):
+            dy += LABEL_H_PX + 2
+        placed.append((x, y - dy, w))
+        out.append(dy)
+    return out
+
+
+def measure_labels(items: Sequence[tuple[Sequence[float], str]], dark: bool = False,
+                   px_per_unit: float | None = None, invert_y: bool = False) -> list[dict[str, Any]]:
+    """One series with the labels of all the ruler's measurements, (where, text) each; with the chart's scale,
+    labels that would overlap are moved up (label_offsets: ECharts' own shifting did not separate them)."""
+    if not items:
+        return []
+    c = chrome(dark)
+    dys = label_offsets(items, px_per_unit, invert_y) if px_per_unit else [0.0] * len(items)
+    return [{"name": "ruler", "type": "scatter", "silent": True, "z": 9, "animation": False, "clip": False,
+             "tooltip": {"show": False}, "symbolSize": 1,
+             "data": [{"value": [float(at[0]), float(at[1])], "label": {"formatter": text, "offset": [0, -dy]}}
+                      for (at, text), dy in zip(items, dys)],
+             "label": {"show": True, "position": "top", "distance": 8, "color": c["ink"], "fontSize": 11,
+                       "fontFamily": MONO, "padding": [3, 6], "backgroundColor": c["tooltip_bg"],
+                       "borderColor": c["tooltip_border"], "borderWidth": 1}}]

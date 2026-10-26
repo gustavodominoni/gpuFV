@@ -148,6 +148,9 @@ def test_make_measure_and_label():
     assert c["r"] == pytest.approx(0.5) and c["centre"] == [2.0, 1.0] and c["marks"] == [[2.0, 1.0], [2.0, 1.5]]
     assert np.allclose(np.linalg.norm(np.array(c["ring"]) - [2, 1], axis=1), 0.5)
     assert c["lines"][1] == [[2.0, 1.0], [2.0, 1.5]] and vo.measure_label(c) == "R 0.5 mm (Ø 1 mm)"
+    # the label sits where the drag ended, on the circle: two circles around one centre keep theirs apart
+    c2 = vo.make_measure("radius", [[2, 1], [2, 1.8]])
+    assert c["at"] == [2.0, 1.5] and c2["at"] == [2.0, 1.8] and r["at"] == [1.0, 0.0]
     assert vo.make_measure("radius", [[1, 1], [1, 1]]) is None
 
 

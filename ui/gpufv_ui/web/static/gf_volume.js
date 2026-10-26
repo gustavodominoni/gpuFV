@@ -773,6 +773,7 @@ void main() {
         gl.disableVertexAttribArray(al);
       }
       while (this.labels.length > rs.length) this.labels.pop().remove();
+      const placed = [];                   // label boxes so far: a label that would overlap one moves down
       rs.forEach((r, k) => {
         let el = this.labels[k];
         if (!el) {
@@ -785,8 +786,14 @@ void main() {
         const c = xf(VP, [...this.toWorld(r.at), 1]);
         el.textContent = r.label;
         el.style.display = c[3] > 0 ? "block" : "none";
-        el.style.left = ((c[0] / c[3]) * 0.5 + 0.5) * cv.clientWidth + "px";
-        el.style.top = (0.5 - (c[1] / c[3]) * 0.5) * cv.clientHeight + "px";
+        if (c[3] <= 0) return;
+        const x = ((c[0] / c[3]) * 0.5 + 0.5) * cv.clientWidth, w = el.offsetWidth, h = el.offsetHeight;
+        let y = (0.5 - (c[1] / c[3]) * 0.5) * cv.clientHeight;
+        const hit = y0 => placed.some(b => Math.abs(b.x - x) < (b.w + w) / 2 && Math.abs(b.y - y0) < (b.h + h) / 2 + 1);
+        for (let n = 0; n < rs.length && hit(y); n++) y += h + 2;
+        placed.push({ x, y, w, h });
+        el.style.left = x + "px";
+        el.style.top = y + "px";
       });
     }
     png(name) {

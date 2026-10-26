@@ -353,9 +353,9 @@ def make_measure(kind: str, pts: Any, normal: Any = None) -> dict[str, Any] | No
     if c is None:
         return None
     marks = pts if kind == "radius" else pts + [c["centre"]]
-    return {**c, "kind": kind, "normal": None if normal is None else [float(x) for x in normal],
-            "lines": [c["ring"], [c["centre"], pts[0] if kind == "arc" else pts[1]]], "marks": marks,
-            "at": c["centre"]}
+    edge = pts[0] if kind == "arc" else pts[1]       # the end of the radius line, on the circle: its label there
+    return {**c, "kind": kind, "normal": None if normal is None else [float(x) for x in normal],    # (concentric
+            "lines": [c["ring"], [c["centre"], edge]], "marks": marks, "at": edge}          # circles: apart)
 
 
 def measure_label(m: dict[str, Any], unit: str = "mm", names: Sequence[str] = ()) -> str:

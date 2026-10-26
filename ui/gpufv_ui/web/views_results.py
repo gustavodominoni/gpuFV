@@ -986,8 +986,10 @@ def preview(ctx: Ctx) -> None:
         shown = plane_rulers(pl)
         rows = []
         for k, (_, m) in enumerate(shown):
-            opts["series"].extend(charts.measure_series(m, f"{k + 1}: {vo.measure_label(m, unit)}", ctx.dark))
+            opts["series"].extend(charts.measure_series(m, "", ctx.dark))
             rows.append((f"{k + 1}: {vo.measure_label(m, unit)}", vo.measure_label(m, unit, (hname, vname))))
+        opts["series"].extend(charts.measure_labels([(m["at"], rows[k][0]) for k, (_, m) in enumerate(shown)],
+                                                    ctx.dark, gw / lh, invert))
         measure_list(ruler_box, rows, lambda k: remove_ruler(shown[k][0]))
         cur = p.get("pv_ruler") or {}
         pend = (cur.get("pts") or []) if cur.get("plane") == pl and cur.get("kind") == ruler_kind.value else []
