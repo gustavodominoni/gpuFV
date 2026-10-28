@@ -1084,7 +1084,7 @@ class Page:
             cool_tip = ""
             if cooled is not None:
                 cool_tip = (f"cooling mode is on for this case: Δt {co.fmt(cool.settings.max_delta_t)} s from about "
-                            f"t = {cooled[1] * 1e3:.4g} ms (laser off + expected solidification), "
+                            f"t = {cooled[1] * 1e3:.4g} ms (expected switch: solidification or the set time after laser off), "
                             f"{co.restarts(cool.settings)} restart(s) of ≈ {co.RESTART_SECONDS:.0f} s")
                 rows.append(("Steps with cooling mode", f"≈ {cooled[0]:,.0f} ({cooled[0] / steps:.0%})", cool_tip))
             if est.s_per_step:

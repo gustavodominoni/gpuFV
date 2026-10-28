@@ -314,7 +314,7 @@ def build(ctx: Ctx, case: Path, *, all_times: bool = False, with_exp: bool = Tru
         parts.append(f"<h2>Cooling mode</h2><p>{'Enabled' if cool.enabled else 'Disabled'}; phase "
                      f"{esc(co.PHASES.get(cool.phase, cool.phase) or '–')}; laser off at "
                      f"{esc(co.fmt(cool.t_off) if cool.t_off is not None else '–')} s"
-                     + (f"; solid from {cool.solid_since:.6g} s" if cool.solid_since is not None else "") + ".</p>"
+                     + (f"; time step switched at {cool.solid_since:.6g} s" if cool.solid_since is not None else "") + ".</p>"
                      + ("<table><tr><th class='num'>t [s]</th><th>Action</th><th>Step</th><th>controlDict</th>"
                         f"<th>Reason</th></tr>{''.join(rows)}</table>" if rows else ""))
 

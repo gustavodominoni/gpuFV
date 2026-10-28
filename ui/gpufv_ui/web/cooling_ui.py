@@ -27,14 +27,25 @@ def summary_rows(case: Path, cfg: Config, st: co.State, lo: co.LaserOff) -> list
                                     else f"{DASH} ({lo.rule})")]
     if lo.t_off is None:
         return rows
-    solid = ("No molten metal cells (alpha.phase1 > 0.5 and epsilon1 > 0.5)"
-             + (f" and at most {s.eps_max_iterations} ε-loop iterations per step over the last {s.eps_steps} steps"
-                if s.eps_check else ""))
+    ts_a, ts_b = co.solidus_values(case)
+    margin = f" − {s.solid_margin_K:g} K" if s.solid_margin_K else ""
+    if ts_a is None:
+        solid = "No molten metal cells (alpha.phase1 > 0.5 and epsilon1 > 0.5): no Tsolidus in physicalProperties.phase1"
+    else:
+        ts = f"Tsolidus {ts_a:g} K" + (f" (metal B: {ts_b:g} K)" if ts_b is not None else "")
+        solid = f"Peak temperature of the metal cells (alpha.phase1 > 0.5) below {ts}{margin}"
+    solid += (f", and at most {s.eps_max_iterations} ε-loop iterations per step over the last {s.eps_steps} steps"
+              if s.eps_check else "")
     rows.append(("Solidification criterion", solid))
+    if s.after_laser_off_s is not None:
+        rows.append(("Time-step switch", f"At solidification or at t = {lo.t_off + s.after_laser_off_s:.4g} s "
+                                         f"(laser off + {co.fmt(s.after_laser_off_s)} s), whichever comes first"))
+    else:
+        rows.append(("Time-step switch", "At solidification"))
     rows.append(("Action", f"Stop, set maxDeltaT = {co.fmt(s.max_delta_t)} s, resume"))
     done = [f"peak metal temperature below {s.peak_T:g} K"] if s.peak_T is not None else []
     if s.after_solid_s is not None:
-        done.append(f"{co.fmt(s.after_solid_s)} s after solidification")
+        done.append(f"{co.fmt(s.after_solid_s)} s after the time-step switch")
     if s.coarse_write is not None:
         try:
             end = co.controldict(case).get_float("endTime")
@@ -61,7 +72,7 @@ def summary_rows(case: Path, cfg: Config, st: co.State, lo: co.LaserOff) -> list
         secs = f"≈ {fdur(sv.seconds)} saved" if sv.seconds else "time per step not yet measured"
         writes = (f"; writes {sv.writes_before:,.0f} → {sv.writes_after:,.0f}"
                   if sv.writes_before and sv.writes_after is not None else "")
-        rows.append(("Estimated saving", f"From the expected solidification at t ≈ {sv.t_switch:.4g} s to endTime: "
+        rows.append(("Estimated saving", f"From the expected switch at t ≈ {sv.t_switch:.4g} s to endTime: "
                                          f"{steps} at the Δt limit ({secs}){writes}. Indicative only: the Courant "
                                          f"limit may keep Δt below maxDeltaT."))
     return rows
@@ -78,17 +89,22 @@ def settings_form(s: co.Settings) -> Callable[[], co.Settings]:
         return i
 
     with ui.element("div").classes("gf-form"):
-        mdt = num_in("maxDeltaT after solidification", s.max_delta_t, "s",
-                     "controlDict maxDeltaT applied once the metal has solidified")
+        mdt = num_in("maxDeltaT after the switch", s.max_delta_t, "s",
+                     "controlDict maxDeltaT applied once the metal has solidified or the time below has passed")
+        alo = num_in("Activate after laser off +", s.after_laser_off_s, "s",
+                     "Switch the time step this long after the laser goes off even if the metal is not solid yet "
+                     "(whichever comes first). Leave empty to wait for solidification only")
+        mg = num_in("Solidus margin", s.solid_margin_K, "K",
+                    "Solid: peak temperature of the metal cells below Tsolidus minus this")
         ui.label("ε-loop convergence").classes("lbl")
-        eps_cb = ui.checkbox("Required for solidification", value=s.eps_check).props("dense")
+        eps_cb = ui.checkbox("Also required for solidification", value=s.eps_check).props("dense")
         ui.label("").classes("unit")
         ui.label("").classes("orig")
         n_in = num_in("Steps evaluated", s.eps_steps, "steps", "Taken from gpuFV's step events (events.jsonl)")
         it_in = num_in("Max. ε iterations per step", s.eps_max_iterations, "iterations",
                        "ε-loop iterations allowed per time step")
         pk = num_in("Peak metal temperature threshold", s.peak_T, "K", "Leave empty to disable")
-        aft = num_in("Alternative: time after solidification", s.after_solid_s, "s", "Leave empty to disable")
+        aft = num_in("Alternative: time after the switch", s.after_solid_s, "s", "Leave empty to disable")
         cw = num_in("Coarse writeInterval", s.coarse_write, "s",
                     "Leave empty to keep the current write interval; adjusted so that endTime remains a write time")
         ui.label("Combined restart").classes("lbl")
@@ -105,13 +121,23 @@ def settings_form(s: co.Settings) -> Callable[[], co.Settings]:
             raise ValueError(f"{v}: must be greater than 0")
         return x
 
+    def opt0(i: ui.input) -> float | None:
+        v = (i.value or "").strip()
+        if not v:
+            return None
+        x = float(v)
+        if x < 0:
+            raise ValueError(f"{v}: must not be negative")
+        return x
+
     def read() -> co.Settings:
         m = opt(mdt)
         if m is None:
-            raise ValueError("maxDeltaT after solidification is required")
+            raise ValueError("maxDeltaT after the switch is required")
         return co.Settings(max_delta_t=m, eps_check=bool(eps_cb.value), eps_steps=int(opt(n_in) or 0),
-                           eps_max_iterations=int(float(it_in.value or 0)), peak_T=opt(pk), after_solid_s=opt(aft),
-                           coarse_write=opt(cw), combine=bool(comb.value))
+                           eps_max_iterations=int(float(it_in.value or 0)), peak_T=opt(pk), after_solid_s=opt0(aft),
+                           coarse_write=opt(cw), combine=bool(comb.value), after_laser_off_s=opt0(alo),
+                           solid_margin_K=opt0(mg) or 0.0)
     return read
 
 
@@ -120,8 +146,9 @@ def cooling_group(case: Path, cfg: Config, running: bool, readonly: str, log: Ca
     lo = co.laser_off_case(case)
     st = co.load(case) or co.State()
     st.set_laser(lo)
-    ui.label("Optional, per run. Once the laser is off and the melt pool has solidified, the run is stopped, "
-             "maxDeltaT is increased and the run is resumed; later the write interval is coarsened the same way. "
+    ui.label("Optional, per run. Once the laser is off and the melt pool has solidified, or a set time after the "
+             "laser goes off (whichever comes first), the run is stopped, maxDeltaT is increased and the run is "
+             "resumed; later the write interval is coarsened the same way. "
              "The UI server does this even with no browser open. Every action is logged in log.run and Messages, "
              "and controlDict is backed up before each change.").classes("gf-note")
     kv(summary_rows(case, cfg, st, lo))

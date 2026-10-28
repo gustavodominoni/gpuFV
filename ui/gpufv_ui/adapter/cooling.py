@@ -1,7 +1,9 @@
 """Cooling mode (opt-in per run): once the beam is off and the metal has
-solidified, the run is stopped, maxDeltaT is raised and the run resumed;
-once the important part is over (metal peak T below a threshold, or a set
-time after solidification) writeInterval is made coarse the same way.
+solidified (peak T of the metal cells below TSolidus), or a set time after
+the beam went off, whichever comes first, the run is stopped, maxDeltaT is
+raised and the run resumed; once the important part is over (metal peak T
+below a threshold, or a set time after that switch) writeInterval is made
+coarse the same way.
 
 This module is the pure part (unit-tested without a solver): the settings,
 when the laser goes off, the phase of one written time, the controlDict
@@ -33,6 +35,7 @@ import numpy as np
 from .events import StepEvent
 from .fields import field_exists, read_field, structured_grid, time_dirs
 from .foamdict import FoamDict
+from .selection import metal_temperatures
 
 SCHEMA = "gpufv.ui.cooling/1"
 STATE_FILE = "cooling.json"
@@ -47,7 +50,7 @@ PHASES = {
     "off": "No cooling phase",
     "laser_on": "Laser on",
     "liquid": "Laser off, melt pool liquid",
-    "solid": "Solidified, increased time step",
+    "solid": "Increased time step",
     "cooling": "Cooling, coarse write interval",
     "finished": "Finished",
     "failed": "Failed",
@@ -69,14 +72,16 @@ def fmt(v: float) -> str:
 
 @dataclass
 class Settings:
-    max_delta_t: float = 2e-6            # maxDeltaT once solid [s]
-    eps_check: bool = True               # solid also needs quiet epsilon loops ...
+    max_delta_t: float = 2e-6            # maxDeltaT once switched [s]
+    eps_check: bool = False              # solid also needs quiet epsilon loops (opt-in) ...
     eps_steps: int = 50                  # ... over the last N steps ...
     eps_max_iterations: int = 2          # ... with at most this many iterations each
     peak_T: float | None = 800.0         # important part done: metal peak T below [K] (None: not used)
-    after_solid_s: float | None = None   # ... or this long after solidification [s] (None: not used)
+    after_solid_s: float | None = None   # ... or this long after the switch [s] (None: not used)
     coarse_write: float | None = 0.05    # writeInterval then [s] (None: writes unchanged)
     combine: bool = True                 # both due at the same write: one restart
+    after_laser_off_s: float | None = 0.05   # switch this long after laser off even if not solid [s] (None: not used)
+    solid_margin_K: float = 0.0          # solid: metal peak T below TSolidus minus this [K]
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -99,6 +104,12 @@ class Settings:
             elif f.name == "max_delta_t":
                 if _num(v) is not None and v > 0:
                     s.max_delta_t = float(v)
+            elif f.name == "solid_margin_K":
+                if _num(v) is not None and v >= 0:
+                    s.solid_margin_K = float(v)
+            elif f.name in ("after_laser_off_s", "after_solid_s"):     # 0 is allowed: at once
+                if v is None or (_num(v) is not None and v >= 0):
+                    setattr(s, f.name, None if v is None else float(v))
             elif v is None or (_num(v) is not None and v > 0):
                 setattr(s, f.name, None if v is None else float(v))
         return s
@@ -194,10 +205,12 @@ def laser_off_case(case: Path) -> LaserOff:
 class Check:
     time: float
     time_name: str
-    molten_cells: int = 0
+    molten_cells: int = 0                # epsilon1 > 0.5 in metal cells: shown, not the test (see liquid_cells)
     metal_peak_T: float | None = None
     pool_length_mm: float | None = None
     error: str = ""
+    solidus: float | None = None         # TSolidus of the metal (the lower one with metal B)
+    liquid_cells: int | None = None      # metal cells at or above TSolidus - margin (None: no TSolidus)
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -213,10 +226,27 @@ def classify(alpha: np.ndarray, eps: np.ndarray, T: np.ndarray, metal_threshold:
     return int(molten.sum()), peak, molten
 
 
-def check_time(case: Path, time_name: str, mp: dict[str, Any] | None = None) -> Check:
-    """Molten cells (metal: alpha.phase1 > 0.5, molten: epsilon1 > 0.5) and the
-    metal's peak T of one written time; the pool length when the mesh is a
-    structured block (for the ETA)."""
+def liquid_count(alpha: np.ndarray, T: np.ndarray, below: float | np.ndarray, metal_threshold: float = 0.5) -> int:
+    """Metal cells (alpha > metal_threshold) whose T is not below `below`
+    (TSolidus - margin, per cell with two metals). Not epsilon1: it stays
+    near 1 in the part-gas surface cells of the solid bead."""
+    alpha, T, below = np.broadcast_arrays(np.asarray(alpha, float), np.asarray(T, float), np.asarray(below, float))
+    return int(((alpha > metal_threshold) & (T >= below)).sum())
+
+
+def solidus_values(case: Path) -> tuple[float | None, float | None]:
+    """TSolidus of metal A (physicalProperties.phase1) and of metal B (None without it)."""
+    return (metal_temperatures(case).get("Tsolidus"),
+            metal_temperatures(case, "constant/physicalProperties.metalB").get("Tsolidus"))
+
+
+def check_time(case: Path, time_name: str, mp: dict[str, Any] | None = None, margin: float = 0.0) -> Check:
+    """Metal cells (alpha.phase1 > 0.5) at or above TSolidus - margin and the
+    metal's peak T of one written time, the molten count (epsilon1 > 0.5) for
+    information, and the pool length when the mesh is a structured block (for
+    the ETA). With metal B, a cell where alpha.metalB is most of the metal
+    uses metal B's TSolidus (the lower of the two when alpha.metalB is not
+    written)."""
     mp = mp or {}
     d = case / time_name
     c = Check(float(time_name), time_name)
@@ -227,8 +257,21 @@ def check_time(case: Path, time_name: str, mp: dict[str, Any] | None = None) -> 
     except (OSError, ValueError) as e:
         c.error = f"{type(e).__name__}: {e}"
         return c
-    c.molten_cells, c.metal_peak_T, molten = classify(alpha, eps, T, float(mp.get("metal_threshold", 0.5)),
-                                                      float(mp.get("molten_threshold", 0.5)))
+    metal_thr = float(mp.get("metal_threshold", 0.5))
+    c.molten_cells, c.metal_peak_T, molten = classify(alpha, eps, T, metal_thr, float(mp.get("molten_threshold", 0.5)))
+    ts_a, ts_b = solidus_values(case)
+    if ts_a is not None:
+        ts: float | np.ndarray = ts_a
+        if ts_b is not None:
+            c.solidus = min(ts_a, ts_b)
+            try:
+                b = read_field(d / mp.get("metal_b_field", "alpha.metalB")).scalar()
+                ts = np.where(np.asarray(b, float) > 0.5 * np.asarray(alpha, float), ts_b, ts_a)
+            except (OSError, ValueError):
+                ts = c.solidus
+        else:
+            c.solidus = ts_a
+        c.liquid_cells = liquid_count(alpha, T, np.asarray(ts) - margin, metal_thr)
     if c.molten_cells:
         g = structured_grid(case)
         if g is not None and g.n_cells == molten.size and g.source != "indices":
@@ -259,26 +302,61 @@ def coarse_due(s: Settings, c: Check, solid_since: float | None) -> tuple[bool, 
     if s.peak_T is not None and c.metal_peak_T is not None and c.metal_peak_T < s.peak_T:
         return True, f"metal peak T {c.metal_peak_T:.0f} K < {s.peak_T:g} K"
     if s.after_solid_s is not None and solid_since is not None and c.time >= solid_since + s.after_solid_s - 1e-12:
-        return True, f"{fmt(c.time - solid_since)} s after solidification (>= {fmt(s.after_solid_s)} s)"
+        return True, f"{fmt(c.time - solid_since)} s after the time-step switch (>= {fmt(s.after_solid_s)} s)"
     return False, ""
+
+
+def is_solid(c: Check, eps_ok: bool) -> bool:
+    """No metal cell at or above TSolidus - margin (no molten cell when the
+    case gives no TSolidus), and quiet epsilon loops when that is checked."""
+    cold = c.liquid_cells == 0 if c.liquid_cells is not None else c.molten_cells == 0
+    return cold and eps_ok
+
+
+def timed_switch(s: Settings, lo: LaserOff, c: Check) -> str:
+    """The reason when the set time after laser off has passed at c, else ''."""
+    if s.after_laser_off_s is None or lo.t_off is None or c.time < lo.t_off + s.after_laser_off_s - 1e-12:
+        return ""
+    return f"{fmt(s.after_laser_off_s)} s after laser off (t_off {lo.t_off:.4g} s)"
+
+
+def _below(s: Settings, c: Check) -> str:
+    return f"{c.solidus - s.solid_margin_K:g} K (TSolidus{f' - {s.solid_margin_K:g} K' if s.solid_margin_K else ''})"
+
+
+def _liquid_why(s: Settings, c: Check, eps_ok: bool) -> str:
+    info = f"{c.molten_cells} metal cells with epsilon1 > 0.5"
+    if c.liquid_cells is None:
+        return f"{c.molten_cells} molten cells (no TSolidus found)" if c.molten_cells else "epsilon loops not quiet yet"
+    if c.liquid_cells:
+        peak = f"metal peak T {c.metal_peak_T:.0f} K" if c.metal_peak_T is not None else "metal T"
+        return f"{peak} >= {_below(s, c)} in {c.liquid_cells} cells; {info}"
+    return f"epsilon loops not quiet yet; {info}" if not eps_ok else info
 
 
 def decide(s: Settings, lo: LaserOff, c: Check, eps_ok: bool, applied: set[str],
            solid_since: float | None) -> tuple[str, list[str], str]:
     """(phase, actions due, reason) for one written time; actions are
-    'speedup' (maxDeltaT) and 'coarse' (writeInterval)."""
+    'speedup' (maxDeltaT) and 'coarse' (writeInterval). The speed-up is due
+    at solidification or at the set time after laser off, whichever is first."""
     if lo.t_off is None:
         return "off", [], lo.rule
     if "coarse" in applied:
         return "cooling", [], ""
     if c.time < lo.t_off - 1e-12:
         return "laser_on", [], f"t {fmt(c.time)} s < laser off {fmt(lo.t_off)} s"
-    solid = c.molten_cells == 0 and eps_ok
+    solid = is_solid(c, eps_ok)
     if "speedup" not in applied:
-        if not solid:
-            why = f"{c.molten_cells} molten cells" if c.molten_cells else "epsilon loops not quiet yet"
-            return "liquid", [], why
-        reason = "solidified: no molten metal cells" + (" and quiet epsilon loops" if s.eps_check else "")
+        timed = timed_switch(s, lo, c)
+        if not solid and not timed:
+            return "liquid", [], _liquid_why(s, c, eps_ok)
+        if solid:
+            reason = ("solidified: " + (f"metal peak T {c.metal_peak_T:.0f} K < {_below(s, c)}"
+                                        if c.liquid_cells is not None and c.metal_peak_T is not None
+                                        else "no molten metal cells")
+                      + (" and quiet epsilon loops" if s.eps_check else ""))
+        else:
+            reason = timed
         acts = ["speedup"]
         due, why = coarse_due(s, c, solid_since if solid_since is not None else c.time)
         if due and s.combine:
@@ -491,8 +569,9 @@ class Eta:
 
 
 def solid_estimate(st: State, t: float) -> float | None:
-    """When the metal is expected to be solid: laser off + the time a point
-    stays molten (pool length / beam speed; 4 HS_a without a measured pool)."""
+    """When the time step is expected to be switched: laser off + the time a
+    point stays molten (pool length / beam speed; 4 HS_a without a measured
+    pool), or laser off + after_laser_off_s when that is earlier."""
     if st.t_off is None:
         return None
     if st.solid_since is not None:
@@ -504,7 +583,10 @@ def solid_estimate(st: State, t: float) -> float | None:
     elif st.radius:
         length = 4.0 * st.radius
     dwell = length / v if (length and v > 0) else 0.0
-    return max(t, st.t_off + dwell)
+    est = max(t, st.t_off + dwell)
+    if st.settings.after_laser_off_s is not None:
+        est = min(est, max(t, st.t_off + st.settings.after_laser_off_s))
+    return est
 
 
 def eta(st: State | None, *, t: float | None, end: float | None, sim_rate: float | None,
@@ -528,7 +610,7 @@ def eta(st: State | None, *, t: float | None, end: float | None, sim_rate: float
     after = (end - t_sw) / s.max_delta_t * s_per_step
     total = before + after + n * RESTART_SECONDS
     return Eta(total, f"with cooling mode: Δt {fmt(s.max_delta_t)} s from about t = {t_sw:.4g} s "
-                      f"(expected solidification), {n} restart{'s' if n > 1 else ''}", t_sw)
+                      f"(expected switch), {n} restart{'s' if n > 1 else ''}", t_sw)
 
 
 def restarts(s: Settings) -> int:

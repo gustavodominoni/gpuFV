@@ -87,6 +87,78 @@ def test_decide_phases():
     assert co.decide(s, co.LaserOff(None, "no"), _c(0.3, 0, 400), True, set(), None)[0] == "off"
 
 
+def test_time_trigger_after_laser_off():
+    s = co.Settings(after_laser_off_s=0.05, coarse_write=None)
+    lo = co.LaserOff(0.18, "ramp")
+    hot = co.Check(0.229, "0.229", molten_cells=900, metal_peak_T=1900.0, solidus=1773.3, liquid_cells=12)
+    assert co.decide(s, lo, hot, True, set(), None)[:2] == ("liquid", [])
+    hot.time = 0.230                                       # still molten: the time decides
+    _, acts, why = co.decide(s, lo, hot, True, set(), None)
+    assert acts == ["speedup"] and "0.05 s after laser off (t_off 0.18 s)" in why
+    assert co.timed_switch(s, lo, hot) and not co.timed_switch(s, lo, co.Check(0.229, "0.229"))
+    # None: only solidification, as before
+    off = co.Settings(after_laser_off_s=None, coarse_write=None)
+    assert co.decide(off, lo, hot, True, set(), None)[1] == []
+    cold = co.Check(0.23, "0.23", molten_cells=900, metal_peak_T=1100.0, solidus=1773.3, liquid_cells=0)
+    _, acts, why = co.decide(off, lo, cold, True, set(), None)
+    assert acts == ["speedup"] and why.startswith("solidified: metal peak T 1100 K < 1773.3 K")
+    # the switch with after_solid_s = 0 and combine: one action with both changes
+    both = co.Settings(after_laser_off_s=0.05, after_solid_s=0.0, peak_T=None, coarse_write=0.05, combine=True)
+    assert co.decide(both, lo, hot, True, set(), None)[1] == ["speedup", "coarse"]
+    assert co.decide(both, lo, hot, True, set(), 0.23)[1] == ["speedup", "coarse"]
+
+
+def test_solid_is_metal_peak_T_below_solidus(tmp_path):
+    case = tmp_path / "case"
+    (case / "constant").mkdir(parents=True)
+    (case / "constant" / "physicalProperties.phase1").write_text("Tsolidus 1773;\nTliquidus 1805;\n")
+    d = case / "0.3"
+    d.mkdir()
+    # metal, cold part-gas interface cells (epsilon1 1 like the gas), gas
+    _field(d / "alpha.phase1", [1.0, 0.55, 0.55, 0.0])
+    _field(d / "epsilon1", [0.0, 1.0, 1.0, 1.0])
+    _field(d / "Temperature", [1000.0, 1100.0, 1100.0, 2500.0])
+    c = co.check_time(case, "0.3")
+    assert c.molten_cells == 2 and c.liquid_cells == 0 and c.solidus == 1773.0 and co.is_solid(c, True)
+    assert not co.is_solid(c, False)                       # eps_check (opt-in) still gates when asked
+    assert co.check_time(case, "0.3", margin=700.0).liquid_cells == 2      # 1100 K >= 1773 - 700
+    _field(d / "Temperature", [1800.0, 1100.0, 1100.0, 2500.0])           # one metal cell above Tsolidus
+    c = co.check_time(case, "0.3")
+    assert c.liquid_cells == 1 and not co.is_solid(c, True)
+    assert "1800 K >= 1773 K" in co.decide(co.Settings(after_laser_off_s=None), co.LaserOff(0.1, ""), c, True,
+                                            set(), None)[2]
+    assert not co.Settings().eps_check
+    # metal B: its cells use its own Tsolidus
+    (case / "constant" / "physicalProperties.metalB").write_text("Tsolidus 1600;\n")
+    _field(d / "Temperature", [1700.0, 1100.0, 1100.0, 2500.0])
+    _field(d / "alpha.metalB", [0.0, 0.0, 0.0, 0.0])
+    assert co.check_time(case, "0.3").liquid_cells == 0
+    _field(d / "alpha.metalB", [1.0, 0.0, 0.0, 0.0])
+    c = co.check_time(case, "0.3")
+    assert c.liquid_cells == 1 and c.solidus == 1600.0
+    # no Tsolidus: the molten count decides, as before
+    assert co.check_time(tmp_path / "none", "0.3").error
+    c = co.Check(0.3, "0.3", molten_cells=0, metal_peak_T=1000.0)
+    assert co.is_solid(c, True) and not co.is_solid(co.Check(0.3, "0.3", molten_cells=1), True)
+
+
+def test_settings_json_with_and_without_new_keys(tmp_path):
+    st = co.State(settings=co.Settings(after_laser_off_s=0.0, solid_margin_K=20.0, eps_check=True, after_solid_s=0.0))
+    co.save(tmp_path, st)
+    assert co.load(tmp_path).settings == st.settings
+    st.settings.after_laser_off_s = None
+    co.save(tmp_path, st)
+    assert co.load(tmp_path).settings.after_laser_off_s is None
+    # a cooling.json written before these keys existed: the defaults
+    old = {k: v for k, v in co.Settings().to_json().items() if k not in ("after_laser_off_s", "solid_margin_K")}
+    (tmp_path / ".gpufv-ui" / "cooling.json").write_text(json.dumps({"enabled": True, "settings": old | {
+        "eps_check": True}}))
+    s = co.load(tmp_path).settings
+    assert s.after_laser_off_s == 0.05 and s.solid_margin_K == 0.0 and s.eps_check
+    bad = co.Settings.from_json({"after_laser_off_s": -1, "solid_margin_K": "x"})
+    assert bad.after_laser_off_s == 0.05 and bad.solid_margin_K == 0.0
+
+
 def test_eps_quiet():
     def ev(n):
         return StepEvent(0.0, None, None, None, None, None, eps_iterations=n)
@@ -168,6 +240,14 @@ def test_eta_and_steps():
                               co.LaserOff(0.1, "ramp", velocity=0.1, radius=0.25e-3), 0.5, 4e-7)
     assert t_sw == pytest.approx(0.11) and n == pytest.approx(0.11 / 4e-7 + 0.39 / 2e-6)
     assert co.cooled_steps(co.State(enabled=False), co.LaserOff(0.1, ""), 0.5, 4e-7) is None
+    # the set time after laser off, when it comes before the expected solidification
+    early = co.Settings(max_delta_t=2e-6, after_laser_off_s=0.004)
+    st2 = co.State(enabled=True, settings=early)
+    st2.set_laser(co.LaserOff(0.1, "ramp", velocity=0.1, radius=0.25e-3))
+    assert co.eta(st2, t=0.05, end=0.5, sim_rate=1e-4, delta_t=4e-7, s_per_step=0.04).t_switch == pytest.approx(0.104)
+    assert co.cooled_steps(st2, co.LaserOff(0.1, "ramp", velocity=0.1, radius=0.25e-3), 0.5, 4e-7)[1] == \
+        pytest.approx(0.104)
+    assert co.saving(st2, FoamDict(CD.replace("0.105", "0.5")), 0.04).t_switch == pytest.approx(0.104)
 
 
 # -- the watcher ---------------------------------------------------------------------------
@@ -318,6 +398,24 @@ def test_watcher_full_flow_and_no_double_action(setup):
     a = st.open_action()
     assert a.kinds == ["coarse"] and a.changes[0]["path"] == "writeInterval" and a.changes[0]["new"] == "0.002"
     assert len(fake.commands) == 2
+
+
+def test_watcher_time_trigger_sets_switch_time(setup):
+    case, cfg, fake, w, msgs = setup
+    (case / "constant").mkdir()
+    (case / "constant" / "physicalProperties.phase1").write_text("Tsolidus 1773;\n")
+    st = co.load(case)
+    st.settings = co.Settings(after_laser_off_s=0.0002, after_solid_s=0.0, peak_T=None, coarse_write=0.002,
+                              combine=True)
+    co.save(case, st)
+    _write_time(case, "0.0006", 3, 2500.0)              # laser off at 0.000504 s: not yet 0.0002 s later
+    st = w.tick_case(case)
+    assert st.phase == "liquid" and st.solid_since is None and fake.commands == []
+    _write_time(case, "0.0008", 3, 2500.0)              # still molten, but the time has passed
+    st = w.tick_case(case)
+    a = st.open_action()
+    assert st.solid_since == 0.0008 and a.kinds == ["speedup", "coarse"] and "after laser off" in a.reason
+    assert [ch["path"] for ch in a.changes] == ["maxDeltaT", "writeInterval"] and len(fake.commands) == 1
 
 
 def test_resume_failure_restores_and_does_not_retry(setup):

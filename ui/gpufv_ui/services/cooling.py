@@ -200,13 +200,16 @@ class CoolingWatcher:
         if t < lo.t_off - 1e-12:
             st.phase, st.checked_time = "laser_on", name
             return
-        c = co.check_time(case, name, self.cfg.get("meltpool", {}))
+        c = co.check_time(case, name, self.cfg.get("meltpool", {}), s.solid_margin_K)
         if c.error:
             self._once(case, st, f"read-{name}", "warning", f"could not read {name}/: {c.error} (tried again later)")
             return
-        eps_ok, eps_note = (co.eps_quiet(self.effects.step_events(case, s.eps_steps), s.eps_steps,
-                                         s.eps_max_iterations) if s.eps_check else (True, ""))
-        if c.molten_cells == 0 and eps_ok and st.solid_since is None:
+        eps_ok, eps_note = co.eps_quiet(self.effects.step_events(case, s.eps_steps), s.eps_steps,
+                                        s.eps_max_iterations)
+        if not s.eps_check:
+            eps_ok, eps_note = True, f"{eps_note} (not required)"
+        # the switch time: solidification or the set time after laser off, whichever is first
+        if st.solid_since is None and (co.is_solid(c, eps_ok) or co.timed_switch(s, lo, c)):
             st.solid_since = c.time
         phase, actions, reason = co.decide(s, lo, c, eps_ok, st.applied(), st.solid_since)
         st.phase, st.checked_time, st.last_check = phase, name, c.to_json() | {"eps": eps_note}

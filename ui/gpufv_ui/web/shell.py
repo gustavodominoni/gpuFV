@@ -514,7 +514,7 @@ class Shell:
                         ("Laser switch-off", f"{fnum(cool.t_off)} s" if cool.t_off is not None
                          else cool.t_off_rule or DASH)]
                 if cool.solid_since is not None:
-                    rows.append(("Solidified at", f"{fnum(cool.solid_since)} s"))
+                    rows.append(("Time-step switch at", f"{fnum(cool.solid_since)} s"))
                 for a in cool.actions[-4:]:
                     rows.append((f"t {fnum(a.sim_time)} s", f"{' + '.join(a.kinds)}: {a.step}"
                                  + (f" ({a.error})" if a.error else "")))
