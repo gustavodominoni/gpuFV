@@ -177,15 +177,19 @@ def main():
         if why:
             say0(why)
 
-    # writes of an interrupted segment (driver killed) not yet grown back: grow them first
+    # writes of an interrupted segment (driver killed) not yet grown back: grow them first; of the last such
+    # segment only the latest now (the next segment starts from it), the others in the background, as at a segment end
     if not a.dry_run:
         latest = float(times(F)[-1])
+        todo = []
         for wc in sorted(glob.glob(f"{W}/w_*"), key=lambda p: float(p.rsplit("w_", 1)[1])):
             t0w = wc.rsplit("w_", 1)[1]
             left = [wt for wt in times(wc) if float(wt) > max(float(t0w), latest)]
             if left and os.path.isdir(f"{W}/src_{t0w}"):
-                say0(f"{os.path.basename(wc)}: {len(left)} writes not grown back yet (interrupted): growing them")
-                grow_back(wc, f"{W}/src_{t0w}", t0w, left, sync=True)
+                todo.append((wc, t0w, left))
+        for i, (wc, t0w, left) in enumerate(todo):
+            say0(f"{os.path.basename(wc)}: {len(left)} writes not grown back yet (interrupted): growing them")
+            grow_back(wc, f"{W}/src_{t0w}", t0w, left, sync=i < len(todo) - 1)
     cd, fvs, bmd = (open(f"{F}/system/{n}").read() for n in ("controlDict", "fvSolution", "blockMeshDict"))
     end = float(entry(cd, "endTime"))
     lg, v = float(entry(fvs, "HS_lg")), float(entry(fvs, "HS_velocity"))
