@@ -108,3 +108,30 @@ def test_pick_frames_keeps_last_and_respects_cap():
 def test_clip_box():
     assert vo.clip_box([-85, 1, -1], [85, 3, 1], [0, 0, 0], [3, 3, 6]) == ([0, 1, 0], [3, 3, 1])
     assert vo.clip_box([4, 0, 0], [5, 1, 1], [0, 0, 0], [3, 3, 3]) is None
+
+
+def test_gzipper_round_trip_frames():
+    """The frames, packed part by part, unpack (as the browser does) to the same bytes; hidden gas packs small."""
+    import gzip
+    a = np.linspace(300, 3000, 4000)
+    hidden = np.zeros(4000, bool)
+    hidden[:3000] = True
+    parts = [vo.quantise(a, 300, 3000, hidden), vo.quantise(a[::-1].copy(), 300, 3000, None)]
+    z = vo.Gzipper()
+    for b in parts:
+        z.add(b)
+    packed = z.done()
+    assert z.raw == sum(map(len, parts))
+    assert gzip.decompress(packed) == b"".join(parts)
+    assert gzip.decompress(vo.gzip_bytes(parts[0])) == parts[0]
+    assert len(vo.gzip_bytes(parts[0])) < len(parts[0]) / 3
+
+def test_map_frames_in_order_and_cancel():
+    import threading
+    names = [str(i) for i in range(23)]
+    assert list(vo.map_frames(lambda n: int(n) ** 2, names, workers=3)) == [i * i for i in range(23)]
+    ev = threading.Event()
+    out = []
+    for r in vo.map_frames(lambda n: (ev.set() if n == "2" else None) or n, names, ev, workers=2):
+        out.append(r)
+    assert out[-1] is None and len(out) == 5           # the first chunk (4) finishes, then the stop

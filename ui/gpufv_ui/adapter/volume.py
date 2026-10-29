@@ -18,7 +18,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+import zlib
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -44,6 +46,7 @@ class Volume:
     log: bool = False                # colours (and opacity) spread over log10(value)
     nch: int = 2                     # bytes per cell: 2 (RG8) or 4 (RGBA8, extra fields in B and A)
     extra: list[Any] = field(default_factory=list)      # per extra channel: (vmin, vmax) or None
+    gz: bytes = b""                  # data gzipped for the download (gzip_bytes), when made
 
 
 LOG_DECADES = 6                      # a log range whose low end is <= 0 starts this many decades below the top
@@ -176,6 +179,51 @@ def pick_frames(names: list[str], every: int, frame_bytes: int, cap: int = FRAME
         if len(out) * frame_bytes <= cap or len(out) <= 2:
             return out, n
         n += 1
+
+
+class Gzipper:
+    """gzip of the volume bytes, fed part by part (a playback's frames as they are built). The view serves it with
+    Content-Encoding: gzip and the browser unpacks it itself: gas (hidden) and cold metal repeat, so a playback is
+    13-17x smaller with "hide gas" (about 5x without), which matters on the slow WSL -> Windows link. Level 1:
+    100-250 MB/s, a few times faster than that link."""
+
+    def __init__(self, level: int = 1) -> None:
+        self._co = zlib.compressobj(level, zlib.DEFLATED, 31)           # wbits 31: the gzip format
+        self._out: list[bytes] = []
+        self.raw = 0
+
+    def add(self, data: bytes) -> None:
+        self.raw += len(data)
+        self._out.append(self._co.compress(data))
+
+    def done(self) -> bytes:
+        self._out.append(self._co.flush())
+        out = b"".join(self._out)
+        self._out = []
+        return out
+
+
+FRAME_WORKERS = 4                    # threads building a playback's frames (numpy and file reads release the GIL)
+
+
+def map_frames(fn: Callable[[str], Any], names: Sequence[str], cancel: Any = None,
+               workers: int = FRAME_WORKERS) -> Iterator[Any]:
+    """fn(name) for every name, in order, on a few threads, a chunk of 2 x workers at a time (so at most that many
+    finished frames wait in memory). Yields None once and stops when `cancel` (a threading.Event) is set."""
+    names = list(names)
+    step = max(1, 2 * workers)
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        for i in range(0, len(names), step):
+            if cancel is not None and cancel.is_set():
+                yield None
+                return
+            yield from ex.map(fn, names[i:i + step])
+
+
+def gzip_bytes(data: bytes, level: int = 1) -> bytes:
+    z = Gzipper(level)
+    z.add(data)
+    return z.done()
 
 
 def cache_key(*parts: Any) -> str:

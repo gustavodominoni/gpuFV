@@ -39,7 +39,7 @@ from .views_results import RULER_KINDS, UNITS
 
 STATIC = Path(__file__).parent / "static"
 app.add_static_files("/gpufv_vol", str(STATIC))
-_VOL: OrderedDict[str, bytes] = OrderedDict()           # download token -> RG8 volume (the last few)
+_VOL: OrderedDict[str, tuple[bytes, bool]] = OrderedDict()   # download token -> (bytes, gzipped), the last few
 _LOADER = ("if (!window.gfVolume) { await new Promise((ok, err) => { const s = document.createElement('script'); "
            "s.src = '/gpufv_vol/gf_volume.js?v=%d'; s.onload = ok; s.onerror = err; document.head.append(s); }); } "
            "return window.gfVolume.ok();")
@@ -68,15 +68,18 @@ VIEW_PRESETS = (("iso", "Iso", "Reset to the iso view"), ("front", "x-y", "Look 
 
 @app.get("/gpufv_volume/{token}")
 def volume_download(token: str) -> Response:
-    data = _VOL.get(token)
-    if data is None:
+    got = _VOL.get(token)
+    if got is None:
         raise HTTPException(404, "unknown or expired volume")
-    return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+    data, gz = got
+    headers = {"Cache-Control": "no-store", **({"Content-Encoding": "gzip"} if gz else {})}
+    return Response(data, media_type="application/octet-stream", headers=headers)
 
 
-def _stash(data: bytes) -> str:
+def _stash(data: bytes, gz: bool = False) -> str:
+    """Keeps bytes for one download; gz: they are gzip (vo.Gzipper), the browser unpacks them."""
     tok = secrets.token_urlsafe(12)
-    _VOL[tok] = data
+    _VOL[tok] = (data, gz)
     while len(_VOL) > 3:
         _VOL.popitem(last=False)
     return tok
@@ -983,6 +986,7 @@ def view3d(ctx: Ctx) -> None:
             extra.append(None if x is None else (x, *r))
         vol = vo.build_volume(g, raw, vmin=vmin, vmax=vmax, hidden=hidden, scale=scale, flip=flip, log=log,
                               extra=extra)
+        vol.gz = vo.gzip_bytes(vol.data)                 # sent packed (the browser unpacks it)
         return vol, (dmin, dmax), time.perf_counter() - t0, note
 
     async def load() -> None:
@@ -1022,7 +1026,7 @@ def view3d(ctx: Ctx) -> None:
         thr_info.text = (f"{vol.visible:,} of {g.n_cells:,} cells kept ({100 * vol.visible / g.n_cells:.1f} %"
                          f"{', gas hidden too' if gas_sw.value else ''})." if thr else "")
         vmin_in.value, vmax_in.value = f"{vol.vmin:.6g}", f"{vol.vmax:.6g}"
-        tok = _stash(vol.data)
+        tok = _stash(vol.gz, gz=True)
         hdr = vo.header(vol, flip=flip, lines=overlay_lines(vol, tname))
         try:
             r = await ui.run_javascript(f"return gfVolume.load('{cid}', '/gpufv_volume/{tok}', {json.dumps(hdr)})",
@@ -1036,7 +1040,8 @@ def view3d(ctx: Ctx) -> None:
         nx, ny, nz = vol.shape
         info.text = (f"{field} at t = {tname} s: {nx} × {ny} × {nz} = {g.n_cells:,} cells, {vol.visible:,} shown"
                      f"{' (gas hidden)' if gas_sw.value else ''}; data range of the shown cells "
-                     f"{drange[0]:.5g} … {drange[1]:.5g} {state['unit']}; volume {fbytes(len(vol.data))}, built in "
+                     f"{drange[0]:.5g} … {drange[1]:.5g} {state['unit']}; volume {fbytes(len(vol.data))} "
+                     f"({fbytes(len(vol.gz))} sent), built in "
                      f"{secs * 1e3:.0f} ms, download {r.get('fetch_ms', '?')} ms, GPU upload "
                      f"{r.get('upload_ms', '?')} ms." + note)
 
@@ -1091,42 +1096,58 @@ def view3d(ctx: Ctx) -> None:
         pmin = np.inf
         vmin, vmax = (float(rng[0]), float(rng[1])) if rng else (np.inf, -np.inf)
         xr: list[Any] = [None, None]
+
+        def scan(t: str):
+            """One frame's shown range, smallest positive value and the extra fields' ranges (first pass)."""
+            raw, hidden, _ = read_masked(t, field, hide, thr)
+            lohi, pos = None, np.inf
+            if not rng:
+                vis = raw if hidden is None else raw[~hidden]
+                if vis.size:
+                    lohi = charts.data_range(vis)
+                if log and np.any(vis > 0):          # the smallest positive value, for a log range
+                    pos = float(vis[vis > 0].min())
+            xs = [None if x is None else shown_range(x, hidden) for x in read_extras(t, xnames)]
+            prog["done"] += 1
+            return lohi, pos, xs
+
         if not rng or has_x:
-            for t in names:
-                if cancel.is_set():
+            for res in vo.map_frames(scan, names, cancel):
+                if res is None:
                     return None
-                raw, hidden, _ = read_masked(t, field, hide, thr)
-                if not rng:
-                    vis = raw if hidden is None else raw[~hidden]
-                    if vis.size:
-                        lo, hi = charts.data_range(vis)
-                        vmin, vmax = min(vmin, lo), max(vmax, hi)
-                    if log and np.any(vis > 0):      # the smallest positive value, for a log range
-                        pmin = min(pmin, float(vis[vis > 0].min()))
-                for k, x in enumerate(read_extras(t, xnames)):
-                    r = None if x is None else shown_range(x, hidden)
+                lohi, pos, xs = res
+                if lohi is not None:
+                    vmin, vmax = min(vmin, lohi[0]), max(vmax, lohi[1])
+                pmin = min(pmin, pos)
+                for k, r in enumerate(xs):
                     if r is not None:
                         xr[k] = r if xr[k] is None else (min(xr[k][0], r[0]), max(xr[k][1], r[1]))
-                prog["done"] += 1
         if not np.isfinite(vmin) or not np.isfinite(vmax):      # nothing shown in any frame
             vmin, vmax = 0.0, 1.0
         if log:
             vmin, vmax = vo.log_range(vmin, vmax, [pmin] if np.isfinite(pmin) else None)
         xr = [None if x is None else (xr[k] or (0.0, 1.0)) for k, x in enumerate(xnames)]
-        parts, kept = [], []
-        for t in names:
-            if cancel.is_set():
-                return None
+
+        def frame(t: str):
+            """One frame's bytes and cells kept (second pass)."""
             raw, hidden, _ = read_masked(t, field, hide, thr)
             extra = [None if x is None else (x, *xr[k]) for k, x in enumerate(read_extras(t, xnames))]
-            parts.append(vo.quantise(raw, vmin, vmax, hidden, log, extra))
+            data = vo.quantise(raw, vmin, vmax, hidden, log, extra)
             ok = np.isfinite(raw) if hidden is None else np.isfinite(raw) & ~hidden
-            kept.append(int(np.count_nonzero(ok)))
             prog["done"] += 1
+            return data, int(np.count_nonzero(ok))
+
+        gz, kept = vo.Gzipper(), []         # packed as they are made: the download is the slow part
+        for res in vo.map_frames(frame, names, cancel):
+            if res is None:
+                return None
+            gz.add(res[0])
+            kept.append(res[1])
         z = np.zeros(g.n_cells)
         geo = vo.build_volume(g, z, vmin=vmin, vmax=vmax, scale=scale, flip=flip, log=log,
                               extra=[None if r is None else (z, *r) for r in xr])
-        return b"".join(parts), geo, kept
+        raw_size = gz.raw
+        return gz.done(), raw_size, geo, kept
 
     async def preload() -> None:
         field = f_sel.value
@@ -1186,8 +1207,8 @@ def view3d(ctx: Ctx) -> None:
             if prog["cancel"].is_set():
                 pstatus.text = "Cancelled."
             return
-        data, geo, kept = res
-        tok = _stash(data)
+        data, raw_size, geo, kept = res
+        tok = _stash(data, gz=True)
         bx = beam_x()
         lines = [ln for ln in overlay_lines(geo, names[0]) if ln["key"] != "beam"]
         hdr = vo.header(geo, flip=flip, lines=lines, times=[float(t) for t in names],
@@ -1211,7 +1232,8 @@ def view3d(ctx: Ctx) -> None:
         mark()
         thr_info.text = (f"{min(kept):,} … {max(kept):,} of {g.n_cells:,} cells kept per frame"
                          f"{' (gas hidden too)' if gas_sw.value else ''}." if thr else "")
-        pstatus.text = (f"{len(names)} frames ({fbytes(len(data))}, download {r.get('ms', '?')} ms) · colours "
+        pstatus.text = (f"{len(names)} frames ({fbytes(raw_size)}, {fbytes(len(data))} sent, download "
+                        f"{r.get('ms', '?')} ms) · colours "
                         f"{geo.vmin:.5g} … {geo.vmax:.5g} {state['unit']}" + note)
 
     def cancel() -> None:
