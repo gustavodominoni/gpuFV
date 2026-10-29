@@ -8,11 +8,12 @@ from pathlib import Path
 
 from nicegui import run, ui
 
+from ..adapter import active_window as aw
 from ..adapter import launcher as la
 from ..adapter.fields import time_dirs
 from ..adapter.foamdict import FoamDict
 from ..services.sweep import SweepAxis, case_names, create_sweep, grid, parse_values
-from . import actions
+from . import actions, active_window_ui
 from .common import DASH, banner, button, code_block, confirm, esc, fage, fclock, fdur, group, kv, text_input
 from .context import Ctx
 from .shell import register
@@ -57,13 +58,21 @@ def run_view(ctx: Ctx) -> None:
                             tip="gpuFV writes the fields at the next step; the run continues")
                 b5 = button("Add to queue", lambda: actions.queue_add(ctx), icon="queue")
                 button("New run from this case...", lambda: actions.new_run_dialog(ctx), icon="add_circle_outline")
-            can = not ctx.readonly_reason() and run_sh.exists() and not ctx.state.procs
+            aw_why = la.aw_check(case, ctx.cfg, ctx.state.procs)
+            can = not ctx.readonly_reason() and not ctx.state.procs and (run_sh.exists() or not aw_why)
             for b in (b1, b2):
                 b.disable() if not can else None
             for b in (b3, b4):
                 b.disable() if proc is None else None
+            if proc is not None and (proc.is_driver or proc.window):
+                b4.disable()          # a segment's writes reach the case only when the driver grows them back
             if not run_sh.exists():
                 b5.disable()
+            ui.label("Start and Resume also offer an active-window run (faster, approximate)" if not aw_why else
+                     f"Active window not available: {aw_why}.").classes("gf-muted").style("font-size:11px")
+        if aw.is_active(case):
+            with group("Active window (tools/active_window.py)", "view_week"):
+                active_window_ui.run_group(case, ctx.cfg, proc is not None)
         with group("Terminal commands", "terminal"), ui.expansion("Show the equivalent terminal commands")\
                 .props("dense").classes("gf-expand w-full"):
             argv, human = la.launch_commands(case, ctx.cfg)

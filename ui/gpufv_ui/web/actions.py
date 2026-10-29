@@ -12,12 +12,14 @@ from pathlib import Path
 
 from nicegui import run, ui
 
+from ..adapter import active_window as aw
 from ..adapter import launcher as la
 from ..adapter import timeclean as tc
 from ..adapter.cases import unsupported_files
 from ..adapter.fields import time_dirs
 from ..adapter.foamdict import DELETE_FILE, NEW_FILE, DictEditError
-from . import cooling_ui
+from ..adapter.processes import driver_for
+from . import active_window_ui, cooling_ui
 from .common import (banner, button, code_block, confirm, dialog_frame, diff_html, esc, fbytes, text_input,
                      win_path)
 from .context import Ctx
@@ -39,18 +41,36 @@ async def start(ctx: Ctx, resume: bool = False) -> None:
     _, human = la.launch_commands(ctx.case, ctx.cfg)
     why = la.check_can_start(ctx.case, ctx.cfg, ctx.state.procs)
     held = sorted(ctx.state.cooling.held - {str(ctx.case)})
-    if not why and held:
-        why = f"cooling mode is restarting {Path(held[0]).name} (stopped, about to resume): wait a minute"
-    if why:
+    if held:
+        busy = f"cooling mode is restarting {Path(held[0]).name} (stopped, about to resume): wait a minute"
+        why = why or busy
+    # an active-window run needs no run.sh: it can start when only run.sh is missing
+    aw_why = la.aw_check(ctx.case, ctx.cfg, ctx.state.procs) or (busy if held else "")
+    if why and aw_why:
         ui.notify(f"Cannot {'resume' if resume else 'start'}: {why}", type="warning", multi_line=True)
         return
     verb = "Resume" if resume else "Start"
     warn = "".join(f"\n\nWarning: {w}" for w in unsupported_files(ctx.case, ctx.cfg))
     cool: dict = {}
+    awin: dict = {}
     case = ctx.case
+
+    def extra() -> None:
+        if not why:
+            cooling_ui.start_panel(case, ctx.cfg, cool)
+        active_window_ui.start_panel(case, ctx.cfg, awin, normal_why=why, aw_why=aw_why)
     if not await confirm(f"{verb} run", f"{verb} {ctx.case.name} on the GPU, detached (it keeps running when the UI "
                          f"closes). It continues from the latest written time.{warn}{_dry_tag(ctx)}",
-                         ok_label=verb, details=human, extra=lambda: cooling_ui.start_panel(case, ctx.cfg, cool)):
+                         ok_label=verb, details=human, extra=extra):
+        return
+    if awin.get("on"):
+        try:
+            opts = awin["opts"]()
+        except (KeyError, ValueError) as e:
+            ui.notify(f"Active window: {e}", type="warning")
+            return
+        res = await run.io_bound(la.aw_start, case, ctx.cfg, opts, dry_run=ctx.cfg.dry_run, resume=resume)
+        _report(ctx, res)
         return
     if not ctx.cfg.dry_run:
         try:
@@ -69,6 +89,9 @@ async def stop(ctx: Ctx) -> None:
     if ctx.case is None or proc is None:
         ui.notify("No solver process for this case", type="warning")
         return
+    if proc.is_driver or proc.window or (aw.is_active(ctx.case) and driver_for(ctx.case) is not None):
+        await stop_window(ctx)
+        return
     method = ctx.cfg.get("launch.stop_method", "signal")
     human = [f"kill -INT {proc.pid}"] if method == "signal" else [
         "echo '{\"command\":\"stop\",\"args\":{\"write\":true}}' >> " + shlex.quote(
@@ -78,6 +101,24 @@ async def stop(ctx: Ctx) -> None:
                          ok_label="Stop run", danger=True, details=human):
         return
     res = await run.io_bound(la.stop, ctx.case, ctx.cfg, proc, dry_run=ctx.cfg.dry_run)
+    _report(ctx, res)
+
+
+async def stop_window(ctx: Ctx) -> None:
+    """Stop an active-window run: the running part writes, its write is grown back to the case, then the driver
+    stops (the background loop takes these steps; see adapter/active_window.stop_step)."""
+    case = ctx.case
+    if case is None:
+        return
+    human = await run.io_bound(la.aw_stop_commands, case, ctx.cfg)
+    if not await confirm("Stop active-window run",
+                         f"Stop {case.name}? The running segment (or the full plate) finishes its step, writes and "
+                         f"exits; the driver grows that write back to the case and is then stopped, before it starts "
+                         f"the next segment. This takes a minute or two (Messages tab). Resume later with Run › "
+                         f"Resume: the driver continues from the latest written time.{_dry_tag(ctx)}",
+                         ok_label="Stop run", danger=True, details=human):
+        return
+    res = await run.io_bound(la.aw_stop, case, ctx.cfg, dry_run=ctx.cfg.dry_run)
     _report(ctx, res)
 
 

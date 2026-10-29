@@ -85,6 +85,9 @@ class Settings:
     combine: bool = True                 # both due at the same write: one restart
     after_laser_off_s: float | None = 0.05   # switch this long after laser off even if not solid [s] (None: not used)
     solid_margin_K: float = 0.0          # solid: metal peak T below TSolidus minus this [K]
+    solid_mode: bool = True              # the speed-up restart writes gpuFV's solidMode yes instead of maxDeltaT
+                                         # (when the case's binaries have it); with solidMode in the file gpuFV
+                                         # switches by itself and there is no speed-up restart at all
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -98,7 +101,7 @@ class Settings:
             if f.name not in d:
                 continue
             v = d[f.name]
-            if f.name in ("eps_check", "combine"):
+            if f.name in ("eps_check", "combine", "solid_mode"):
                 if isinstance(v, bool):
                     setattr(s, f.name, v)
             elif f.name in ("eps_steps", "eps_max_iterations"):
@@ -366,16 +369,24 @@ def _liquid_why(s: Settings, c: Check, eps_ok: bool) -> str:
 
 
 def decide(s: Settings, lo: LaserOff, c: Check, eps_ok: bool, applied: set[str],
-           solid_since: float | None) -> tuple[str, list[str], str]:
+           solid_since: float | None, *, solid_mode_on: bool = False,
+           entered: float | None = None) -> tuple[str, list[str], str]:
     """(phase, actions due, reason) for one written time; actions are
-    'speedup' (maxDeltaT) and 'coarse' (writeInterval). The speed-up is due
-    at solidification or at the set time after laser off, whichever is first."""
+    'speedup' (maxDeltaT, or solidMode yes) and 'coarse' (writeInterval). The
+    speed-up is due at solidification or at the set time after laser off,
+    whichever is first. solid_mode_on: the case runs with gpuFV's solidMode,
+    which switches by itself (entered: when its log says so): no speed-up."""
     if lo.t_off is None:
         return "off", [], lo.rule
     if "coarse" in applied:
         return "cooling", [], ""
     if c.time < lo.t_off - 1e-12:
         return "laser_on", [], f"t {fmt(c.time)} s < laser off {fmt(lo.t_off)} s"
+    if solid_mode_on and "speedup" not in applied:
+        if entered is None or c.time < entered - 1e-12:
+            return "liquid", [], "waiting for gpuFV's solid mode (solidMode yes: it switches by itself); " + \
+                _liquid_why(s, c, eps_ok)
+        applied = applied | {"speedup"}
     solid = is_solid(c, eps_ok)
     if "speedup" not in applied:
         timed = timed_switch(s, lo, c)
@@ -412,13 +423,23 @@ class DictChange:
     path: str
     old: str | None
     new: str
+    file: str = "system/controlDict"
 
 
-def planned_changes(cd: FoamDict, actions: list[str], s: Settings) -> tuple[list[DictChange], list[str]]:
-    """controlDict changes for the actions (only increases), and notes."""
+SOLID_PATH = "MELTING/solidMode"
+
+
+def planned_changes(cd: FoamDict, actions: list[str], s: Settings, *, fv: FoamDict | None = None,
+                    solid_ok: bool = False) -> tuple[list[DictChange], list[str]]:
+    """controlDict changes for the actions (only increases), and notes. With
+    s.solid_mode and solid_ok (the case's binaries run gpuFV's solid mode) the
+    speed-up writes MELTING solidMode yes into fvSolution instead of maxDeltaT."""
     out: list[DictChange] = []
     notes: list[str] = []
-    if "speedup" in actions:
+    if "speedup" in actions and s.solid_mode and solid_ok and fv is not None:
+        out.append(DictChange(SOLID_PATH, fv.get(SOLID_PATH), "yes", "system/fvSolution"))
+        notes.append("gpuFV's solid mode: it switches to the energy equation alone once the metal is solid")
+    elif "speedup" in actions:
         old = cd.get_float("maxDeltaT")
         if old is None or old < s.max_delta_t * (1 - 1e-9):
             out.append(DictChange("maxDeltaT", cd.get("maxDeltaT"), fmt(s.max_delta_t)))
@@ -443,8 +464,55 @@ def planned_changes(cd: FoamDict, actions: list[str], s: Settings) -> tuple[list
 
 
 def apply_changes(cd: FoamDict, changes: list[DictChange]) -> None:
+    """The changes of cd's file (cd.path's last two parts; a dictionary without a path takes the controlDict ones)."""
+    name = "/".join(cd.path.parts[-2:]) if cd.path else "system/controlDict"
     for ch in changes:
-        cd.set(ch.path, ch.new)
+        if ch.file == name:
+            cd.set(ch.path, ch.new)
+
+
+def live_write_ok(cd: FoamDict) -> bool:
+    """writeInterval can change without a restart: gpuFV calls Time::run() every step, which re-reads controlDict
+    when runTimeModifiable is on."""
+    v = (cd.get("runTimeModifiable") or "").strip().lower()
+    return v in ("yes", "on", "true")
+
+
+def enable_solid_mode(case: Path, repo: Path, snapshot_dir: str = "gpufv-binaries") -> str:
+    """Before a start with cooling mode: MELTING solidMode yes in fvSolution (backup in .gpufv-ui/), when the
+    case's binaries run it and the file does not set it already. Returns what was done ('' when nothing)."""
+    from . import speed_options as so
+    p = case / so.FILE
+    try:
+        fv = FoamDict.from_file(p)
+    except OSError:
+        return ""
+    if so.is_yes(fv.get(SOLID_PATH)) is not None:          # set either way: the user's choice stays
+        return ""
+    ok, why = so.support(case, repo, metal_b=(case / "constant" / "physicalProperties.metalB").is_file(),
+                         snapshot_dir=snapshot_dir)
+    if not ok:
+        return f"solid mode not set ({why}): the speed-up raises maxDeltaT"
+    if fv.find("MELTING") is None:
+        return "solid mode not set: fvSolution has no MELTING block"
+    bdir = case / UI_DIR / f"cooling-start-{time.strftime('%Y%m%d-%H%M%S')}"
+    bdir.mkdir(parents=True, exist_ok=True)
+    (bdir / "fvSolution").write_bytes(p.read_bytes())
+    fv.set(SOLID_PATH, "yes")
+    fv.save()
+    return f"MELTING solidMode yes written (gpuFV switches by itself, no restart; backup {bdir.relative_to(case)}/)"
+
+
+def solid_mode_entered(case: Path, log_name: str = "log.gpuFVRun", nbytes: int = 1 << 20) -> float | None:
+    """When gpuFV's solid mode started, from the end of the case's log ('gpuFV: solid mode from t = X s')."""
+    from .speed_options import entered_at
+    p = case / log_name
+    try:
+        with open(p, "rb") as f:
+            f.seek(max(0, p.stat().st_size - nbytes))
+            return entered_at(f.read())
+    except OSError:
+        return None
 
 
 # -- persisted state ------------------------------------------------------------------
@@ -621,43 +689,66 @@ def solid_estimate(st: State, t: float) -> float | None:
 
 
 def eta(st: State | None, *, t: float | None, end: float | None, sim_rate: float | None,
-        delta_t: float | None, s_per_step: float | None) -> Eta | None:
+        delta_t: float | None, s_per_step: float | None, solid_dt: float | None = None,
+        solid_in_file: bool = False) -> Eta | None:
     """The ETA to endTime with cooling mode taken into account, or None when
     cooling changes nothing (off, no cooling phase, already applied: the
     measured rate then already shows it). Model: the measured simulated-time
     rate until the expected solidification, then the larger time step at the
     recent s/step (fewer epsilon iterations make it faster still), plus one
-    restart per action still to come. Writes are not counted."""
+    restart per action still to come. Writes are not counted. solid_dt:
+    the speed-up is gpuFV's solid mode, steps of solidModeMaxDeltaT then (the
+    epsilon loop remains, so about the same s/step); solid_in_file: solidMode
+    is already on, gpuFV switches without a restart."""
     if st is None or not st.enabled or st.t_off is None or t is None or not end or t >= end:
         return None
     s = st.settings
     if "speedup" in st.applied() or st.phase in ("finished", "failed", "off"):
         return None
-    if not sim_rate or sim_rate <= 0 or not delta_t or not s_per_step or s.max_delta_t <= delta_t * (1 + 1e-9):
+    dt_after = solid_dt if solid_dt else s.max_delta_t
+    if not sim_rate or sim_rate <= 0 or not delta_t or not s_per_step or dt_after <= delta_t * (1 + 1e-9):
         return None
     t_sw = min(end, solid_estimate(st, t) or t)
-    n = restarts(s)
+    n = restarts(s, solid_in_file)
     before = (t_sw - t) / sim_rate
-    after = (end - t_sw) / s.max_delta_t * s_per_step
+    after = (end - t_sw) / dt_after * s_per_step
     total = before + after + n * RESTART_SECONDS
-    return Eta(total, f"with cooling mode: Δt {fmt(s.max_delta_t)} s from about t = {t_sw:.4g} s "
-                      f"(expected switch), {n} restart{'s' if n > 1 else ''}", t_sw)
+    how = "gpuFV's solid mode" if solid_dt else "Δt"
+    return Eta(total, f"with cooling mode: {how} {fmt(dt_after)} s from about t = {t_sw:.4g} s "
+                      f"(expected switch), {n} restart{'s' if n != 1 else ''}", t_sw)
 
 
-def restarts(s: Settings) -> int:
+def solid_eta_args(case: Path) -> dict[str, Any]:
+    """eta() / cooled_steps() keywords for a case with gpuFV's solidMode on in its fvSolution: the time step after
+    the switch is solidModeMaxDeltaT and the speed-up needs no restart ({} without solid mode)."""
+    from . import speed_options as so
+    try:
+        o = so.read(FoamDict.from_file(case / "system" / "fvSolution"))
+    except OSError:
+        return {}
+    return {"solid_dt": so.max_delta_t(o), "solid_in_file": True} if o.solid_mode else {}
+
+
+def restarts(s: Settings, solid_in_file: bool = False) -> int:
+    """Restarts still to come: none for the speed-up when gpuFV's solid mode is on in the file (the coarse write
+    then goes in live, or with its own restart without runTimeModifiable)."""
+    if solid_in_file:
+        return 0
     return 1 + (1 if s.coarse_write is not None and not s.combine else 0)
 
 
-def cooled_steps(st: State | None, lo: LaserOff, end: float | None, dt: float) -> tuple[float, float] | None:
+def cooled_steps(st: State | None, lo: LaserOff, end: float | None, dt: float,
+                 solid_dt: float | None = None) -> tuple[float, float] | None:
     """(steps to endTime with cooling mode, expected switch time) for a run
     from t = 0 at time step dt (Geometry & mesh estimates); None when
-    cooling mode is off for the case or there is no cooling phase."""
+    cooling mode is off for the case or there is no cooling phase. solid_dt:
+    the speed-up is gpuFV's solid mode (steps of solidModeMaxDeltaT)."""
     if st is None or not st.enabled or lo.t_off is None or not end or dt <= 0:
         return None
     tmp = State(settings=st.settings, last_check=st.last_check)
     tmp.set_laser(lo)
     t_sw = min(end, solid_estimate(tmp, 0.0) or end)
-    return t_sw / dt + (end - t_sw) / max(dt, st.settings.max_delta_t), t_sw
+    return t_sw / dt + (end - t_sw) / max(dt, solid_dt or st.settings.max_delta_t), t_sw
 
 
 @dataclass

@@ -2,6 +2,11 @@
 
 A process counts when its executable's basename equals config
 gpufv.executable; its case is `-case <dir>` resolved against its cwd.
+
+Active-window runs (tools/active_window.py): a segment's gpuFVRun works in
+<case>/activeWindow/w_<t>/ and counts for <case>; the driver itself (a
+python3 running active_window.py <case>) counts for <case> between its
+segments, so the case shows as running and the GPU as taken.
 """
 
 from __future__ import annotations
@@ -29,6 +34,19 @@ class SolverProcess:
     @property
     def elapsed(self) -> float | None:
         return time.time() - self.started if self.started else None
+
+    @property
+    def is_driver(self) -> bool:
+        """An active-window driver (python3 active_window.py), not a solver."""
+        return self.exe == DRIVER
+
+    @property
+    def window(self) -> bool:
+        """A segment's solver of an active-window run (its case is <case>/activeWindow/w_<t>)."""
+        return self.case is not None and self.case.parent.name == "activeWindow" and self.case.name.startswith("w_")
+
+
+DRIVER = "active_window.py"
 
 
 def _boot_time() -> float | None:
@@ -93,15 +111,84 @@ def find_solver_processes(cfg: Config) -> list[SolverProcess]:
     return out
 
 
-def processes_by_case(cfg: Config) -> dict[Path, SolverProcess]:
+def _driver(pid: str, head: bytes) -> SolverProcess | None:
+    """A python process running active_window.py <case> (its case: the first positional argument after the
+    script, against its cwd); the bash -lc wrapper around it does not count (the script is inside one argument)."""
+    argv = [a.decode("utf-8", "replace") for a in head.split(b"\0") if a]
+    if not argv or not os.path.basename(argv[0]).startswith("python"):
+        return None
+    k = next((i for i, a in enumerate(argv) if os.path.basename(a) == DRIVER), None)
+    if k is None:
+        return None
+    case_arg = next((a for a in argv[k + 1:] if not a.startswith("-")), None)
+    p = _read(pid)
+    if p is None or case_arg is None:
+        return None
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        return None
+    case = Path(os.path.normpath(os.path.join(cwd, os.path.expanduser(case_arg))))
+    return SolverProcess(p.pid, p.ppid, case, p.cmdline, DRIVER, p.started)
+
+
+def find_drivers() -> list[SolverProcess]:
+    """Running active-window drivers."""
+    out: list[SolverProcess] = []
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return out
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                head = f.read(4096)
+        except OSError:
+            continue
+        if DRIVER.encode() not in head:
+            continue
+        d = _driver(pid, head)
+        if d is not None:
+            out.append(d)
+    return out
+
+
+def case_key(p: SolverProcess) -> Path | None:
+    """The case a process counts for: a segment's solver counts for the full case."""
+    c = p.case
+    if c is None:
+        return None
+    if p.window:
+        c = c.parent.parent
+    try:
+        return c.resolve()
+    except OSError:
+        return c
+
+
+def processes_by_case(cfg: Config, drivers: bool = True) -> dict[Path, SolverProcess]:
+    """Running solvers by case (a segment's solver under its full case), plus the active-window drivers of cases
+    with no solver running (between two segments)."""
     out: dict[Path, SolverProcess] = {}
     for p in find_solver_processes(cfg):
-        if p.case is not None:
-            try:
-                out[p.case.resolve()] = p
-            except OSError:
-                out[p.case] = p
+        k = case_key(p)
+        if k is not None:
+            out[k] = p
+    if drivers:
+        for d in find_drivers():
+            k = case_key(d)
+            if k is not None and k not in out:
+                out[k] = d
     return out
+
+
+def driver_for(case: Path) -> SolverProcess | None:
+    """The active-window driver running this case, if any."""
+    try:
+        rc = case.resolve()
+    except OSError:
+        rc = case
+    return next((d for d in find_drivers() if case_key(d) == rc), None)
 
 
 def pid_alive(pid: int) -> bool:

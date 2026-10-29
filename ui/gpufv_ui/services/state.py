@@ -18,9 +18,10 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..adapter import active_window as aw
 from ..adapter import cases as cs
 from ..adapter.gpu import GpuSample, query_gpu
-from ..adapter.launcher import ActionResult
+from ..adapter.launcher import ActionResult, aw_stop_tick
 from ..adapter.logparse import LogPatterns
 from ..adapter.processes import SolverProcess, process_from_record, processes_by_case
 from ..config import Config
@@ -190,6 +191,19 @@ class AppState:
             self.git_commit = "unknown"
         return self.git_commit
 
+    def aw_stop_ticks(self) -> None:
+        """The next step of each active-window stop in progress (activeWindow/ui_stop.json; launcher.aw_stop_tick).
+        Not in dry-run mode (a test UI must not act on another UI's stop)."""
+        if self.cfg.dry_run:
+            return
+        with self.cases_lock:
+            paths = [c.path for c in self.cases]
+        for p in paths:
+            if (p / aw.WORK_DIR / aw.STOP_FILE).is_file():
+                res = aw_stop_tick(p, self.cfg)
+                if res is not None and res.ok:
+                    self.message("info", f"{p.name}: {res.message}")
+
     # -- background loops -----------------------------------------------------------
     async def run_loops(self) -> None:
         refresh = float(self.cfg.get("server.refresh_seconds", 3.0))
@@ -211,6 +225,8 @@ class AppState:
                 if t0 - last_cases >= (30.0 if self.clients > 0 else 120.0):
                     last_cases = t0
                     await asyncio.to_thread(self.refresh_cases)
+                # active-window stops in progress: their next step (with or without a browser)
+                await asyncio.to_thread(self.aw_stop_ticks)
                 if t0 - last_cooling >= cooling_every:
                     # cooling mode: with or without a browser (it stops and resumes runs)
                     last_cooling = t0

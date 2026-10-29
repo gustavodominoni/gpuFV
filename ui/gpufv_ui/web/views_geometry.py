@@ -23,6 +23,7 @@ from ..adapter import cooling as co
 from ..adapter import geometry as geo
 from ..adapter import meshgen, metalb
 from ..adapter import power_curve as pc
+from ..adapter import speed_options as so
 from ..adapter.foamdict import NEW_FILE, FoamDict
 from ..adapter.launcher import LaunchError
 from ..adapter.logparse import sample_steps
@@ -1055,8 +1056,15 @@ class Page:
             melt = {k: _pending_float(self.ctx, docs, "system/fvSolution", f"MELTING/{k}") for k in co.MELTING_KEYS}
             key = (pc.FILE, pc.PATH)          # the power curve, pending edit (None: removed) or the file's
             prof = pc.parse(self.ctx.pending[key]) if key in self.ctx.pending else co.melting_profile(self.ctx.case)
+            # gpuFV's solid mode (fvSolution with the pending edits): its time step after the switch, no restart
+            try:
+                spo = so.read(FoamDict.from_file(self.ctx.case / so.FILE), self.ctx.pending)
+            except OSError:
+                spo = so.Options()
+            solid_dt = so.max_delta_t(spo) if spo.solid_mode else None
             cooled = co.cooled_steps(cool, co.laser_off(melt, end_time, (lo_m[2], hi_m[2]), profile=prof),
-                                     end_time, est.dt)
+                                     end_time, est.dt, solid_dt)
+            n_restart = co.restarts(cool.settings, solid_dt is not None)
         counts = self._counts(lo_m, hi_m, regs)
         two = any(k == "B" for k, *_ in regs)
         n_a, n_b = geo.metal_split(counts) if counts is not None else (0, 0)
@@ -1087,9 +1095,11 @@ class Page:
                          f"{end_time * 1e3:.4g} ms)"))
             cool_tip = ""
             if cooled is not None:
-                cool_tip = (f"cooling mode is on for this case: Δt {co.fmt(cool.settings.max_delta_t)} s from about "
+                how = (f"gpuFV's solid mode, Δt up to {co.fmt(solid_dt)} s" if solid_dt is not None
+                       else f"Δt {co.fmt(cool.settings.max_delta_t)} s")
+                cool_tip = (f"cooling mode is on for this case: {how} from about "
                             f"t = {cooled[1] * 1e3:.4g} ms (expected switch: solidification or the set time after laser off), "
-                            f"{co.restarts(cool.settings)} restart(s) of ≈ {co.RESTART_SECONDS:.0f} s")
+                            f"{n_restart} restart(s) of ≈ {co.RESTART_SECONDS:.0f} s")
                 rows.append(("Steps with cooling mode", f"≈ {cooled[0]:,.0f} ({cooled[0] / steps:.0%})", cool_tip))
             if est.s_per_step:
                 sps = est.s_per_step * factor
@@ -1110,7 +1120,7 @@ class Page:
                              "steps × time per step; the time step varies during a run, so this is a rough guide"))
                 if cooled is not None:
                     rows.append(("Run time with cooling mode",
-                                 f"≈ {fdur(cooled[0] * sps + co.restarts(cool.settings) * co.RESTART_SECONDS)}",
+                                 f"≈ {fdur(cooled[0] * sps + n_restart * co.RESTART_SECONDS)}",
                                  cool_tip + "; the same time per step (fewer epsilon iterations make it lower)"))
         rows.append(("Cost per simulated ms", f"≈ {est.cost_ratio:.3g}× this case",
                      "cells ratio × time-step ratio"))

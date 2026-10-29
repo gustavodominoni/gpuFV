@@ -20,9 +20,12 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..adapter import active_window as aw
 from ..adapter import cooling as co
 from ..adapter import events as ev
 from ..adapter.cases import controldict_summary
+from ..adapter.fields import time_dirs
+from ..adapter.processes import driver_for
 from ..adapter.logparse import (LogParser, LogPatterns, LogTail, StepRecord, read_chunk_at, sample_steps,
                                 scan_markers)
 from ..config import Config
@@ -71,6 +74,12 @@ class RunStats:
     log_size: int = 0
     events_session: str = ""
     notes: list[str] = field(default_factory=list)
+    # active-window runs: the part running ("segment 2: 143 of 450 slabs (32 %), z to 9.533 mm" or "full plate"),
+    # the window's z end [mm] (None: the full plate), the parts logged so far, how the ETA was summed
+    aw_window: str = ""
+    aw_z_end_mm: float | None = None
+    aw_parts: list[aw.Segment] = field(default_factory=list)
+    aw_note: str = ""
 
 
 class RunMonitor:
@@ -105,6 +114,15 @@ class RunMonitor:
         self.last_poll = 0.0
         self.error = ""
         self.resets = 0
+        # active-window runs (tools/active_window.py): src is the folder whose log and gpuFV/ records are followed
+        # (the running segment <case>/activeWindow/w_<t>, or the case once the full plate runs); aw_log: the
+        # driver's log of the current run; aw_plan: its --dry-run plan from the case's latest time (the ETA)
+        self.src = case
+        self.aw_log: aw.Plan | None = None
+        self.aw_plan: aw.Plan | None = None
+        self.aw_key: tuple | None = None
+        self.aw_at = 0.0
+        self.aw_error = ""
 
     # -- polling (worker thread) -------------------------------------------------
     def touch(self) -> None:
@@ -117,6 +135,41 @@ class RunMonitor:
         except Exception as e:  # never let a parser problem kill the poller
             self.error = f"{type(e).__name__}: {e}"
 
+    def _follow(self, src: Path) -> None:
+        """Follow another folder's log (the next segment of an active-window run, or the full case)."""
+        self.src = src
+        self.log_path = src / str(self.cfg.get("files.log", "log.gpuFVRun"))
+        self.tail = LogTail(self.log_path, int(self.cfg.get("monitor", {}).get("initial_tail_bytes", 6_000_000)))
+        self._reset()
+        with self.lock:
+            self.overview = []
+        self.events_at = 0.0
+
+    def _poll_window(self, now: float) -> None:
+        """Active-window run: the folder to follow, the driver's log, and (when the case's latest time changed)
+        the plan of the rest of the run from the driver's dry run."""
+        fd = aw.follow_dir(self.case, self.log_path.name)
+        if fd != self.src:
+            self._follow(fd)
+        if now - self.aw_at < 15:
+            return
+        self.aw_at = now
+        self.aw_log = aw.parse(aw.read_log(self.case))
+        if self.aw_log.end_time:
+            self.end_time = self.aw_log.end_time       # the driver lowers endTime while the full plate runs
+        drv = driver_for(self.case)
+        opts = (aw.Options.from_argv(drv.cmdline) if drv is not None else
+                aw.load_options(self.case) or aw.options_from_plan(self.aw_log))
+        times = time_dirs(self.case)
+        key = (times[-1][1] if times else "", tuple(opts.args()))
+        if key != self.aw_key:
+            self.aw_key = key
+            try:
+                self.aw_plan, _ = aw.plan_case(self.case, aw.driver_path(self.cfg.gpufv_root), opts)
+                self.aw_error = ""
+            except (RuntimeError, OSError) as e:
+                self.aw_plan, self.aw_error = None, str(e)
+
     def _poll(self) -> None:
         now = time.time()
         if now - self.end_time_at > 30:
@@ -125,8 +178,12 @@ class RunMonitor:
                 self.end_time = float((cd.get("endTime") or "").split()[0])
             except (ValueError, IndexError):
                 pass
+            if self.aw_log is not None and self.aw_log.end_time:
+                self.end_time = self.aw_log.end_time
             self.cooling = co.load(self.case)
             self.end_time_at = now
+        if aw.is_active(self.case):
+            self._poll_window(now)
         resets_before = self.tail.resets
         lines = self.tail.read_new()
         if self.tail.resets != resets_before:
@@ -149,8 +206,8 @@ class RunMonitor:
             threading.Thread(target=self._background_history, name=f"scan-{self.case.name}", daemon=True).start()
         if now - self.events_at > 10:
             self.events_at = now
-            self.status = ev.read_status(self.case, self.cfg)
-            sess = ev.latest_session(self.case, self.cfg)
+            self.status = ev.read_status(self.src, self.cfg)
+            sess = ev.latest_session(self.src, self.cfg)
             self.events = ev.summarize(sess, self.cfg) if sess else None
             if self.events and not self.recent:
                 lasts = ev.last_events(ev.events_path(sess, self.cfg), 128 << 10)
@@ -202,7 +259,7 @@ class RunMonitor:
 
     def _sample_overview(self) -> None:
         pts: list[OverviewPoint] = []
-        sess = ev.latest_session(self.case, self.cfg)
+        sess = ev.latest_session(self.src, self.cfg)
         epath = ev.events_path(sess, self.cfg) if sess else None
         try:
             if epath is not None and epath.exists():
@@ -318,14 +375,40 @@ class RunMonitor:
             st.cooling_phase, st.cooling_note = cool.phase or "", cool.note
             # the run will speed up once solid: the ETA counts the larger time step from then on
             ce = co.eta(cool, t=st.time, end=st.end_time, sim_rate=st.sim_rate, delta_t=st.delta_t,
-                        s_per_step=st.recent_s_per_step)
+                        s_per_step=st.recent_s_per_step, **co.solid_eta_args(self.case))
             if ce is not None and ce.seconds is not None:
                 st.eta_plain_s, st.eta_note = st.eta_s, ce.note
                 st.eta_s = ce.seconds
                 st.finish_at = time.time() + ce.seconds
+        if self.aw_log is not None:
+            self._window_stats(st)
         if self.error:
             st.notes.append(self.error)
         return st
+
+    def _window_stats(self, st: RunStats) -> None:
+        """Active-window run: the part running, the parts so far, and the ETA summed over the planned parts."""
+        log, plan = self.aw_log, self.aw_plan
+        full = self.src == self.case
+        cur = aw.running_part(plan, st.time, full) if plan is not None else None
+        if cur is None and log is not None and log.segments:
+            cur = log.segments[-1]
+        if cur is not None:
+            st.aw_window = ("full plate" if cur.full else
+                            f"segment {cur.n}: {cur.nw} of {cur.nz} slabs ({100 * cur.share:.0f} %)"
+                            + (f", z to {cur.z_end_mm:.3f} mm" if cur.z_end_mm is not None else ""))
+            st.aw_z_end_mm = None if cur.full else cur.z_end_mm
+        st.aw_parts = list(log.segments) if log is not None else []
+        if plan is not None and cur is not None and st.sim_rate and st.time is not None:
+            e = aw.eta_seconds(plan, st.time, st.sim_rate, cur.nw)
+            if e is not None:
+                left = sum(1 for g in plan.segments if g.t1 > st.time)
+                st.eta_s, st.finish_at = e, time.time() + e
+                st.aw_note = (f"active window: summed over the {left} planned part{'s' if left != 1 else ''} left "
+                              f"(the driver's dry run); s/step in proportion to the window's cells, the time step "
+                              f"as now")
+        elif self.aw_error:
+            st.notes.append(f"active window plan: {self.aw_error}")
 
     def overview_points(self) -> list[OverviewPoint]:
         """Whole-run samples followed by the (decimated) recent steps."""

@@ -175,12 +175,35 @@ def kpi_html(ctx: Ctx, st: RunStats) -> str:
         kpi("ETA", fdur(st.eta_s) if running else DASH,
             (f"finish {fclock(st.finish_at)}" + (f" · ❄ without cooling {fdur(st.eta_plain_s)}" if st.eta_note else ""))
             if running else (info.status.label if info else ""),
-            (st.eta_note + " (writes not counted)") if st.eta_note else
-            "Remaining simulated time / recent simulated-time rate"),
+            st.aw_note or ((st.eta_note + " (writes not counted)") if st.eta_note else
+                           "Remaining simulated time / recent simulated-time rate")),
         kpi("Wall time", fdur(st.exec_time), "ExecutionTime of the current process"),
         kpi("Log", fbytes(st.log_size), f"updated {fage(st.log_mtime)}"),
     ]
+    if st.aw_window:
+        head, _, rest = st.aw_window.partition(": ")
+        parts.insert(1, kpi("Active window", head, rest or "the whole plate is computed",
+                            "Active-window run (tools/active_window.py): each segment computes the plate up to the "
+                            "window's end; its writes are grown back to the full plate"))
     return '<div class="gf-kpis">' + "".join(parts) + "</div>"
+
+
+def window_html(st: RunStats) -> str:
+    """The parts of an active-window run so far (from activeWindow/log.activeWindow)."""
+    if not st.aw_parts:
+        return ""
+    rows = []
+    for g in st.aw_parts:
+        ran = (f"{g.steps:,} steps in {fdur(g.wall_s)}" if g.steps is not None else
+               ("running" if g is st.aw_parts[-1] else DASH))
+        rows.append(f"<tr><td>{esc(g.label)}</td><td class='num gf-mono'>{g.t0:.6g} → {g.t1:.6g} s</td>"
+                    f"<td class='num gf-mono'>{g.nw} / {g.nz} ({100 * g.share:.0f} %)</td>"
+                    f"<td class='num gf-mono'>{'' if g.z_end_mm is None else f'{g.z_end_mm:.3f} mm'}</td>"
+                    f"<td>{esc(ran)}</td><td class='gf-muted'>{esc(g.grown or '')}</td></tr>")
+    return ("<details class='gf-note' style='margin:2px 0 6px'><summary>Active-window parts so far "
+            f"({len(st.aw_parts)}) · now: {esc(st.aw_window)}</summary><table class='gf-plain'><tr><th>Part</th>"
+            "<th class='num'>Simulated time</th><th class='num'>Slabs computed</th><th class='num'>Window to z</th>"
+            "<th>Ran</th><th>Latest write grown</th></tr>" + "".join(rows) + "</table></details>")
 
 
 def progress_html(st: RunStats) -> str:
@@ -245,7 +268,7 @@ def dashboard(ctx: Ctx) -> None:
                         f'</span></div>')
         prog.content = progress_html(st)
         kpis.content = kpi_html(ctx, st)
-        notes.content = "".join(f'<div class="gf-banner warn">{esc(n)}</div>' for n in st.notes)
+        notes.content = window_html(st) + "".join(f'<div class="gf-banner warn">{esc(n)}</div>' for n in st.notes)
         snap = mon.snapshot()
         key = (snap[-1].time if snap else None, len(mon.overview), ctx.prefs.get("xmode"), ctx.prefs.get("window"))
         if key != state["last"]:

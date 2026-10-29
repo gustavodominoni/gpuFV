@@ -334,8 +334,9 @@ def setup(tmp_path, cfg):
     (case / "system" / "controlDict").write_text(CD.replace("0.105", "0.004"))
     (case / "system" / "fvSolution").write_text(FVS)
     (case / "log.run").write_text("start ...\n")
-    st = co.State(enabled=True, allow_restart=True,
-                  settings=co.Settings(eps_steps=50, peak_T=800.0, coarse_write=0.002, combine=True))
+    st = co.State(enabled=True, allow_restart=True,           # the maxDeltaT path (solid mode: test_speed_options)
+                  settings=co.Settings(eps_steps=50, peak_T=800.0, coarse_write=0.002, combine=True,
+                                       solid_mode=False))
     co.save(case, st)
     cfg.dry_run = False
     fake = Fake(case)
@@ -391,13 +392,16 @@ def test_watcher_full_flow_and_no_double_action(setup):
     assert not w3.holds_gpu()
     log = (case / "log.run").read_text()
     assert log.count("[cooling]") >= 4 and "stopping PID 111" in log and "resumed as PID 222" in log
-    # then the coarse writes, once the metal is below 800 K (a new action: live mode again)
+    # then the coarse writes, once the metal is below 800 K (a new action: live mode again); runTimeModifiable is
+    # on, so it goes into the running case: no stop, no restart
     cfg.dry_run = False
     _write_time(case, "0.001", 0, 700.0)
     st = w3.tick_case(case)
-    a = st.open_action()
-    assert a.kinds == ["coarse"] and a.changes[0]["path"] == "writeInterval" and a.changes[0]["new"] == "0.002"
-    assert len(fake.commands) == 2
+    a = st.actions[-1]
+    assert st.open_action() is None and a.step == "done" and a.kinds == ["coarse"]
+    assert a.changes[0]["path"] == "writeInterval" and a.changes[0]["new"] == "0.002"
+    assert _cd(case).get("writeInterval") == "0.002" and (case / a.backup / "controlDict").is_file()
+    assert len(fake.commands) == 1 and fake.starts == 1 and st.phase == "cooling"
 
 
 def test_watcher_time_trigger_sets_switch_time(setup):
@@ -406,7 +410,7 @@ def test_watcher_time_trigger_sets_switch_time(setup):
     (case / "constant" / "physicalProperties.phase1").write_text("Tsolidus 1773;\n")
     st = co.load(case)
     st.settings = co.Settings(after_laser_off_s=0.0002, after_solid_s=0.0, peak_T=None, coarse_write=0.002,
-                              combine=True)
+                              combine=True, solid_mode=False)
     co.save(case, st)
     _write_time(case, "0.0006", 3, 2500.0)              # laser off at 0.000504 s: not yet 0.0002 s later
     st = w.tick_case(case)
@@ -520,3 +524,94 @@ def test_nothing_to_change_needs_no_restart(setup):
     _write_time(case, "0.0006", 0, 1200.0)
     st = w.tick_case(case)
     assert fake.commands == [] and st.applied() == {"speedup"} and st.phase == "solid"
+
+
+def test_watcher_solid_mode_in_file_no_restart(setup):
+    """solidMode yes in fvSolution: gpuFV switches by itself; the watcher only waits for its log line, takes the
+    switch time from it and then coarsens the writes live (runTimeModifiable)."""
+    case, cfg, fake, w, msgs = setup
+    (case / "system" / "fvSolution").write_text(FVS.replace("HS_a 0.3e-3;", "HS_a 0.3e-3;\n    solidMode yes;"))
+    st = co.load(case)
+    st.settings.solid_mode = True
+    co.save(case, st)
+    _write_time(case, "0.0008", 0, 1200.0)            # solid by the UI's test, but gpuFV has not switched yet
+    st = w.tick_case(case)
+    assert st.phase == "liquid" and st.open_action() is None
+    assert fake.commands == [] and st.solid_since is None and st.actions == []
+    lo = co.laser_off_case(case)
+    c = co.check_time(case, "0.0008")
+    assert co.decide(st.settings, lo, c, True, set(), None, solid_mode_on=True)[2].startswith(
+        "waiting for gpuFV's solid mode")
+    (case / "log.gpuFVRun").write_text("Time = 0.00085\ngpuFV: solid mode from t = 0.00085 s (metal peak T 1100 K, "
+                                       "TSolidus 1773 K): energy equation only, maxDeltaT 0.0001\n")
+    _write_time(case, "0.0009", 0, 1100.0)
+    st = w.tick_case(case)
+    assert st.solid_since == 0.00085 and st.phase == "solid" and fake.commands == []
+    _write_time(case, "0.001", 0, 700.0)              # below peak_T: the coarse writes, live
+    st = w.tick_case(case)
+    assert st.phase == "cooling" and fake.commands == [] and fake.starts == 0
+    assert _cd(case).get("writeInterval") == "0.002"
+
+
+def test_watcher_restart_writes_solid_mode(setup):
+    """A running case without solidMode: the speed-up restart writes solidMode yes into fvSolution (backed up)
+    instead of maxDeltaT; a failed resume restores fvSolution."""
+    case, cfg, fake, w, msgs = setup
+    st = co.load(case)
+    st.settings.solid_mode = True
+    co.save(case, st)
+    _write_time(case, "0.0008", 0, 1200.0)
+    a = w.tick_case(case).open_action()
+    assert a.kinds == ["speedup"] and a.changes == [{"path": "MELTING/solidMode", "old": None, "new": "yes",
+                                                     "file": "system/fvSolution"}]
+    fake.procs.clear()
+    fake.alive_pids.clear()
+    fake.finished_reason = "stopped"
+    _write_time(case, "0.00081", 0, 1190.0)
+    a = w.tick_case(case).open_action()
+    assert a.step == "resume_sent"
+    assert FoamDict.from_file(case / "system" / "fvSolution").get("MELTING/solidMode") == "yes"
+    assert _cd(case).get("maxDeltaT") == "4e-7"                       # controlDict untouched
+    assert "solidMode" not in (case / a.backup / "fvSolution").read_text()
+    fake.now += co.RESUME_TIMEOUT + 1
+    st = w.tick_case(case)
+    assert st.phase == "failed" and "fvSolution restored" in st.actions[-1].error
+    assert FoamDict.from_file(case / "system" / "fvSolution").get("MELTING/solidMode") is None
+
+
+def test_solid_mode_eta_and_restarts(tmp_path):
+    st = co.State(enabled=True, settings=co.Settings(max_delta_t=2e-6))
+    st.set_laser(co.LaserOff(0.1, "ramp", velocity=0.1, radius=0.25e-3))
+    plain = co.eta(st, t=0.05, end=0.5, sim_rate=1e-4, delta_t=4e-7, s_per_step=0.04)
+    solid = co.eta(st, t=0.05, end=0.5, sim_rate=1e-4, delta_t=4e-7, s_per_step=0.04, solid_dt=1e-4,
+                   solid_in_file=True)
+    assert solid.seconds < plain.seconds and "solid mode" in solid.note and "0 restarts" in solid.note
+    assert co.restarts(st.settings, True) == 0 and co.restarts(st.settings) == 1
+    n_solid = co.cooled_steps(st, co.LaserOff(0.1, "ramp", velocity=0.1, radius=0.25e-3), 0.5, 4e-7, 1e-4)[0]
+    assert n_solid == pytest.approx(0.11 / 4e-7 + 0.39 / 1e-4)
+    case = tmp_path / "c"
+    (case / "system").mkdir(parents=True)
+    (case / "system" / "fvSolution").write_text(FVS)
+    assert co.solid_eta_args(case) == {}
+    (case / "system" / "fvSolution").write_text(FVS.replace("HS_a 0.3e-3;", "HS_a 0.3e-3; solidMode on; "
+                                                            "solidModeMaxDeltaT 5e-5;"))
+    assert co.solid_eta_args(case) == {"solid_dt": 5e-5, "solid_in_file": True}
+
+
+def test_enable_solid_mode_before_start(tmp_path):
+    case = tmp_path / "c"
+    (case / "system").mkdir(parents=True)
+    (case / "system" / "fvSolution").write_text(FVS)
+    msg = co.enable_solid_mode(case, tmp_path)                  # no binaries snapshot: the current build
+    assert "solidMode yes written" in msg
+    assert FoamDict.from_file(case / "system" / "fvSolution").get("MELTING/solidMode") == "yes"
+    assert co.enable_solid_mode(case, tmp_path) == ""           # already set: left alone
+    (case / "system" / "fvSolution").write_text(FVS.replace("HS_a 0.3e-3;", "HS_a 0.3e-3; solidMode no;"))
+    assert co.enable_solid_mode(case, tmp_path) == ""           # the user's 'no' stays
+
+def test_watcher_stands_down_for_active_window_runs(setup):
+    case, cfg, fake, w, msgs = setup
+    (case / "activeWindow").mkdir()
+    _write_time(case, "0.0008", 0, 1200.0)
+    st = w.tick_case(case)
+    assert fake.commands == [] and st.actions == [] and any("active-window" in t for _, t in msgs)

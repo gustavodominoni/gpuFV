@@ -26,6 +26,7 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 from nicegui import app, run, ui
 
+from ..adapter import active_window as aw
 from ..adapter import derived
 from ..adapter import probe3d as p3
 from ..adapter import streamlines as stl
@@ -52,7 +53,8 @@ SEEDS = {"beam": "Near the beam (± 0.5 mm)", "fast": "Fastest cells (whole phas
          "selection": "Selection box (Field preview)", "uniform": "Uniform random"}
 
 
-LINE_KEYS = {"domain": "Domain", "plates": "Plates", "selection": "Selection", "slice": "Slice", "beam": "Beam"}
+LINE_KEYS = {"domain": "Domain", "plates": "Plates", "selection": "Selection", "slice": "Slice", "beam": "Beam",
+             "window": "Active window end"}
 # the ribbon: (group caption, ((pane key, label, icon, tip), ...)); a button shows its pane beside the view, the
 # same button again closes it; a dot marks a tool that is on while its pane is closed
 RIBBON = (("Display", (("opacity", "Opacity", "opacity", "Opacity curve, window and density of the volume"),
@@ -1122,6 +1124,10 @@ def view3d(ctx: Ctx) -> None:
                 if c2:
                     lines.append({"lo": c2[0], "hi": c2[1], "key": "selection", "colour": "--gf-accent",
                                   "fallback": "#2a78d6", "alpha": 1.0})
+        wz = window_z()
+        if wz is not None and lo[2] < wz < hi[2]:        # an active-window segment computes the plate up to here
+            lines.append({"lo": [lo[0], lo[1], wz], "hi": [hi[0], hi[1], wz], "key": "window", "colour": "--gf-accent",
+                          "fallback": "#2a78d6", "alpha": 0.9})
         bz = beam_z(tname)
         if bz is not None and lo[2] <= bz <= hi[2]:
             bx_ = beam_x()
@@ -1129,6 +1135,14 @@ def view3d(ctx: Ctx) -> None:
             lines.append({"lo": [x, lo[1], bz], "hi": [x, hi[1], bz], "key": "beam", "colour": "--gf-beam",
                           "fallback": "#eb6834", "alpha": 1.0})
         return lines
+
+    def window_z() -> float | None:
+        """The z end [mm] of the active-window segment running now (tools/active_window.py), else None."""
+        p = ctx.proc
+        if p is None or not p.window or not aw.is_active(case):
+            return None
+        cur = aw.parse(aw.read_log(case)).current()
+        return None if cur is None or cur.full or cur.z_end_mm is None else cur.z_end_mm * scale / 1e3
 
     def pv_box():
         """The Field preview's selection as a selection.Box [m] (same case), or None."""

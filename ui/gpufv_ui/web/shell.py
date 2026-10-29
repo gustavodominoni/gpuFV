@@ -16,6 +16,7 @@ from nicegui import run, ui
 import nicegui
 
 from .. import __version__
+from ..adapter import active_window as aw
 from ..adapter import cooling as co
 from ..adapter.fields import structured_grid
 from ..adapter.logparse import read_tail_lines
@@ -629,7 +630,7 @@ class Shell:
                 self.console.content = '<span class="gf-muted">No case selected.</span>'
                 return
             name = ctx.cfg.get("files.log") if tab == "log" else ctx.cfg.get("files.launcher_log")
-            path = ctx.case / str(name)
+            path = aw.console_log(ctx.case, str(name), str(ctx.cfg.get("files.log")))
             try:
                 st = path.stat()
                 sig = (str(path), st.st_size, st.st_mtime, self.console_filter, self.console_errors_only)

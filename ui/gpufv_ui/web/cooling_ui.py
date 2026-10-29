@@ -42,7 +42,17 @@ def summary_rows(case: Path, cfg: Config, st: co.State, lo: co.LaserOff) -> list
                                          f"(laser off + {co.fmt(s.after_laser_off_s)} s), whichever comes first"))
     else:
         rows.append(("Time-step switch", "At solidification"))
-    rows.append(("Action", f"Stop, set maxDeltaT = {co.fmt(s.max_delta_t)} s, resume"))
+    solid_file = bool(co.solid_eta_args(case))
+    if solid_file:
+        rows.append(("Action", "None: gpuFV's solid mode is on (MELTING solidMode yes) and switches to the energy "
+                               "equation alone by itself, without a restart"))
+    elif s.solid_mode:
+        rows.append(("Action", "Stop, set MELTING solidMode yes (gpuFV's solid mode: energy equation alone once the "
+                               f"metal is solid), resume; maxDeltaT = {co.fmt(s.max_delta_t)} s instead when the "
+                               "case's binaries predate solid mode. A run started with cooling mode gets solidMode "
+                               "yes at its start: no restart"))
+    else:
+        rows.append(("Action", f"Stop, set maxDeltaT = {co.fmt(s.max_delta_t)} s, resume"))
     done = [f"peak metal temperature below {s.peak_T:g} K"] if s.peak_T is not None else []
     if s.after_solid_s is not None:
         done.append(f"{co.fmt(s.after_solid_s)} s after the time-step switch")
@@ -52,13 +62,19 @@ def summary_rows(case: Path, cfg: Config, st: co.State, lo: co.LaserOff) -> list
         except OSError:
             end = None
         wi = co.align_interval(end, s.coarse_write)
+        try:
+            live = co.live_write_ok(co.controldict(case))
+        except OSError:
+            live = False
         crit = " or ".join(done) or "none set (write interval is not changed)"
         rows.append(("End of thermally relevant period", crit[:1].upper() + crit[1:]))
         rows.append(("Action", f"Set writeInterval = {co.fmt(wi)} s"
                      + (f" (adjusted from {co.fmt(s.coarse_write)} s so that endTime {co.fmt(end)} s remains a write "
                         f"time)" if abs(wi - s.coarse_write) > 1e-12 * s.coarse_write else "")
+                     + ("; in the running case without a restart (runTimeModifiable yes: gpuFV re-reads "
+                        "controlDict every step)" if live else "")
                      + ("; applied in the same restart as the time-step change when both are due at the same write"
-                        if s.combine else "")))
+                        if s.combine and not solid_file else "")))
     try:
         cd = co.controldict(case)
         tmp = co.State(settings=s, solid_since=st.solid_since, last_check=st.last_check)
@@ -111,6 +127,14 @@ def settings_form(s: co.Settings) -> Callable[[], co.Settings]:
         comb = ui.checkbox("Apply both changes in one restart when due together", value=s.combine).props("dense")
         ui.label("").classes("unit")
         ui.label("").classes("orig")
+        ui.label("Speed-up by").classes("lbl")
+        sm = ui.checkbox("gpuFV's solid mode (recommended): energy equation alone once solid", value=s.solid_mode)\
+            .props("dense").tooltip("A run started with cooling mode gets MELTING solidMode yes: gpuFV switches by "
+                                    "itself, no restart. A running case without it: the restart writes solidMode yes "
+                                    "instead of raising maxDeltaT (the Courant limit of the gas often kept Δt low "
+                                    "anyway). Off: maxDeltaT as before")
+        ui.label("").classes("unit")
+        ui.label("").classes("orig")
 
     def opt(i: ui.input) -> float | None:
         v = (i.value or "").strip()
@@ -137,7 +161,7 @@ def settings_form(s: co.Settings) -> Callable[[], co.Settings]:
         return co.Settings(max_delta_t=m, eps_check=bool(eps_cb.value), eps_steps=int(opt(n_in) or 0),
                            eps_max_iterations=int(float(it_in.value or 0)), peak_T=opt(pk), after_solid_s=opt0(aft),
                            coarse_write=opt(cw), combine=bool(comb.value), after_laser_off_s=opt0(alo),
-                           solid_margin_K=opt0(mg) or 0.0)
+                           solid_margin_K=opt0(mg) or 0.0, solid_mode=bool(sm.value))
     return read
 
 
@@ -146,9 +170,12 @@ def cooling_group(case: Path, cfg: Config, running: bool, readonly: str, log: Ca
     lo = co.laser_off_case(case)
     st = co.load(case) or co.State()
     st.set_laser(lo)
-    ui.label("Optional, per run. Once the laser is off and the melt pool has solidified, or a set time after the "
-             "laser goes off (whichever comes first), the run is stopped, maxDeltaT is increased and the run is "
-             "resumed; later the write interval is coarsened the same way. "
+    ui.label("Optional, per run. With gpuFV's solid mode (the default), a run started with cooling mode gets "
+             "MELTING solidMode yes and switches to the energy equation alone by itself once the metal is solid: no "
+             "restart. Otherwise, once the laser is off and the melt pool has solidified, or a set time after the "
+             "laser goes off (whichever comes first), the run is stopped, solidMode (or a larger maxDeltaT) is set "
+             "and the run is resumed. Later the write interval is coarsened, in the running case when controlDict "
+             "has runTimeModifiable yes. "
              "The UI server does this even with no browser open. Every action is logged in log.run and Messages, "
              "and controlDict is backed up before each change.").classes("gf-note")
     kv(summary_rows(case, cfg, st, lo))
@@ -206,7 +233,7 @@ def start_panel(case: Path, cfg: Config, holder: dict) -> None:
     lo = co.laser_off_case(case)
     st = co.load(case) or co.State()
     st.set_laser(lo)
-    holder["lo"], holder["state"] = lo, st
+    holder["lo"], holder["state"], holder["cfg"] = lo, st, cfg
     with ui.element("div").classes("gf-group").style("margin-top:8px"):
         with ui.element("div").classes("gf-group-title"):
             ui.icon("ac_unit").style("font-size:14px")
@@ -239,4 +266,10 @@ def apply_start_choice(case: Path, holder: dict) -> str:
     if st.phase in ("failed", "finished"):
         st.phase, st.checked_time = "", ""
     co.save(case, st)
-    return f"{case.name}: cooling mode {'enabled' if on else 'disabled'} for this run"
+    extra = ""
+    cfg: Config | None = holder.get("cfg")
+    if on and st.settings.solid_mode and cfg is not None:
+        # before the start: gpuFV's solid mode in fvSolution, so the speed-up needs no restart
+        extra = co.enable_solid_mode(case, Path(str(cfg.get("gpufv.root", "~/gpuFV"))).expanduser(),
+                                     str(cfg.get("gpufv.snapshot_dir", "gpufv-binaries")))
+    return f"{case.name}: cooling mode {'enabled' if on else 'disabled'} for this run" + (f"; {extra}" if extra else "")

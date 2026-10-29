@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
 from nicegui import ui
 
 from ..adapter import power_curve as pc
+from ..adapter import speed_options as so
 from ..adapter.cases import controldict_summary, disk_usage, readonly_reason
 from ..adapter.foamdict import DictEditError, FoamDict
 from ..adapter.launcher import env_from_run_sh, render_run_sh
@@ -607,6 +609,8 @@ def controls(ctx: Ctx) -> None:
             settings_form(ctx, _specs(ctx, "tolerances"))
         with group("Algorithm controls (PIMPLE, MELTING)", "functions"):
             settings_form(ctx, _specs(ctx, "controls"))
+        with group("gpuFV speed options (system/fvSolution, MELTING)", "speed"):
+            speed_options(ctx)
         d = _load(ctx, "system/fvSolution")
         if d:
             with group("All solvers (read-only summary)", "list"):
@@ -642,6 +646,89 @@ def controls(ctx: Ctx) -> None:
         ui.notify(f"Preset '{p.name}': {n} pending change{'s' if n != 1 else ''}")
         if ctx.shell:
             ctx.shell.show(ctx.view)
+
+
+def speed_options(ctx: Ctx) -> None:
+    """solidSurfaceTension/Marangoni and solidMode (adapter/speed_options.py): switches and the solid-mode values,
+    staged as pending edits like the forms above."""
+    fv = _load(ctx, so.FILE)
+    o = so.read(fv, ctx.pending)
+    ui.label(so.CPU_NOTE).classes("gf-note")
+    surf = ui.switch("Surface forces only on liquid surfaces (recommended for speed)",
+                     value=o.liquid_surface_only).props("dense")\
+        .tooltip("solidSurfaceTension no; solidSurfaceMarangoni no; — the surface-tension (+ recoil) and Marangoni "
+                 "forces scaled by the surface's liquid share (T between TSolidus and TLiquidus). On solid surfaces "
+                 "they drove fast gas currents that limited the time step: 1 ms all solid 4150 -> 2043 steps; with the "
+                 "laser on 3377 -> 2785, melt pool within ~1 %.")
+    if o.surface_mixed:
+        ui.label("The file sets only one of solidSurfaceTension / solidSurfaceMarangoni to no; the switch sets "
+                 "both.").classes("st-warn").style("font-size:11px")
+    solid = ui.switch("Solid mode: energy equation only once the metal is solid", value=o.solid_mode).props("dense")\
+        .tooltip("solidMode yes; — once the beam power is 0 and the metal's peak T is below TSolidus - margin (or "
+                 "from solidModeStart), U = 0 and only the temperature is solved, with a large time step, inside "
+                 "the running process (log: 'gpuFV: solid mode from t = ...'). 1 ms all solid: 45 steps instead of "
+                 "4150, bulk metal T within 0.35 K.")
+    box = ui.element("div").classes("gf-form")
+    inputs: dict[str, ui.input] = {}
+    with box:
+        for k, (default, unit, help_) in so.SOLID_PARAMS.items():
+            with ui.element("div").classes("lbl"):
+                ui.label(k)
+                ui.icon("help_outline").tooltip(f"{help_}\n{so.FILE}: MELTING/{k}")
+            inputs[k] = text_input(o.params.get(k) or "", placeholder=f"default {default:g}" if default is not None
+                                   else "not set")
+            ui.label(unit).classes("unit")
+            ui.label("").classes("orig")
+    box.set_visibility(o.solid_mode)
+    err = ui.label("").classes("st-crit").style("font-size:11px")
+    note = ui.label("").classes("gf-note")
+    try:
+        from ..adapter import cooling as co
+        lo = co.laser_off_case(ctx.case)
+        rec = so.recommendation(lo.t_off, lo.end_time, o)
+    except Exception:            # unreadable dictionaries: no hint
+        rec = ""
+    if rec:
+        ui.label("Recommended: " + rec).classes("st-warn").style("font-size:11.5px")
+    metal_b = (ctx.case / "constant" / "physicalProperties.metalB").is_file()
+    ok, why = so.support(ctx.case, Path(str(ctx.cfg.get("gpufv.root", "~/gpuFV"))).expanduser(), metal_b=metal_b,
+                         snapshot_dir=str(ctx.cfg.get("gpufv.snapshot_dir", "gpufv-binaries")))
+    if not ok:
+        note.text = (f"This case's own binaries cannot run solid mode ({why}): a resume of this case would not use "
+                     f"it. A new run (File › New run) gets the current build.")
+
+    def stage(edits: dict[str, str | None]) -> None:
+        for path, v in edits.items():
+            key = (so.FILE, path)
+            cur = fv.get(path) if fv else None
+            if (v is None and cur is None) or (v is not None and cur is not None and v.strip() == cur.strip()):
+                ctx.pending.pop(key, None)
+            else:
+                ctx.pending[key] = v
+        if ctx.shell:
+            ctx.shell.refresh_pending()
+        redraw = ctx.prefs.get("redraw_pending")
+        if redraw:
+            redraw()
+
+    def on_surface(e) -> None:          # off: removed where the file has them, a pending 'no' dropped
+        stage({k: so.surface_edits(bool(e.value), fv).get(k) for k in so.SURFACE_KEYS})
+
+    def on_solid(_=None) -> None:
+        box.set_visibility(bool(solid.value))
+        params = {k: w.value for k, w in inputs.items()}
+        errs = so.validate_params(params) if solid.value else []
+        err.text = "; ".join(errs)
+        if errs:
+            return
+        stage({p: so.solid_edits(bool(solid.value), params, fv).get(p)
+               for p in [so.SOLID] + [f"MELTING/{k}" for k in so.SOLID_PARAMS]})
+
+    surf.on_value_change(on_surface)
+    solid.on_value_change(on_solid)
+    for w in inputs.values():
+        w.on("blur", on_solid)
+        w.on("keydown.enter", on_solid)
 
 
 # ---------------------------------------------------------------------- run settings

@@ -26,10 +26,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import Config
+from . import active_window as aw
 from .cases import is_case, readonly_reason
 from .fields import is_time_name, time_dirs
 from .foamdict import DELETE_FILE, NEW_FILE, DeletedFile, DictEditError, FoamDict
-from .processes import SolverProcess, processes_by_case
+from .processes import SolverProcess, driver_for, processes_by_case
 
 
 class LaunchError(RuntimeError):
@@ -294,9 +295,9 @@ def _run_sh(case: Path, cfg: Config) -> Path:
     return case / str(cfg.get("files.run_script", "run.sh"))
 
 
-def launch_commands(case: Path, cfg: Config) -> tuple[list[str], list[str]]:
-    """(argv to execute from WSL, human-readable equivalents)."""
-    run_sh = _run_sh(case, cfg)
+def launch_commands(case: Path, cfg: Config, script: Path | None = None) -> tuple[list[str], list[str]]:
+    """(argv to execute from WSL, human-readable equivalents) of the case's run.sh (or another start script)."""
+    run_sh = script or _run_sh(case, cfg)
     q = shlex.quote(str(run_sh))
     mode = str(cfg.get("launch.mode", "windows_hidden"))
     wsl_detached = f"setsid nohup bash {q} > /dev/null 2>&1 < /dev/null &"
@@ -395,6 +396,145 @@ def send_command(case: Path, cfg: Config, command: str, args: dict | None = None
     return ActionResult(command, human, True, f"{command} sent (applied at the next step boundary)")
 
 
+# -- active-window runs (tools/active_window.py) ---------------------------------------------
+#
+# Start writes <case>/run_window.sh (the driver's command line, like run.sh) and launches it detached the same way
+# as run.sh; Resume starts it again (the driver continues from the case's latest time). Stop: see
+# active_window.stop_step: the UI records the stop in activeWindow/ui_stop.json and aw_stop_tick (the state's
+# background loop) takes its steps, so no segment's work is lost.
+
+def aw_check(case: Path, cfg: Config, procs: dict[Path, SolverProcess] | None = None) -> str:
+    """'' when an active-window run may start now, else the reason."""
+    why = aw.requirements(case)
+    if why:
+        return why
+    driver = aw.driver_path(cfg.gpufv_root)
+    if not driver.is_file():
+        return f"the driver {driver} is not there (gpuFV main from 3c5b53e)"
+    procs = processes_by_case(cfg) if procs is None else procs
+    if procs:
+        p = next(iter(procs.values()))
+        return f"another run is going (PID {p.pid}, {p.case}); one GPU: wait for it"
+    why = readonly_reason(case, cfg)
+    return f"the case is {why}" if why else ""
+
+
+def aw_start(case: Path, cfg: Config, opts: aw.Options, *, dry_run: bool, resume: bool = False) -> ActionResult:
+    action = "resume" if resume else "start"
+    script = case / aw.SCRIPT
+    driver, env_script = aw.driver_path(cfg.gpufv_root), cfg.path_of("gpufv.env_script")
+    argv, human = launch_commands(case, cfg, script)
+    cmd = " ".join(shlex.quote(a) for a in aw.driver_argv(driver, case, opts, env_script))
+    human = [f"# {script.name} runs: {cmd} >> {aw.OUT} 2>&1", *human]
+    why = aw_check(case, cfg)
+    if why:
+        return ActionResult(action, human, False, f"cannot {action} with an active window: {why}", ok=False)
+    if dry_run:
+        return ActionResult(action, human, False, f"dry run: would write {script.name} and {action} {case.name} "
+                            f"with an active window (margin {opts.margin * 1e3:g} mm, chunk {opts.chunk * 1e3:g} mm)")
+    try:
+        script.write_text(aw.render_script(case, driver, opts, env_script, time.strftime("%Y-%m-%d %H:%M:%S")))
+        script.chmod(0o755)
+        aw.save_options(case, opts)
+        aw.clear_stop(case)
+        subprocess.Popen(argv, cwd=str(case), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, env=dict(os.environ))
+    except OSError as e:
+        return ActionResult(action, human, False, f"{action} failed: {e}", ok=False)
+    return ActionResult(action, human, True, f"{action}ed {case.name} with an active window; the driver plans the "
+                        f"first segment (activeWindow/log.activeWindow)")
+
+
+def _aw_solver(case: Path, cfg: Config) -> SolverProcess | None:
+    try:
+        key = case.resolve()
+    except OSError:
+        key = case
+    return processes_by_case(cfg, drivers=False).get(key)
+
+
+def aw_stop_commands(case: Path, cfg: Config) -> list[str]:
+    rel = str(cfg.get("files.command_file", "gpuFV/commands.jsonl"))
+    p, d = _aw_solver(case, cfg), driver_for(case)
+    out = []
+    if d is not None:
+        out.append(f"kill -TERM {d.pid}    # the active-window driver (after the segment's last write is grown "
+                   f"back)")
+    if p is not None and p.case is not None:
+        out.append(f"echo '{{\"command\":\"stop\",\"args\":{{\"write\":true}}}}' >> "
+                   f"{shlex.quote(str(p.case / rel))}    # gpuFVRun writes and exits")
+    return out
+
+
+def aw_stop(case: Path, cfg: Config, *, dry_run: bool) -> ActionResult:
+    """Starts a stop of an active-window run (aw_stop_tick finishes it from the background loop)."""
+    human = aw_stop_commands(case, cfg)
+    if not human:
+        return ActionResult("stop", [], False, "no active-window driver or segment running for this case", ok=False)
+    if dry_run:
+        return ActionResult("stop", human, False, "dry run: would stop the running part (it writes), wait for its "
+                            "last write to be grown back, then stop the driver")
+    try:
+        aw.save_stop(case, {"requested": time.time(), "sent_to": None, "steps": []})
+    except OSError as e:
+        return ActionResult("stop", human, False, f"stop failed: {e}", ok=False)
+    res = aw_stop_tick(case, cfg)
+    return ActionResult("stop", human, True, "stopping the active-window run: " + (res.message if res else "started"))
+
+
+def _kill_driver(d: SolverProcess) -> list[str]:
+    """SIGTERM to the driver, and to its bash -lc wrapper (not to run_window.sh, which then just logs the exit)."""
+    done = []
+    for pid in (d.pid, d.ppid):
+        if pid <= 1:
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read()
+        except OSError:
+            continue
+        if pid == d.pid or (aw.DRIVER.encode() in cmd and b"python" in cmd):
+            try:
+                os.kill(pid, signal.SIGTERM)
+                done.append(str(pid))
+            except OSError:
+                pass
+    return done
+
+
+def aw_stop_tick(case: Path, cfg: Config) -> ActionResult | None:
+    """The next step of a stop in progress (activeWindow/ui_stop.json), or None when there is none."""
+    rec = aw.load_stop(case)
+    if rec is None or rec.get("done"):
+        return None
+    drv, p = driver_for(case), _aw_solver(case, cfg)
+    kind = None if p is None else ("window" if p.window else "full")
+    step = aw.stop_step(driver_alive=drv is not None, solver=kind, solver_dir=str(p.case) if p else None,
+                        sent_to=rec.get("sent_to"), last_kind=aw.parse(aw.read_log(case)).last_kind)
+    msg = ""
+    if step in ("kill_driver", "kill_driver_command") and drv is not None:
+        pids = _kill_driver(drv)
+        msg = f"driver stopped (SIGTERM to PID {', '.join(pids)})"
+    if step in ("command", "kill_driver_command") and p is not None and p.case is not None:
+        r = send_command(p.case, cfg, "stop", {"write": True}, dry_run=False)
+        rec["sent_to"] = str(p.case)
+        msg = (msg + "; " if msg else "") + (f"stop sent to {p.case.name} (it writes, then the driver grows the write "
+                                             f"back)" if r.ok else r.message)
+    if step == "done":
+        rec["done"] = time.time()
+        msg = "stopped: Resume continues from the latest written time"
+    elif step == "wait":
+        msg = ("waiting for the segment's last write to be grown back" if kind is None
+               else f"waiting for {p.case.name if p and p.case else 'gpuFVRun'} to write and exit")
+    rec["steps"] = (rec.get("steps") or [])[-20:] + [[time.time(), step]]
+    rec["note"] = msg
+    try:
+        aw.save_stop(case, rec)
+    except OSError:
+        pass
+    return ActionResult("stop", [], step != "wait", msg)
+
+
 def snapshot_commands(case: Path, cfg: Config) -> list[str]:
     return [f"bash {shlex.quote(str(_run_sh(case, cfg)))} --snapshot-only"]
 
@@ -409,4 +549,5 @@ def validate_new_name(name: str) -> str:
 __all__ = ["ActionResult", "Edit", "LaunchError", "DictEditError", "apply_edits", "create_run", "finish_new_case",
            "is_field_file", "open_dict", "render_run_sh",
            "launch_commands", "start", "stop", "send_command", "check_can_start", "env_from_run_sh",
-           "snapshot_commands", "validate_new_name"]
+           "snapshot_commands", "validate_new_name", "aw_check", "aw_start", "aw_stop", "aw_stop_tick",
+           "aw_stop_commands"]

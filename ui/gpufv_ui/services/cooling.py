@@ -31,7 +31,8 @@ from typing import Callable
 from ..adapter import cooling as co
 from ..adapter import events as ev
 from ..adapter import launcher as la
-from ..adapter.foamdict import DictEditError
+from ..adapter import speed_options as so
+from ..adapter.foamdict import DictEditError, FoamDict
 from ..adapter.processes import SolverProcess, pid_alive, process_from_record, processes_by_case
 from ..config import Config
 
@@ -126,8 +127,16 @@ class CoolingWatcher:
             self.held.discard(str(case))
             return st
         procs = self.effects.procs() if procs is None else procs
-        proc = self._proc(case, procs)
         act = st.open_action()
+        if act is None and (case / "activeWindow").is_dir():
+            # an active-window run (tools/active_window.py): its solver runs in activeWindow/w_*, the driver
+            # restarts it per segment and coarsens the writes itself (--cool-write); a stop or restart from here
+            # would hit the wrong process
+            self._once(case, st, "active-window", "info", "not used for active-window runs: the driver sets the "
+                                                           "cooling writes (--cool-write), solid mode is in fvSolution")
+            self.held.discard(str(case))
+            return st
+        proc = self._proc(case, procs)
         before = json.dumps(st.to_json(), sort_keys=True, default=str)
         if act is not None:
             self._advance(case, st, act, proc)
@@ -208,18 +217,42 @@ class CoolingWatcher:
                                         s.eps_max_iterations)
         if not s.eps_check:
             eps_ok, eps_note = True, f"{eps_note} (not required)"
-        # the switch time: solidification or the set time after laser off, whichever is first
-        if st.solid_since is None and (co.is_solid(c, eps_ok) or co.timed_switch(s, lo, c)):
-            st.solid_since = c.time
-        phase, actions, reason = co.decide(s, lo, c, eps_ok, st.applied(), st.solid_since)
+        # gpuFV's solid mode on in the case: it switches by itself (its log says when), no speed-up restart
+        try:
+            fv = FoamDict.from_file(case / so.FILE)
+        except OSError:
+            fv = None
+        solid_on = so.read(fv).solid_mode
+        entered = co.solid_mode_entered(case, str(self.cfg.get("files.log", "log.gpuFVRun"))) if solid_on else None
+        # the switch time: solidification or the set time after laser off, whichever is first (with solid mode:
+        # when gpuFV entered it)
+        if st.solid_since is None:
+            if solid_on:
+                st.solid_since = entered
+            elif co.is_solid(c, eps_ok) or co.timed_switch(s, lo, c):
+                st.solid_since = c.time
+        phase, actions, reason = co.decide(s, lo, c, eps_ok, st.applied(), st.solid_since, solid_mode_on=solid_on,
+                                           entered=entered)
         st.phase, st.checked_time, st.last_check = phase, name, c.to_json() | {"eps": eps_note}
         self._set_phase(st)
         if not actions:
             return
         cd = co.controldict(case)
-        changes, notes = co.planned_changes(cd, actions, s)
+        solid_ok = False
+        if "speedup" in actions and s.solid_mode:
+            metal_b = (case / "constant" / "physicalProperties.metalB").is_file()
+            solid_ok, why = so.support(case, Path(str(self.cfg.get("gpufv.root", "~/gpuFV"))).expanduser(),
+                                       metal_b=metal_b,
+                                       snapshot_dir=str(self.cfg.get("gpufv.snapshot_dir", "gpufv-binaries")))
+            if not solid_ok:
+                self._once(case, st, f"nosolid-{name}", "info", f"solid mode not used: {why}; raising maxDeltaT")
+        changes, notes = co.planned_changes(cd, actions, s, fv=fv, solid_ok=solid_ok)
         now = self.effects.clock()
         aid = f"c{len(st.actions) + 1}-{int(now)}"
+        if changes and actions == ["coarse"] and co.live_write_ok(cd):
+            self._live_coarse(case, st, co.Action(aid, actions, c.time, reason, "edited", now, now, name,
+                                                  changes=[ch.__dict__ for ch in changes], notes=notes))
+            return
         if not changes:
             st.actions.append(co.Action(aid, actions, c.time, reason, "done", now, now, name, notes=notes))
             self._set_phase(st)
@@ -321,25 +354,53 @@ class CoolingWatcher:
         a.step, a.stopped_time, a.updated = "stopped", latest[1], self.effects.clock()
         self._log(case, st, "info", f"stopped; {latest[1]}/ written and complete", latest[0])
 
+    def _files(self, a: co.Action) -> list[str]:
+        """The dictionaries an action edits (controlDict, and fvSolution for solidMode)."""
+        return sorted({ch.get("file", "system/controlDict") for ch in a.changes})
+
+    def _write_changes(self, case: Path, a: co.Action) -> None:
+        """Backs every edited dictionary up to .gpufv-ui/cooling-<stamp>-<id>/ and edits it as text."""
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.effects.clock()))
+        bdir = case / co.UI_DIR / f"cooling-{stamp}-{a.id}"
+        bdir.mkdir(parents=True, exist_ok=True)
+        for f in self._files(a):
+            shutil.copy2(case / f, bdir / Path(f).name)
+        a.backup = str(bdir.relative_to(case))
+        for f in self._files(a):
+            d = FoamDict.from_file(case / f)
+            co.apply_changes(d, [co.DictChange(**ch) for ch in a.changes])
+            d.save()
+
     def _edit(self, case: Path, st: co.State, a: co.Action) -> None:
         now = self.effects.clock()
-        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
-        bdir = case / co.UI_DIR / f"cooling-{stamp}-{a.id}"
-        src = case / "system" / "controlDict"
         try:
-            bdir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, bdir / "controlDict")
-            a.backup = str(bdir.relative_to(case))
-            cd = co.controldict(case)
-            co.apply_changes(cd, [co.DictChange(**ch) for ch in a.changes])
-            cd.save()
+            self._write_changes(case, a)
         except (OSError, DictEditError) as e:
-            self._fail(case, st, a, f"controlDict edit failed: {e}", restore=bool(a.backup))
+            self._fail(case, st, a, f"{' / '.join(Path(f).name for f in self._files(a))} edit failed: {e}",
+                       restore=bool(a.backup))
             return
         a.step, a.updated = "edited", now
         self._record_origin(case, a)
         what = ", ".join(f"{ch['path']} {ch['new']}" for ch in a.changes)
-        self._log(case, st, "info", f"controlDict: {what} (backup {a.backup}/controlDict)", a.sim_time)
+        self._log(case, st, "info", f"{' / '.join(Path(f).name for f in self._files(a))}: {what} "
+                                    f"(backup {a.backup}/)", a.sim_time)
+
+    def _live_coarse(self, case: Path, st: co.State, a: co.Action) -> None:
+        """The coarse writeInterval without a restart: gpuFV re-reads controlDict every step with
+        runTimeModifiable on (Time::run()), so the running process takes it at its next step."""
+        what = ", ".join(f"{ch['path']} {ch['old']} -> {ch['new']}" for ch in a.changes)
+        if self.cfg.dry_run:
+            self._once(case, st, f"dry-live-{a.trigger_name}", "info",
+                       f"dry run: {a.reason}: would set {what} in the running case (no restart)")
+            return
+        st.actions.append(a)
+        try:
+            self._write_changes(case, a)
+        except (OSError, DictEditError) as e:
+            self._fail(case, st, a, f"controlDict edit failed: {e}", restore=bool(a.backup))
+            return
+        self._record_origin(case, a)
+        self._done(case, st, a, f"{what} in the running case (runTimeModifiable: no restart; backup {a.backup}/)")
 
     def _resume(self, case: Path, st: co.State, a: co.Action) -> None:
         procs = self.effects.procs()
@@ -365,13 +426,16 @@ class CoolingWatcher:
         a.step, a.error, a.updated = "failed", why, self.effects.clock()
         st.phase = "failed"
         if restore and a.backup:
-            try:
-                cur = case / "system" / "controlDict"
-                shutil.copy2(cur, case / a.backup / "controlDict.cooling-edited")
-                shutil.copy2(case / a.backup / "controlDict", cur)
-                why += f"; controlDict restored from {a.backup}/"
-            except OSError as e:
-                why += f"; restoring controlDict FAILED: {e}"
+            for f in self._files(a):
+                name = Path(f).name
+                try:
+                    cur = case / f
+                    if (case / a.backup / name).is_file():
+                        shutil.copy2(cur, case / a.backup / f"{name}.cooling-edited")
+                        shutil.copy2(case / a.backup / name, cur)
+                        why += f"; {name} restored from {a.backup}/"
+                except OSError as e:
+                    why += f"; restoring {name} FAILED: {e}"
         a.error = why
         self._log(case, st, "error", why + ". Cooling mode does not retry: resume by hand (Run > Resume).")
 
@@ -386,7 +450,7 @@ class CoolingWatcher:
         at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self.effects.clock()))
         meta.setdefault("edits", [])
         for ch in a.changes:
-            meta["edits"].append({"file": "system/controlDict", "path": ch["path"], "value": ch["new"],
+            meta["edits"].append({"file": ch.get("file", "system/controlDict"), "path": ch["path"], "value": ch["new"],
                                   "by": "cooling mode", "sim_time": a.sim_time, "at": at, "action": a.id})
         try:
             p.write_text(json.dumps(meta, indent=2))

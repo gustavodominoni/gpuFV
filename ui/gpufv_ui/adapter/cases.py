@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import Config, Root, expand
+from . import active_window as aw
 from . import events as ev
 from .fields import is_time_name, time_dirs
 from .foamdict import FoamDict
@@ -250,8 +251,28 @@ def case_status(case: Path, cfg: Config, procs: dict[Path, SolverProcess], patte
     parser = LogParser(patterns)
     steps = parser.feed(tail)
     log_time = steps[-1].time if steps else (parser.cur.time if parser.cur else None)
+    aw_on = aw.is_active(case)
+    if aw_on and (proc is None or proc.window):
+        # an active-window run: the times and the solver's log are those of the segment running (or the last one)
+        seg_log = aw.follow_dir(case, log.name) / log.name
+        if seg_log != log:
+            parser = LogParser(patterns)
+            steps = parser.feed(read_tail_lines(seg_log, 400, 96 << 10))
+            log_time = steps[-1].time if steps else (parser.cur.time if parser.cur else log_time)
     if proc is not None:
+        if proc.is_driver:
+            return CaseStatus("running", f"PID {proc.pid} (active-window driver, between segments)", proc.pid,
+                              log_time)
+        if proc.window:
+            return CaseStatus("running", f"PID {proc.pid} (active window, {proc.case.name})", proc.pid, log_time)
         return CaseStatus("running", f"PID {proc.pid}", proc.pid, log_time)
+    if aw_on:
+        plan = aw.parse(aw.read_log(case))
+        if plan.end_reached:
+            return CaseStatus("finished", "end time reached (active window)", None, log_time)
+        if not log.exists():
+            return CaseStatus("stopped", "active-window run stopped (no driver running); Resume continues from the "
+                              "latest written time", None, log_time)
     # gpuFV's own record of its process (status.json; gpuFV from 2026-10-16)
     status = ev.read_status(case, cfg)
     if status is not None and status.state in ("running", "paused"):
@@ -324,9 +345,10 @@ def case_info(case: Path, cfg: Config, procs: dict[Path, SolverProcess], pattern
             act.append(p.stat().st_mtime)
         except OSError:
             pass
+    has_log = log.exists() or (aw.is_active(case) and aw.has_solver_log(case, log.name))
     info = CaseInfo(case, root or root_of(case, cfg), st, end_time, num("writeInterval"), cd.get("startFrom"),
                     times, max(act) if act else None, readonly_reason(case, cfg, st.state == "running"),
-                    log.exists())
+                    has_log)
     return info
 
 
