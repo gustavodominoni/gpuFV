@@ -118,7 +118,7 @@ def _driver(pid: str, head: bytes) -> SolverProcess | None:
     if not argv or not os.path.basename(argv[0]).startswith("python"):
         return None
     k = next((i for i, a in enumerate(argv) if os.path.basename(a) == DRIVER), None)
-    if k is None:
+    if k is None or "--stop" in argv[k + 1:] or "--dry-run" in argv[k + 1:]:   # a stop request or a plan: no run
         return None
     case_arg = next((a for a in argv[k + 1:] if not a.startswith("-")), None)
     p = _read(pid)

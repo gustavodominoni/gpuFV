@@ -272,15 +272,25 @@ def _read_line(p: Path) -> str:
 
 
 def driver_pid(case: Path) -> int | None:
-    """The PID in activeWindow/driver.pid when that process is alive (a driver from da1d1b7 runs), else None."""
+    """The PID in activeWindow/driver.pid when that process is this case's driver (a driver from da1d1b7 runs):
+    its /proc/<pid>/cmdline runs active_window.py with this case among its arguments (not a reused PID)."""
     try:
         pid = int(_read_line(case / WORK_DIR / PID_FILE).split()[0])
-        os.kill(pid, 0)
-    except (ValueError, IndexError, ProcessLookupError):
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = [a.decode("utf-8", "replace") for a in f.read(8192).split(b"\0") if a]
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except (ValueError, IndexError, OSError):
         return None
-    except PermissionError:
-        pass
-    return pid
+    k = next((i for i, a in enumerate(argv) if os.path.basename(a) == DRIVER), None)
+    if k is None:
+        return None
+    try:
+        want = case.resolve()
+        hit = any(Path(os.path.normpath(os.path.join(cwd, os.path.expanduser(a)))).resolve() == want
+                  for a in argv[k + 1:] if not a.startswith("-"))
+    except OSError:
+        return None
+    return pid if hit else None
 
 
 def current_dir(case: Path) -> Path | None:

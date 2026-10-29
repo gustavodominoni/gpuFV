@@ -195,6 +195,8 @@ def test_newer_driver_stops_itself(tmp_path):
     """driver.pid alive: Stop runs the driver's --stop (the flag, and stop (write) to the folder in 'current');
     the console follows 'current'."""
     import os
+    import subprocess
+    import sys
     c = _case(tmp_path)
     W = c / "activeWindow"
     w, old = W / "w_0.045", W / "w_0"
@@ -205,9 +207,27 @@ def test_newer_driver_stops_itself(tmp_path):
     assert aw.driver_pid(c) is None and aw.current_dir(c) is None
     (W / aw.PID_FILE).write_text("999999999\n")         # no such process: a driver that was killed
     assert aw.driver_pid(c) is None
-    (W / aw.PID_FILE).write_text(f"{os.getpid()}\n")
-    (W / aw.CURRENT).write_text(f"{w}\n")
-    assert aw.driver_pid(c) == os.getpid() and aw.follow_dir(c) == w
+    (W / aw.PID_FILE).write_text(f"{os.getpid()}\n")    # a live process that is not the driver (a reused PID)
+    assert aw.driver_pid(c) is None
+    stand_in = tmp_path / "bin" / "active_window.py"   # a driver stand-in: active_window.py <case>, relative path
+    stand_in.parent.mkdir()
+    stand_in.write_text("import time\ntime.sleep(60)\n")
+    proc = subprocess.Popen([sys.executable, str(stand_in), "case", "--margin", "0.004"], cwd=str(tmp_path))
+    try:
+        (W / aw.PID_FILE).write_text(f"{proc.pid}\n")
+        (W / aw.CURRENT).write_text(f"{w}\n")
+        assert aw.driver_pid(c) == proc.pid and aw.follow_dir(c) == w
+        assert aw.driver_pid(_case(tmp_path / "other")) is None          # not this case's driver
+        (tmp_path / "other" / "case" / "activeWindow").mkdir()
+        (tmp_path / "other" / "case" / "activeWindow" / aw.PID_FILE).write_text(f"{proc.pid}\n")
+        assert aw.driver_pid(tmp_path / "other" / "case") is None
+        _stop_checks(c, w, W)
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def _stop_checks(c: Path, w: Path, W: Path) -> None:
     assert la.aw_stop_commands(c, _Cfg(), after_segment=True)[0].endswith(f"{c} --stop --after-segment")
     r = la.aw_stop(c, _Cfg(), dry_run=True)
     assert r.ok and not r.executed and aw.stop_request(c) is None

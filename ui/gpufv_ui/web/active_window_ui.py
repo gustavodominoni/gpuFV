@@ -177,7 +177,10 @@ def run_group(case: Path, cfg: Config, running: bool, on_stop_after=None) -> Non
     cur = plan.current()
     if (on_stop_after is not None and running and pid is not None and asked is None and cur is not None
             and not cur.full):
-        ui.button(f"Stop after {cur.label} (t = {cur.t1:.6g} s)", icon="stop_circle", on_click=on_stop_after)\
+        cdir = aw.current_dir(case)
+        where = f" ({cdir.name})" if cdir is not None and cdir != case else ""
+        ui.button(f"Stop after the running segment{where}, at t = {cur.t1:.6g} s", icon="stop_circle",
+                  on_click=on_stop_after)\
             .props("dense flat no-caps").classes("gf-btn flat")\
             .tooltip("The running segment reaches its planned end; the driver grows its writes back and exits "
                      "instead of starting the next segment (active_window.py --stop --after-segment)")
