@@ -149,6 +149,35 @@ The order along z is always THERMAL | FULL | DORMANT. Each is one contiguous ran
   flow. But it must be checked against the experiment, and the CPU beamWeldFoam does not have it.
 - **No gain** for short plates where the pool spans most of the length, or for beams that cover the whole plate.
 
+## 5b. As built (2026-10-29, branch active-region)
+
+**S1:** MELTING `solidSurfaceTension no` and `solidSurfaceMarangoni no`.
+- The surface-tension face force and the Marangoni force are multiplied by clamp01((T − Ts)/(Tl − Ts)).
+- The gas driver turned out to be CSF on solid surfaces. Marangoni alone changed nothing.
+- 1 ms, all solid: 4150 → 2043 steps.
+- 1 ms with the laser on: 3377 → 2785 steps. Molten cells and peak T −1.3%, fusion-zone Jaccard 0.998.
+
+**S2:** MELTING `solidMode yes`, with `solidModeStart`, `solidModeMargin`, `solidModeMaxDeltaT` and
+`solidModeCheckInterval`.
+- 1 ms all solid in 45 steps instead of 4150.
+- Bulk metal T within 0.35 K.
+
+**S0:** s/step 0.0195 / 0.0335 / 0.0482 for 80 / 160 / 240 slabs: close to proportional.
+
+**S3 is built as a driver, not in the kernels:** `tools/active_window.py` with `tools/window_grow.py`.
+- **How it works:**
+  - Each segment runs a blockMesh copy of the case cut at beam + margin + chunk. The cut face joins frontAndBack,
+    like the plate's end.
+  - The fields are resized exactly. The cell order and each patch's face order (z fastest or z slowest, detected
+    from C) give whole slabs.
+  - The segment's writes are grown back to the full plate. The slabs that were never computed keep the segment's
+    start values.
+  - phi is recomputed by gpuFV at each restart (pcorr).
+- **Why not in the kernels:** the in-kernel version would need about 160 kernel launches, the multigrid and the
+  Krylov solvers to work on a sub-range with cut faces. The driver gives the same dormant-zone gain with the solver
+  unchanged.
+- **Not done:** S4 (the thermal-only wake) needs the in-kernel version.
+
 ## 6. Alternatives considered
 - **Beam-fixed (moving) frame, with the plate flowing through the domain:** much smaller domain, but no start or
   stop transients, the gap would have to be uniform along z, and VOF transport of the solid bead smears it. Rejected.
