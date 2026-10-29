@@ -329,8 +329,8 @@ def heat_source(ctx: Ctx) -> None:
         except (TypeError, ValueError):
             return
         fill_shape(pc.shape_of(cs["pts"]))
-        draw_rows()
         stage()
+        draw_rows()
 
     ui.on("gf_curve", on_drag)
 
@@ -376,8 +376,8 @@ def heat_source(ctx: Ctx) -> None:
         cs["pts"] = pc.Shape(v["start"] * 1e-3, v["up"] * 1e-3, v["peak"], v["off"] * 1e-3,
                              v["down"] * 1e-3).points()
         custom_lbl.set_visibility(False)
-        draw_rows()
         stage()
+        draw_rows()
 
     def draw_rows() -> None:
         rows_box.clear()
@@ -406,19 +406,21 @@ def heat_source(ctx: Ctx) -> None:
         fill_shape(sh)
         stage()
 
+    # in every handler stage() (which pushes the points to the chart editor) runs BEFORE draw_rows(): draw_rows
+    # deletes the table's buttons, and NiceGUI refuses JavaScript from the handler of a deleted button (the ✕)
     def remove(k: int) -> None:
         if 0 <= k < len(cs["pts"]):
             del cs["pts"][k]
         fill_shape(pc.shape_of(cs["pts"]))
-        draw_rows()
         stage()
+        draw_rows()
 
     def add_point() -> None:
         t, q = cs["pts"][-1] if cs["pts"] else (0.0, 0.0)
         cs["pts"].append((t + 1e-3 if cs["pts"] else 0.0, 0.0 if cs["pts"] else q))
         fill_shape(pc.shape_of(cs["pts"]))
-        draw_rows()
         stage()
+        draw_rows()
 
     def use_rows(text: str) -> None:
         try:
@@ -427,8 +429,8 @@ def heat_source(ctx: Ctx) -> None:
             show_msgs([str(e)], [])
             return
         fill_shape(pc.shape_of(cs["pts"]))
-        draw_rows()
         stage()
+        draw_rows()
 
     async def on_upload(e) -> None:
         f = getattr(e, "file", None)
@@ -485,12 +487,14 @@ def heat_source(ctx: Ctx) -> None:
 
     def on_mode(e) -> None:
         cs["mode"] = e.value
-        if e.value == "curve" and not cs["pts"]:
+        new = e.value == "curve" and not cs["pts"]
+        if new:
             cs["pts"] = defaults().points()
             fill_shape(pc.shape_of(cs["pts"]))
-            draw_rows()
         show_mode()
         stage()
+        if new:
+            draw_rows()
 
     def show_mode() -> None:
         other_box.set_visibility(cs["mode"] == "other")
