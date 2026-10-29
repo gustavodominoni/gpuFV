@@ -63,6 +63,12 @@ KEYS_JS = r"""
       e.preventDefault(); emitEvent('gf_key', {key: k === 'k' ? 'palette' : 'save'}); return; }
     if (e.ctrlKey || e.metaKey || e.altKey || typing(e) || document.querySelector('.q-dialog')) return;
     if (PLAY[e.key]) { if (press(bar(), PLAY[e.key])) e.preventDefault(); return; }
+    // the 3-D view's picking (M ruler, I probe, Esc stop): only while its canvas shows
+    if (k === 'm' || k === 'i' || e.key === 'Escape') {
+      const cv = document.querySelector('canvas.gf-v3');
+      if (cv && cv.offsetParent !== null) {
+        e.preventDefault(); emitEvent('gfv_key', {key: e.key === 'Escape' ? 'esc' : k, cid: cv.id}); }
+      return; }
     if (/^[0-9rtcpq?]$/.test(e.key)) { e.preventDefault(); emitEvent('gf_key', {key: e.key}); }
   });
 })();
@@ -73,6 +79,9 @@ SHORTCUTS = [("Ctrl+K", "Command palette: go to any view or run an action (type 
              ("← →", "Step back / forward one written time"), ("Home  End", "First / last frame"),
              ("R", "Refresh"), ("T", "Light / dark theme"), ("C", "Show / hide the console"),
              ("P", "Show / hide the properties"), ("Q", "Add the case to the run queue"),
+             ("M", "3-D view: pick ruler points by clicking, on / off"),
+             ("I", "3-D view: place probes by clicking, on / off"),
+             ("Esc, right-click", "3-D view: stop picking (drops a half-picked measurement or box)"),
              ("Ctrl+S", "Review and save the pending setting changes"), ("?", "This list")]
 
 # the toolbar's view shortcuts until the user picks others (toolbar ... menu; kept in the browser's user storage)
