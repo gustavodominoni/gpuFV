@@ -58,6 +58,25 @@ def laser_off(fvs, end):
     return ts + q / rate if rate > 0 else end
 
 
+RUN = "gpuFVRun -case . -solver beamWeldFoam"
+
+
+def request_stop(W, mode):
+    """The stop flag for the driver; 'now' also sends gpuFV's stop (write) command to the running segment or
+    full case (activeWindow/current names it)."""
+    open(f"{W}/stop", "w").write(mode + "\n")
+    cur = f"{W}/current"
+    if mode != "now" or not os.path.isfile(cur):
+        print(f"stop requested ({mode})"); return
+    run_dir = open(cur).read().strip()
+    cmd = f"{run_dir}/gpuFV/commands.jsonl"
+    if not os.path.isdir(os.path.dirname(cmd)):
+        print(f"stop requested; {cmd} not there yet: the driver stops after the running step"); return
+    with open(cmd, "a") as f:
+        f.write('{"id":"aw-stop-%d","command":"stop","args":{"write":true}}\n' % int(time.time() * 1000))
+    print(f"stop requested: stop (write) sent to {run_dir}")
+
+
 def main():
     global ENV
     ap = argparse.ArgumentParser()
@@ -69,12 +88,85 @@ def main():
                     help="writeInterval once the full plate runs past laser off + --cool-after (0: unchanged)")
     ap.add_argument("--cool-after", type=float, default=0.05)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--stop", action="store_true",
+                    help="ask the running driver to stop: the running segment (or the full case) stops at the next "
+                         "step and writes, its writes are grown back, the driver exits")
+    ap.add_argument("--after-segment", action="store_true",
+                    help="with --stop: let the running segment reach its planned end first")
     a = ap.parse_args()
     ENV = a.env
     F = os.path.abspath(a.case)
     W = f"{F}/activeWindow"
     os.makedirs(W, exist_ok=True)
     log = f"{W}/log.activeWindow"
+    if a.stop:
+        request_stop(W, "segment" if a.after_segment else "now")
+        return
+    say0 = lambda s: (print(s, flush=True), open(log, "a").write(time.strftime("%H:%M:%S ") + s + "\n"))
+    pidf = f"{W}/driver.pid"
+    if os.path.isfile(pidf):
+        try:
+            os.kill(int(open(pidf).read().split()[0]), 0)
+            raise SystemExit(f"a driver already runs for {F} (PID in {pidf})")
+        except (ProcessLookupError, ValueError):
+            pass
+    if not a.dry_run:
+        open(pidf, "w").write(f"{os.getpid()}\n")
+    # the case's own copy of the gpuFV binaries, as run.sh: made on first use from the current build
+    global RUN
+    snap = f"{F}/gpufv-binaries"
+    if not a.dry_run and not os.access(f"{snap}/bin/gpuFVRun", os.X_OK):
+        sh(f'mkdir -p {snap}/bin {snap}/lib && cp -a "$GPUFV_APPBIN/gpuFVRun" {snap}/bin/ && cp -a "$GPUFV_LIBBIN/." '
+           f'{snap}/lib/ && git -C "$GPUFV_ROOT" log -1 --format="%h %s" > {snap}/commit.txt', F)
+        say0(f"binaries snapshot {snap}: {open(f'{snap}/commit.txt').read().strip()}")
+    RUN = (f'LD_LIBRARY_PATH="{snap}/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}" {snap}/bin/gpuFVRun '
+           f'-case . -solver beamWeldFoam')
+    nzF = int(re.search(r"\(\s*\d+\s+\d+\s+(\d+)\s*\)\s*simpleGrading", open(f"{F}/system/blockMeshDict").read()).group(1))
+    fmt = entry(open(f"{F}/system/controlDict").read(), "writeFormat") or "binary"
+
+    def grow_back(wc, src, t, wts, sync):
+        """A segment's writes grown back to the full plate (the uncomputed slabs from src: the segment's start
+        values): all now (sync), or the latest now (the next segment starts from it) and the others in the
+        background while the next segment runs."""
+        def back(wt):
+            return (f"python3 -I {HERE}/window_grow.py {wc} {wt} {src} {t} {nzF} {F} {wc}/C >> {log} 2>&1"
+                    + (f" && (cd {F} && foamFormatConvert -time {wt} > {W}/log.convertBack 2>&1)" if fmt != "ascii" else "")
+                    + f" && rm -rf {wc}/{wt}")
+        if sync:
+            for wt in wts:
+                sh(back(wt), W)
+            shutil.rmtree(src, ignore_errors=True)
+            say0(f"{os.path.basename(wc)}: all {len(wts)} writes grown to {F}")
+            return
+        sh(back(wts[-1]), W)
+        rest = " && ".join(back(wt) for wt in wts[:-1])
+        bg = f"{W}/grow_{t}.sh"
+        open(bg, "w").write(f"source {ENV} >/dev/null 2>&1\n" + (rest + " && " if rest else "")
+                            + f"rm -rf {src} && echo '{os.path.basename(wc)}: all {len(wts)} writes grown' >> {log}\n")
+        subprocess.Popen(["nice", "-n", "10", "bash", bg], cwd=W, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        say0(f"{os.path.basename(wc)}: latest write {wts[-1]} grown to {F}; {len(wts) - 1} more in the background")
+
+    def stop_request():
+        p = f"{W}/stop"
+        return open(p).read().strip() or "now" if os.path.isfile(p) else None
+
+    def done(why):
+        for p in (f"{W}/stop", f"{W}/current", pidf):
+            if os.path.isfile(p):
+                os.remove(p)
+        if why:
+            say0(why)
+
+    # writes of an interrupted segment (driver killed) not yet grown back: grow them first
+    if not a.dry_run:
+        latest = float(times(F)[-1])
+        for wc in sorted(glob.glob(f"{W}/w_*"), key=lambda p: float(p.rsplit("w_", 1)[1])):
+            t0w = wc.rsplit("w_", 1)[1]
+            left = [wt for wt in times(wc) if float(wt) > max(float(t0w), latest)]
+            if left and os.path.isdir(f"{W}/src_{t0w}"):
+                say0(f"{os.path.basename(wc)}: {len(left)} writes not grown back yet (interrupted): growing them")
+                grow_back(wc, f"{W}/src_{t0w}", t0w, left, sync=True)
     cd, fvs, bmd = (open(f"{F}/system/{n}").read() for n in ("controlDict", "fvSolution", "blockMeshDict"))
     end = float(entry(cd, "endTime"))
     lg, v = float(entry(fvs, "HS_lg")), float(entry(fvs, "HS_velocity"))
@@ -93,7 +185,11 @@ def main():
         t = times(F)[-1] if sim is None else f"{sim:.10g}"
         tt = float(t)
         if tt >= end * (1 - 1e-12):
-            say(f"endTime reached ({t})"); return
+            done(f"endTime reached ({t})") if not a.dry_run else say(f"endTime reached ({t})")
+            return
+        if not a.dry_run and stop_request():
+            done(f"stopped on request at t = {t} (before the next segment)")
+            return
         zb = lg + v * min(tt, t_off)
         nw = min(nz, math.ceil((zb + a.margin + a.chunk) / dz - 1e-9))
         if nw >= nz:
@@ -109,8 +205,12 @@ def main():
                 set_entries(f"{F}/system/controlDict", writeInterval=f"{(end - tt) / k:.10g}")
                 say(f"cooling: writeInterval {(end - tt) / k:.10g} s")
             set_entries(f"{F}/system/controlDict", startFrom="latestTime", endTime=f"{stop:.10g}")
-            sh("gpuFVRun -case . -solver beamWeldFoam >> log.gpuFVRun 2>&1", F)
+            open(f"{W}/current", "w").write(F + "\n")
+            sh(f"{RUN} >> log.gpuFVRun 2>&1", F)
             set_entries(f"{F}/system/controlDict", endTime=f"{end:.10g}")
+            if stop_request() or float(times(F)[-1]) < stop * (1 - 1e-9):
+                done(f"stopped on request at t = {times(F)[-1]}")
+                return
             continue
         zw = nw * dz
         t_reach = (zw - a.margin - lg) / v                     # beam centre within margin of the window's end
@@ -150,28 +250,22 @@ def main():
         sh(f"postProcess -func writeCellCentres -time {t} > log.cc 2>&1", wc)
         for c in glob.glob(f"{wc}/{t}/C*"):
             shutil.move(c, f"{wc}/{os.path.basename(c)}")
+        open(f"{W}/current", "w").write(wc + "\n")
         t0 = time.time()
-        sh("gpuFVRun -case . -solver beamWeldFoam > log.gpuFVRun 2>&1", wc)
+        sh(f"{RUN} > log.gpuFVRun 2>&1", wc)
         steps = sum(1 for l in open(f"{wc}/log.gpuFVRun") if l.startswith("Time = "))
         say(f"segment {seg}: {steps} steps in {time.time()-t0:.0f} s")
-        # its writes, grown back to the full plate (the uncomputed slabs from src: the segment's start values): the
-        # latest now (the next segment starts from it), the others in the background while the next one runs
-        fmt = entry(cd, "writeFormat") or "binary"
         wts = [wt for wt in times(wc) if float(wt) > tt]
         if not wts:
             raise SystemExit(f"segment {seg} wrote nothing (see {wc}/log.gpuFVRun)")
-        def back(wt):
-            return (f"python3 -I {HERE}/window_grow.py {wc} {wt} {src} {t} {nz} {F} {wc}/C >> {log} 2>&1"
-                    + (f" && (cd {F} && foamFormatConvert -time {wt} > {W}/log.convertBack.{seg} 2>&1)" if fmt != "ascii" else "")
-                    + f" && rm -rf {wc}/{wt}")
-        sh(back(wts[-1]), W)
-        rest = " && ".join(back(wt) for wt in wts[:-1])
-        bg = f"{W}/grow{seg}.sh"
-        open(bg, "w").write(f"source {ENV} >/dev/null 2>&1\n" + (rest + " && " if rest else "")
-                            + f"rm -rf {src} && echo 'segment {seg}: all {len(wts)} writes grown' >> {log}\n")
-        subprocess.Popen(["nice", "-n", "10", "bash", bg], cwd=W, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
-        say(f"segment {seg}: latest write {wts[-1]} grown to {F}; {len(wts) - 1} more in the background")
+        early = float(wts[-1]) < t_seg * (1 - 1e-9)       # stopped before its end: by --stop or from outside
+        mode = stop_request()
+        if early or mode:
+            grow_back(wc, src, t, wts, sync=True)
+            done(f"stopped on request at t = {wts[-1]}" if mode or early else "")
+            return
+        # the last segment (to endTime): all writes before the driver exits
+        grow_back(wc, src, t, wts, sync=t_seg >= end * (1 - 1e-12))
 
 
 if __name__ == "__main__":
