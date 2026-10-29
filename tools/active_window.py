@@ -77,6 +77,24 @@ def request_stop(W, mode):
     print(f"stop requested: stop (write) sent to {run_dir}")
 
 
+def other_drivers(F):
+    """PIDs of other drivers running for case F, found by their command line (drivers before da1d1b7 wrote no
+    driver.pid, and a PID left in a stale driver.pid can belong to an unrelated process by now)."""
+    pids = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == os.getpid():
+            continue
+        try:
+            args = open(f"/proc/{d}/cmdline", "rb").read().decode(errors="replace").split("\0")
+            cwd = os.readlink(f"/proc/{d}/cwd")
+        except OSError:
+            continue
+        if (any(x.endswith("active_window.py") for x in args) and not {"--stop", "--dry-run"} & set(args)
+                and any(os.path.abspath(os.path.join(cwd, x)) == F for x in args if x and not x.startswith("-"))):
+            pids.append(int(d))
+    return pids
+
+
 def main():
     global ENV
     ap = argparse.ArgumentParser()
@@ -104,13 +122,14 @@ def main():
         return
     say0 = lambda s: (print(s, flush=True), open(log, "a").write(time.strftime("%H:%M:%S ") + s + "\n"))
     pidf = f"{W}/driver.pid"
-    if os.path.isfile(pidf):
-        try:
-            os.kill(int(open(pidf).read().split()[0]), 0)
-            raise SystemExit(f"a driver already runs for {F} (PID in {pidf})")
-        except (ProcessLookupError, ValueError):
-            pass
     if not a.dry_run:
+        running = other_drivers(F)
+        if running:
+            raise SystemExit(f"a driver already runs for {F} (PID {' '.join(map(str, running))})")
+        # no driver runs: a stop flag left by a killed driver (or a --stop sent with no driver) would end this one
+        if os.path.isfile(f"{W}/stop"):
+            os.remove(f"{W}/stop")
+            say0("leftover stop flag removed (no driver was running)")
         open(pidf, "w").write(f"{os.getpid()}\n")
     # the case's own copy of the gpuFV binaries, as run.sh: made on first use from the current build
     global RUN
