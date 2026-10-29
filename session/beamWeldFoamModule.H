@@ -69,6 +69,27 @@ class beamWeldFoamSolver
     //  CPU does not read it.
     autoPtr<Function1<scalar>> QProfile_;
 
+    //- gpuFV additions (MELTING solidSurfaceMarangoni, solidSurfaceTension;
+    //  default yes = beamWeldFoam): with no, the Marangoni force and the
+    //  surface-tension (+ recoil) face force are multiplied by the surface's
+    //  liquid share clamp01((T - TSolidus)/(TLiquidus - TSolidus)) of the
+    //  metal, so a solid surface does not drive the gas next to it
+    bool solidMarangoni_ = true, solidSurfaceTension_ = true;
+    scalar surfaceTs_ = 0, surfaceTl_ = 0;
+
+    //- gpuFV addition, solid mode (MELTING solidMode yes; off by default):
+    //  from solidModeStart, or once the beam power is 0 and the metal's
+    //  (alpha1 > 0.5) peak T is below TSolidus - solidModeMargin (checked
+    //  every solidModeCheckInterval steps), only the energy equation is
+    //  solved: U, phi and rhoPhi are set to 0 and alpha1, p_rgh and p kept;
+    //  maxDeltaT becomes solidModeMaxDeltaT (no Courant limit: no flow)
+    bool solidModeOn_ = false, solid_ = false;
+    //- Full steps since the start: solid mode needs one (rhoPhi, the
+    //  mixture's nu.num and grad(U) are created by it)
+    label fullSteps_ = 0;
+    scalar solidStart_ = vGreat, solidMargin_ = 50, solidMaxDeltaT_ = 1e-4;
+    label solidCheckInterval_ = 100;
+
     // Engine fields
     int T_ = -1, eps_ = -1, T0_ = -1, eps0_ = -1;
     int TEqnConst_ = -1;
@@ -392,6 +413,17 @@ class beamWeldFoamSolver
         m.LMB = LHVB_*MmB_;
         engine_.beamMomentumSources(m);
 
+        if (!solidMarangoni_ || !solidSurfaceTension_)
+        {
+            updateSurfaceLiquid();
+        }
+        if (!solidMarangoni_)
+        {
+            op(FieldOp::multiply, "Marangoni.liquidSurface", "surfaceLiquid",
+                "Marangoni");
+            engine_.assignField(id("Marangoni"), id("Marangoni.liquidSurface"));
+        }
+
         // gh = mask*(g & C); ghf = interpolate(mask)*(g & Cf)
         op(FieldOp::multiply, "gh", "epsilon1mask", "gpuFV:g&C");
         fvc(Fvc::interpolate, "interpolate(epsilon1mask)", "epsilon1mask");
@@ -413,23 +445,80 @@ class beamWeldFoamSolver
             "mag(grad(epsilon1))+deltaN");
     }
 
+    //- surfaceLiquid = clamp01((T - Ts)/(Tl - Ts)) with the metal's
+    //  solidus and liquidus (the lower of metal A's and B's): the liquid
+    //  share of an interface cell's surface, from T^n as Marangoni
+    void updateSurfaceLiquid()
+    {
+        using gpufv::FieldOp;
+        op(FieldOp::scale, "surfaceLiquid.Ts", "gpuFV:one", nullptr, nullptr,
+            surfaceTs_);
+        op(FieldOp::subtract, "surfaceLiquid.dT", "Temperature",
+            "surfaceLiquid.Ts");
+        op(FieldOp::scale, "surfaceLiquid.x", "surfaceLiquid.dT", nullptr,
+            nullptr, 1.0/max(surfaceTl_ - surfaceTs_, SMALL));
+        op(FieldOp::clamp01, "surfaceLiquid", "surfaceLiquid.x");
+    }
+
+    //- The beam power at time t: HS_Q, after tshift max(HS_Q -
+    //  Q_ramp_rate*(t - tshift), 0), or the HS_Q_profile
+    scalar beamPower(const scalar t) const
+    {
+        if (QProfile_.valid())
+        {
+            return max(QProfile_->value(t), scalar(0));
+        }
+        return t > tshift_ ? max(HS_Q_ - QRampRate_*(t - tshift_), scalar(0)) : HS_Q_;
+    }
+
+    //- The peak T over the metal cells (alpha1 > 0.5); downloads alpha1 and T
+    scalar metalPeakT()
+    {
+        std::vector<scalar> a(mesh_.nCells()), T(mesh_.nCells());
+        gpufv::FieldOutView oa, oT;
+        oa.internal = a.data();
+        oT.internal = T.data();
+        engine_.downloadField(id(alpha1Name_.c_str()), oa);
+        engine_.downloadField(T_, oT);
+        scalar m = -vGreat;
+        for (size_t i = 0; i < a.size(); ++i)
+        {
+            if (a[i] > 0.5 && T[i] > m)
+            {
+                m = T[i];
+            }
+        }
+        return m;
+    }
+
+    //- Solid mode from now on: no flow (U, grad(U), phi, rhoPhi 0)
+    void enterSolidMode(const scalar peakT)
+    {
+        using gpufv::FieldOp;
+        solid_ = true;
+        for (const char* f : {"U", "phi", "rhoPhi"})
+        {
+            const std::string z = std::string("solidMode:") + f;
+            op(FieldOp::scale, z.c_str(), f, nullptr, nullptr, 0);
+            engine_.assignField(id(f), id(z.c_str()));
+        }
+        fvc(gpufv::Fvc::grad, "grad(U)", "U");
+        correctCoNum();
+        Info<< "gpuFV: solid mode from t = " << runTime_.value()
+            << " s (metal peak T " << peakT << " K, TSolidus " << surfaceTs_
+            << " K): energy equation only, maxDeltaT " << solidMaxDeltaT_
+            << endl;
+    }
+
     //- heatSource.C's updateHeatSource at the current (new) time; the
     //  BeamProfile diagnostic too when writing
     void updateHeatSource(const bool profile)
     {
         using constant::mathematical::pi;
         const scalar t = runTime_.value();
-        scalar focnow = focY_;
-        scalar Qnow = HS_Q_;
-        if (t > tshift_)
-        {
-            focnow = focY_ - focShiftVel_*(t - tshift_);
-            Qnow = max(HS_Q_ - QRampRate_*(t - tshift_), scalar(0));
-        }
-        if (QProfile_.valid())
-        {
-            Qnow = max(QProfile_->value(t), scalar(0));
-        }
+        const scalar focnow =
+            t > tshift_ ? focY_ - focShiftVel_*(t - tshift_) : focY_;
+        const scalar Qnow = beamPower(t);
         gpufv::BeamHeatSourceCall c;
         c.result = "sourceTerm";
         c.alpha = alpha1Name_.c_str();
@@ -523,6 +612,19 @@ class beamWeldFoamSolver
                 "interpolate(pVap)", "snGrad(alpha1)");
             op(FieldOp::add, "surfaceTensionForce.beam", "surfaceTensionForce",
                 "interpolate(pVap)*snGrad(alpha1)");
+            if (!solidSurfaceTension_)
+            {
+                fvc(gpufv::Fvc::interpolate, "interpolate(surfaceLiquid)",
+                    "surfaceLiquid");
+                op(FieldOp::multiply, "surfaceTensionForce.liquidSurface",
+                    "interpolate(surfaceLiquid)", "surfaceTensionForce.beam");
+                engine_.assignField
+                (
+                    id("surfaceTensionForce"),
+                    id("surfaceTensionForce.liquidSurface")
+                );
+                return;
+            }
             engine_.assignField
             (
                 id("surfaceTensionForce"), id("surfaceTensionForce.beam")
@@ -642,6 +744,33 @@ public:
 
         // The optional second metal (its defaults are metal A's)
         readMetalB(pp);
+
+        solidMarangoni_ =
+            melting.lookupOrDefault<bool>("solidSurfaceMarangoni", true);
+        solidSurfaceTension_ =
+            melting.lookupOrDefault<bool>("solidSurfaceTension", true);
+        surfaceTs_ = metalB_ ? min(th1_.Tsolidus, thB_.Tsolidus) : th1_.Tsolidus;
+        surfaceTl_ =
+            metalB_ ? min(th1_.Tliquidus, thB_.Tliquidus) : th1_.Tliquidus;
+        solidModeOn_ = melting.lookupOrDefault<bool>("solidMode", false);
+        solidStart_ = melting.lookupOrDefault<scalar>("solidModeStart", vGreat);
+        solidMargin_ = melting.lookupOrDefault<scalar>("solidModeMargin", 50);
+        solidMaxDeltaT_ =
+            melting.lookupOrDefault<scalar>("solidModeMaxDeltaT", 1e-4);
+        solidCheckInterval_ =
+            max(melting.lookupOrDefault<label>("solidModeCheckInterval", 100), 1);
+        if (solidModeOn_ && metalB_)
+        {
+            unsupported("MELTING solidMode with metal B");
+        }
+        if (!solidMarangoni_ || !solidSurfaceTension_)
+        {
+            Info<< "gpuFV: on solid surfaces (T < " << surfaceTs_ << " K, "
+                << "ramped to " << surfaceTl_ << " K) no"
+                << (solidMarangoni_ ? "" : " Marangoni force")
+                << (!solidMarangoni_ && !solidSurfaceTension_ ? " and no" : "")
+                << (solidSurfaceTension_ ? "" : " surface tension") << endl;
+        }
 
         if (engine_.findField("Temperature") < 0)
         {
@@ -818,6 +947,16 @@ public:
             }
         }
 
+        if (solid_)
+        {
+            // Solid mode: no alpha step; the properties (cp, kappa, ...) and
+            // the heat source as usual
+            updateProperties();
+            updateHeatSource(session_.writingThisStep());
+            mark("beam: properties, heat source (solid mode)");
+            return;
+        }
+
         // The alpha step, the mixture, rhoPhi and (mixtureCorrections)
         // metal B's transport and corrections
         incompressibleVoFSolver::prePredictor();
@@ -831,11 +970,60 @@ public:
         mark("beam: properties, heat source");
     }
 
+    //- Solid mode: entered here, before this step's deltaT is set
+    void preSolve() override
+    {
+        incompressibleVoFSolver::preSolve();
+        if (!solidModeOn_ || solid_ || fullSteps_ == 0)
+        {
+            return;
+        }
+        const scalar t = runTime_.value();
+        if (t >= solidStart_)
+        {
+            enterSolidMode(metalPeakT());
+        }
+        else if
+        (
+            runTime_.timeIndex() % solidCheckInterval_ == 0
+         && beamPower(t) <= 0
+        )
+        {
+            const scalar peakT = metalPeakT();
+            if (peakT < surfaceTs_ - solidMargin_)
+            {
+                enterSolidMode(peakT);
+            }
+        }
+    }
+
+    scalar maxDeltaT() const override
+    {
+        return solid_ ? solidMaxDeltaT_ : incompressibleVoFSolver::maxDeltaT();
+    }
+
+    void momentumPredictor() override
+    {
+        if (!solid_)
+        {
+            incompressibleVoFSolver::momentumPredictor();
+        }
+    }
+
     void thermophysicalPredictor() override;
 
     void pressureCorrector() override
     {
+        if (solid_)
+        {
+            if (session_.writingThisStep())
+            {
+                fvc(gpufv::Fvc::div, "Num_divU", "phi");
+            }
+            return;
+        }
         incompressibleVoFSolver::pressureCorrector();
+        ++fullSteps_;
 
         // Write time only (writeDiagnostics): Num_divU = fvc::div(phi)
         if (session_.writingThisStep())
