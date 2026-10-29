@@ -759,10 +759,6 @@ public:
             melting.lookupOrDefault<scalar>("solidModeMaxDeltaT", 1e-4);
         solidCheckInterval_ =
             max(melting.lookupOrDefault<label>("solidModeCheckInterval", 100), 1);
-        if (solidModeOn_ && metalB_)
-        {
-            unsupported("MELTING solidMode with metal B");
-        }
         if (!solidMarangoni_ || !solidSurfaceTension_)
         {
             Info<< "gpuFV: on solid surfaces (T < " << surfaceTs_ << " K, "
