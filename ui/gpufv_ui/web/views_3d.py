@@ -12,6 +12,7 @@ Ruler (points picked in the view by the shader or typed, in mm) and interpolated
 
 from __future__ import annotations
 
+import functools
 import json
 import secrets
 import threading
@@ -26,6 +27,7 @@ from fastapi.responses import Response
 from nicegui import app, run, ui
 
 from ..adapter import derived
+from ..adapter import probe3d as p3
 from ..adapter import streamlines as stl
 from ..adapter import vectors
 from ..adapter import volume as vo
@@ -34,7 +36,7 @@ from . import charts
 from .common import banner, button, fbytes, group, measure_list, refresh_times_button, text_input
 from .context import Ctx
 from .shell import register
-from .theme import COLORMAPS, colormap_name
+from .theme import COLORMAPS, SERIES, colormap_name
 from .views_results import RULER_KINDS, UNITS
 
 STATIC = Path(__file__).parent / "static"
@@ -61,6 +63,8 @@ RIBBON = (("Display", (("opacity", "Opacity", "opacity", "Opacity curve, window 
                        ("threshold", "Threshold", "filter_alt", "Show only the cells of a region or conditions"),
                        ("streams", "Streamlines", "air", "Stream Tracer of U or another vector"))),
           ("Tools", (("ruler", "Ruler", "straighten", "Distance, radius and arc measurements"),
+                     ("probe", "Probe", "location_searching",
+                      "The field at points or over a sphere / box, followed over the frames of a playback"),
                      ("play", "Animate", "play_circle", "Preload the frames of several times and play them"))))
 VIEW_PRESETS = (("iso", "Iso", "Reset to the iso view"), ("front", "x-y", "Look along z (cross-section)"),
                 ("side", "z-y", "Look along x (side)"), ("top", "Top", "Look down onto the surface"))
@@ -217,7 +221,7 @@ def view3d(ctx: Ctx) -> None:
         with ui.row().classes("w-full no-wrap items-stretch").style("gap:6px;flex:1;min-height:0"):
             with ui.element("div").style("flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:4px"):
                 with ui.element("div").classes("gf-chart-box").style("flex:1;min-height:380px;position:relative"):
-                    canvas = ui.element("canvas").style("position:absolute;inset:0;width:100%;height:100%;"
+                    canvas = ui.element("canvas").classes("gf-v3").style("position:absolute;inset:0;width:100%;height:100%;"
                                                         "display:block;cursor:grab;touch-action:none")
                     msg = ui.label("").classes("gf-muted").style("position:absolute;left:10px;top:8px;"
                                                                  "font-size:11px;pointer-events:none")
@@ -428,7 +432,7 @@ def view3d(ctx: Ctx) -> None:
                                 .tooltip("Pick the points in the view (on: highlighted). Each is the first visible "
                                          "thing under the pointer (a slice, a surface, or the first cell above the "
                                          "minimum opacity). Dragging still rotates, except with Radius, where the "
-                                         "drag sets the radius.")
+                                         "drag sets the radius. Key M: on / off; right-click or Esc: stop picking")
                         pick_on = [False]
                         rl_in, rl_rows = [], []
                         for k in "ABC":
@@ -441,6 +445,56 @@ def view3d(ctx: Ctx) -> None:
                             rl_add = button("Measure", icon="straighten", tip="Measure with the typed points")
                             rl_clear = button("Clear all", icon="clear", tip="Remove all measurements")
                         rl_list = ui.row().classes("items-center").style("gap:4px;flex-wrap:wrap")
+                with pane("probe"), ui.element("div").classes("gf-group"):
+                    with ui.element("div").classes("gf-group-title"):
+                        ui.icon("location_searching").style("font-size:14px")
+                        ui.label("Probe")
+                    with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:3px"):
+                        with ui.row().classes("no-wrap items-center").style("gap:6px"):
+                            pr_kind = ui.toggle(p3.KINDS, value="point")\
+                                .props("dense no-caps unelevated size=sm toggle-color=primary")\
+                                .style("font-size:11px")\
+                                .tooltip("Point: the field there (interpolated; gas too). Sphere / Box: mean, min "
+                                         "and max over the cells inside that the view shows (Hide gas and "
+                                         "Threshold apply)")
+                            pr_pick = ui.button(icon="ads_click").props("flat dense round size=sm")\
+                                .tooltip("Place probes by clicking in the view (on: highlighted; a box takes two "
+                                         "clicks, its corners). A click hits the first visible thing: a slice, a "
+                                         "surface or the first cell above the minimum opacity; to reach inside "
+                                         "the pool, turn on a slice or a clip and click on it. Key I: on / off; "
+                                         "right-click or Esc: stop picking")
+                        pr_in = []
+                        pr_rows = []
+                        for k in "AB":
+                            with ui.row().classes("no-wrap items-center").style("gap:4px") as row:
+                                ui.label(k).classes("gf-muted").style("font-size:11px;width:10px")
+                                pr_in.append(text_input("", placeholder="x, y, z [mm]"))
+                            pr_rows.append(row)
+                        pr_rows[1].set_visibility(False)
+                        with ui.row().classes("no-wrap items-center").style("gap:4px") as pr_rrow:
+                            ui.label("Radius [mm]").classes("gf-muted").style("font-size:11px")
+                            pr_r = text_input(str(p.get("v3_pr_r") or "0.25"), width="70px")
+                        pr_rrow.set_visibility(False)
+                        pr_follow = ui.switch("Move with the beam", value=bool(p.get("v3_pr_follow"))).props("dense")\
+                            .tooltip("The probe travels along z with the beam (from where it is at the time "
+                                     "shown when you place it; it stops when the laser goes off), e.g. a point "
+                                     "0.5 mm behind the beam")
+                        with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                            pr_add = button("Add probe", icon="add", tip="A probe at the typed point(s)")
+                            pr_csv = button("CSV", icon="download", tip="The probes' values at every frame")
+                            pr_clear = button("Clear all", icon="clear", tip="Remove all probes")
+                        with ui.row().classes("no-wrap items-center").style("gap:6px"):
+                            ui.label("Regions show").classes("gf-muted").style("font-size:11px")
+                            pr_stat = ui.toggle(p3.STATS, value=p.get("v3_pr_stat") if p.get("v3_pr_stat") in p3.STATS
+                                                else "mean")\
+                                .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11px")\
+                                .tooltip("The statistic of a sphere / box in its label and the plot (the plot's "
+                                         "light band: min to max)")
+                        pr_list = ui.row().classes("items-center").style("gap:4px;flex-wrap:wrap")
+                        ui.html(f"<div id='gfv-pp-{cid}' class='gfv-pp'></div>", sanitize=False).classes("w-full")
+                        pr_info = ui.label("").classes("gf-muted").style("font-size:11px;overflow-wrap:anywhere")
+                        ui.label("Values of the shown field. Preload frames (Animate) to follow them over time; "
+                                 "click the plot to go to that time.").classes("gf-muted").style("font-size:10.5px")
                 with pane("streams"), group("Streamlines (Stream Tracer)", "air", classes="w-full"):
                     with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
                         ui.label("Vector").classes("gf-muted")
@@ -530,6 +584,8 @@ def view3d(ctx: Ctx) -> None:
         for k, el in panes.items():
             el.set_visibility(k == key)
         panel.set_visibility(key is not None)
+        if key == "probe":                    # the plot takes the pane's width once it shows
+            ui.timer(0.1, lambda: ui.run_javascript(f"window.gfVolume && gfVolume.redraw('{cid}')"), once=True)
         for k, b in [*tools.items(), ("", pane_btn)]:
             if k == key or (not k and key):
                 b.classes(add="sel")
@@ -553,6 +609,11 @@ def view3d(ctx: Ctx) -> None:
     conds: list[dict[str, Any]] = [dict(c) for c in ths.get("conds") or [] if isinstance(c, dict)]
     measures: list[dict[str, Any]] = []         # ruler: the last few measurements (vo.make_measure)
     ruler: dict[str, Any] = {"pts": []}         # the points picked so far of the next one
+    # probes: their definitions, their values at the shown times (state["names"]: one time, or the frames), the
+    # field / gas / threshold those were read with, the box corner picked so far, and whether clicks place probes
+    probes: list[p3.Probe] = []
+    pseries: list[p3.Series] = []
+    pstate: dict[str, Any] = {"next": 1, "pts": [], "busy": False, "pick": False}
 
     def js(code: str) -> None:
         ui.run_javascript(code)
@@ -585,8 +646,8 @@ def view3d(ctx: Ctx) -> None:
              "stops": COLORMAPS[cm_sel.value], "show": {k: bool(s.value) for k, s in shows.items()}}
         o.update(contours=vo.contour_list(contours, unit), contourBy=bool(state["xnames"][1]),
                  cstops=COLORMAPS[ccm_sel.value], ifaceOn=bool(if_sw.value), ifaceA=float(if_a.value),
-                 vclip=vclip_opts(unit), pick=pick_on[0], rulerP=ruler["pts"],
-                 rulerDrag=rl_kind.value == "radius",
+                 vclip=vclip_opts(unit), pick=pick_on[0] or pstate["pick"], rulerP=ruler["pts"] + pstate["pts"],
+                 rulerDrag=pick_on[0] and rl_kind.value == "radius",
                  rulers=[{"lines": m["lines"], "marks": m["marks"], "at": m["at"],
                           "label": f"{k + 1}: {vo.measure_label(m)}"} for k, m in enumerate(measures)])
         def along(a: str, f: float) -> float:      # slider fraction -> position along the axis (display units)
@@ -814,15 +875,21 @@ def view3d(ctx: Ctx) -> None:
     def pt_text(pt: list[float]) -> str:
         return ", ".join(f"{x:.5g}" for x in pt)
 
-    def on_pick(e) -> None:
+    async def on_pick(e) -> None:
         a = e.args if isinstance(e.args, dict) else {}
         if a.get("cid") != cid:
+            return
+        if a.get("stop"):                     # a right-click (no drag) while picking
+            stop_picking()
             return
         pt = a.get("p")
         if not isinstance(pt, list) or len(pt) != 3:
             ui.notify("Nothing visible under the pointer.", type="info")
             return
         pt = [float(x) for x in pt]
+        if pstate["pick"]:                    # clicks place probes (the ruler's picking is off then)
+            await probe_pick(pt)
+            return
         q, nv = a.get("q"), a.get("n")
         if rl_kind.value == "radius":         # a drag: the centre (p), the edge (q), the view direction (n)
             if not (isinstance(q, list) and len(q) == 3 and isinstance(nv, list) and len(nv) == 3):
@@ -863,6 +930,175 @@ def view3d(ctx: Ctx) -> None:
             inp.value = ""
         push_opts()
         show_measures()
+
+    # probes
+    def t_off() -> float | None:
+        if "t_off" not in pstate:
+            pstate["t_off"] = beam_off()
+        return pstate["t_off"]
+
+    def cell_vols() -> np.ndarray:
+        if pstate.get("vols") is None:
+            pstate["vols"] = g.cell_volumes().reshape(-1)
+        return pstate["vols"]
+
+    def probe_dz(pr: p3.Probe, t: Any) -> float:
+        d = p3.shifts(pr, [float(t)], beam_z, t_off())
+        return d[0] if d else 0.0
+
+    def probe_values(t: str, raw: np.ndarray, hidden: np.ndarray | None,
+                     items: list[p3.Probe] | None = None) -> dict[int, dict[str, Any]]:
+        """Each probe's value(s) at time t from the field as the view reads it there (raw, hidden), by probe id;
+        called per frame where the frame is read anyway."""
+        return {pr.id: p3.measure(g, pr, raw, hidden, probe_dz(pr, t), scale, cell_vols())
+                for pr in (items if items is not None else list(probes))}
+
+    def set_series(names: list[str], rows: list[dict[int, dict[str, Any]]]) -> None:
+        """The probes' values at the shown times (one, or the frames); a probe added meanwhile is measured now."""
+        state["names"] = list(names)
+        times = [float(n) for n in names]
+        pseries.clear()
+        missing = []
+        for pr in probes:
+            if rows and all(pr.id in r for r in rows):
+                pseries.append(p3.Series(pr, times, [r[pr.id] for r in rows], p3.shifts(pr, times, beam_z, t_off())))
+            else:
+                missing.append(pr)
+        push_probes()
+        for pr in missing:
+            ui.timer(0.01, functools.partial(measure_new, pr), once=True)
+
+    async def measure_new(pr: p3.Probe) -> None:
+        """One probe at the shown times (reads the field again at each)."""
+        names = list(state.get("names") or [])
+        if not state["loaded"] or not names or "pread" not in state:
+            push_probes()
+            return
+        field, hide, thr = state["pread"]
+        pr_info.text = f"Measuring P{pr.id} at {len(names)} time{'s' if len(names) > 1 else ''} ..."
+
+        def one(t: str) -> dict[str, Any]:
+            raw, hidden, _ = read_masked(t, field, hide, thr)
+            return p3.measure(g, pr, raw, hidden, probe_dz(pr, t), scale, cell_vols())
+
+        def work() -> list[dict[str, Any]]:
+            cell_vols(), t_off()                 # made once here, not in each thread
+            return list(vo.map_frames(one, names))
+        try:
+            rows = await run.io_bound(work)
+        except (OSError, FieldFormatError, ValueError) as e:
+            pr_info.text = f"P{pr.id}: {e}"
+            return
+        pr_info.text = ""
+        if pr not in probes or state.get("names") != names or any(s.probe is pr for s in pseries):
+            return                                       # removed, or the view was rebuilt (and measured it)
+        times = [float(n) for n in names]
+        pseries.append(p3.Series(pr, times, rows, p3.shifts(pr, times, beam_z, t_off())))
+        pseries.sort(key=lambda s: s.probe.id)
+        push_probes()
+
+    def push_probes() -> None:
+        """The probes' markers, labels and plot in the view (JavaScript first: the chips are rebuilt after)."""
+        pal, dark = SERIES["light"], SERIES["dark"]
+        items = []
+        for s in pseries:
+            k = (s.probe.id - 1) % len(pal)
+            items.append({**s.js(pal[k]), "colourDark": dark[k]})
+        data = {"times": [float(n) for n in state.get("names") or []], "unit": state.get("unit", ""),
+                "field": (state.get("pread") or ("",))[0], "stat": pr_stat.value, "items": items}
+        p["v3_pr_stat"] = pr_stat.value
+        if state["loaded"]:
+            js(f"window.gfVolume && gfVolume.probes('{cid}', {json.dumps(data)})")
+        measure_list(pr_list, [(f"P{pr.id} {p3.KINDS[pr.kind].lower()}", pr.label()) for pr in probes],
+                     remove_probe)
+        mark()
+
+    def remove_probe(k: int) -> None:
+        if 0 <= k < len(probes):
+            gone = probes.pop(k)
+            pseries[:] = [s for s in pseries if s.probe is not gone]
+        push_probes()
+
+    def clear_probes() -> None:
+        probes.clear()
+        pseries.clear()
+        pstate["pts"] = []
+        for inp in pr_in:
+            inp.value = ""
+        push_opts()
+        push_probes()
+
+    async def current_time() -> float:
+        """The time shown: the playback's (between writes too), else the chosen time."""
+        if state["player"]:
+            try:
+                st = await ui.run_javascript(f"return gfVolume.state('{cid}')", timeout=5)
+                if isinstance(st, dict) and st.get("t") is not None:
+                    return float(st["t"])
+            except Exception:            # no answer: the chosen time
+                pass
+        return float(t_sel.value)
+
+    async def add_probe(kind: str, a: list[float], b: list[float] | None = None) -> None:
+        if len(probes) >= p3.MAX_PROBES:
+            ui.notify(f"At most {p3.MAX_PROBES} probes at once: remove one first.", type="warning")
+            return
+        follow, ref = bool(pr_follow.value), None
+        if follow:
+            ref = beam_z(await current_time())
+            if ref is None:
+                ui.notify("No beam position (heat-source keys) in system/fvSolution: the probe stays put.",
+                          type="info")
+        try:
+            pr = p3.Probe(kind, a, b=b, r=num(pr_r.value) if kind == "sphere" else None, follow=follow,
+                          ref_z=ref, id=pstate["next"])
+        except ValueError as e:
+            ui.notify(f"Probe: {e}.", type="warning")
+            return
+        pstate["next"] += 1
+        probes.append(pr)
+        p.update(v3_pr_r=pr_r.value, v3_pr_follow=follow)
+        push_probes()
+        await measure_new(pr)
+
+    async def probe_typed() -> None:
+        kind = pr_kind.value
+        a = vo.parse_point(pr_in[0].value)
+        b = vo.parse_point(pr_in[1].value) if kind == "box" else None
+        if a is None or (kind == "box" and b is None):
+            ui.notify("Type " + ("both corners" if kind == "box" else "the point") + " as x, y, z in mm.",
+                      type="warning")
+            return
+        pstate["pts"] = []
+        await add_probe(kind, a, b)
+
+    async def probe_pick(pt: list[float]) -> None:
+        kind = pr_kind.value
+        if kind != "box":
+            pr_in[0].value = pt_text(pt)
+            await add_probe(kind, pt)
+            return
+        pts = pstate["pts"] + [pt]
+        for k, inp in enumerate(pr_in):
+            inp.value = pt_text(pts[k]) if k < len(pts) else ""
+        pstate["pts"] = pts if len(pts) < 2 else []
+        push_opts()
+        if len(pts) == 2:
+            await add_probe("box", pts[0], pts[1])
+
+    def on_probe_kind(e) -> None:
+        pr_rows[1].set_visibility(e.value == "box")
+        pr_rrow.set_visibility(e.value == "sphere")
+        pstate["pts"] = []
+        push_opts()
+
+    def probe_csv() -> None:
+        if not pseries:
+            ui.notify("No probe values yet.", type="info")
+            return
+        field = (state.get("pread") or ("",))[0]
+        text = p3.csv_text(pseries, field, state.get("unit", ""), comment=f"{case.name}, 3-D view probes;")
+        ui.download(text.encode(), f"{case.name}_probes_{field}.csv")
 
     def overlay_lines(vol: vo.Volume, tname: str) -> list[dict[str, Any]]:
         lo, hi = vol.lo, vol.hi
@@ -987,7 +1223,7 @@ def view3d(ctx: Ctx) -> None:
         vol = vo.build_volume(g, raw, vmin=vmin, vmax=vmax, hidden=hidden, scale=scale, flip=flip, log=log,
                               extra=extra)
         vol.gz = vo.gzip_bytes(vol.data)                 # sent packed (the browser unpacks it)
-        return vol, (dmin, dmax), time.perf_counter() - t0, note
+        return vol, (dmin, dmax), time.perf_counter() - t0, note, probe_values(tname, raw, hidden)
 
     async def load() -> None:
         state["gen"] += 1
@@ -1013,8 +1249,8 @@ def view3d(ctx: Ctx) -> None:
         msg.text = f"Reading {field} at t = {tname} s ..."
         thr, xnames = thr_now(), xnames_now()
         try:
-            vol, drange, secs, note = await run.io_bound(build, tname, field, bool(gas_sw.value), p.get("v3_range"),
-                                                         bool(log_sw.value), thr, xnames)
+            vol, drange, secs, note, prows = await run.io_bound(build, tname, field, bool(gas_sw.value),
+                                                                p.get("v3_range"), bool(log_sw.value), thr, xnames)
         except (OSError, FieldFormatError, ValueError) as e:
             msg.text = f"Not available: {e}"
             return
@@ -1035,6 +1271,8 @@ def view3d(ctx: Ctx) -> None:
             msg.text = f"3-D view failed in the browser: {e}"
             return
         state["loaded"] = True
+        state.update(pread=(field, bool(gas_sw.value), thr))
+        set_series([tname], [prows])
         vc_sync()
         msg.text = "No cell matches the threshold." if thr and vol.visible == 0 else ""
         nx, ny, nz = vol.shape
@@ -1129,25 +1367,26 @@ def view3d(ctx: Ctx) -> None:
         xr = [None if x is None else (xr[k] or (0.0, 1.0)) for k, x in enumerate(xnames)]
 
         def frame(t: str):
-            """One frame's bytes and cells kept (second pass)."""
+            """One frame's bytes, cells kept and probe values (second pass; the probes from what is read anyway)."""
             raw, hidden, _ = read_masked(t, field, hide, thr)
             extra = [None if x is None else (x, *xr[k]) for k, x in enumerate(read_extras(t, xnames))]
             data = vo.quantise(raw, vmin, vmax, hidden, log, extra)
             ok = np.isfinite(raw) if hidden is None else np.isfinite(raw) & ~hidden
             prog["done"] += 1
-            return data, int(np.count_nonzero(ok))
+            return data, int(np.count_nonzero(ok)), probe_values(t, raw, hidden)
 
-        gz, kept = vo.Gzipper(), []         # packed as they are made: the download is the slow part
+        gz, kept, prows = vo.Gzipper(), [], []      # packed as they are made: the download is the slow part
         for res in vo.map_frames(frame, names, cancel):
             if res is None:
                 return None
             gz.add(res[0])
             kept.append(res[1])
+            prows.append(res[2])
         z = np.zeros(g.n_cells)
         geo = vo.build_volume(g, z, vmin=vmin, vmax=vmax, scale=scale, flip=flip, log=log,
                               extra=[None if r is None else (z, *r) for r in xr])
         raw_size = gz.raw
-        return gz.done(), raw_size, geo, kept
+        return gz.done(), raw_size, geo, kept, prows
 
     async def preload() -> None:
         field = f_sel.value
@@ -1207,7 +1446,7 @@ def view3d(ctx: Ctx) -> None:
             if prog["cancel"].is_set():
                 pstatus.text = "Cancelled."
             return
-        data, raw_size, geo, kept = res
+        data, raw_size, geo, kept, prows = res
         tok = _stash(data, gz=True)
         bx = beam_x()
         lines = [ln for ln in overlay_lines(geo, names[0]) if ln["key"] != "beam"]
@@ -1227,6 +1466,8 @@ def view3d(ctx: Ctx) -> None:
                      xr=geo.extra if geo.nch == 4 else [None, None],
                      unit=derived.unit(field, derived.load(case), UNITS))
         vmin_in.value, vmax_in.value = f"{geo.vmin:.6g}", f"{geo.vmax:.6g}"
+        state.update(pread=(field, bool(gas_sw.value), thr))
+        set_series(names, prows)
         vc_sync()
         pctl.set_visibility(True)
         mark()
@@ -1358,6 +1599,7 @@ def view3d(ctx: Ctx) -> None:
               "threshold": bool(thr_sw.value),
               "streams": bool(s_state["on"]),
               "ruler": bool(measures) or pick_on[0],
+              "probe": bool(probes) or pstate["pick"],
               "play": bool(state["player"]),
               "range": bool(log_sw.value),
               "show": not s_vol.value or not all(w.value for w in shows.values())}
@@ -1390,11 +1632,45 @@ def view3d(ctx: Ctx) -> None:
               ccm_sel, vc_keep, vc_a):
         w.on_value_change(push_opts)
 
-    def toggle_pick() -> None:
-        pick_on[0] = not pick_on[0]
-        rl_pick.props("unelevated color=primary" if pick_on[0] else "flat", remove="flat unelevated color")
+    def pick_mode(ruler_on: bool, probe_on: bool) -> None:
+        """Clicks in the view pick ruler points or place probes (one at a time)."""
+        pick_on[0], pstate["pick"] = ruler_on, probe_on
+        for b, on in ((rl_pick, ruler_on), (pr_pick, probe_on)):
+            b.props("unelevated color=primary" if on else "flat", remove="flat unelevated color")
+        if not probe_on:
+            pstate["pts"] = []
         push_opts()
-    rl_pick.on_click(toggle_pick)
+
+    def stop_picking() -> None:
+        """Esc or a right-click: no picking, the half-picked ruler points or box corner dropped."""
+        ruler["pts"] = []
+        pick_mode(False, False)
+
+    def on_key3d(e) -> None:
+        """M: the ruler's picking on / off, I: the probe's (each opens its pane), Esc: stop picking."""
+        a = e.args if isinstance(e.args, dict) else {}
+        if a.get("cid") != cid:
+            return
+        k = a.get("key")
+        if k == "m":
+            if not pick_on[0] and p.get("v3_tab") != "ruler":
+                pick_pane("ruler")
+            pick_mode(not pick_on[0], False)
+        elif k == "i":
+            if not pstate["pick"] and p.get("v3_tab") != "probe":
+                pick_pane("probe")
+            pick_mode(False, not pstate["pick"])
+        elif k == "esc":
+            stop_picking()
+
+    ui.on("gfv_key", on_key3d)
+    rl_pick.on_click(lambda: pick_mode(not pick_on[0], False))
+    pr_pick.on_click(lambda: pick_mode(False, not pstate["pick"]))
+    pr_kind.on_value_change(on_probe_kind)
+    pr_add.on_click(probe_typed)
+    pr_clear.on_click(clear_probes)
+    pr_csv.on_click(probe_csv)
+    pr_stat.on_value_change(lambda _: push_probes())
     # filters
     draw_contours()
     draw_conds()

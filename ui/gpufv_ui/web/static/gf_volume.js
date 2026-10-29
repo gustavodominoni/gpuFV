@@ -297,6 +297,25 @@ void main() {
     if (h.length === 3) h = h.split("").map(c => c + c).join("");
     return [parseInt(h.slice(0, 2), 16) / 255, parseInt(h.slice(2, 4), 16) / 255, parseInt(h.slice(4, 6), 16) / 255];
   }
+  // probes: a per-time array at the shown time (linear between the two writes around it; where one has no
+  // value, the nearer one's)
+  function lerpAt(a, now) {
+    if (!a) return null;
+    const x = a[now.i], y = a[now.j], ok = v => v !== null && v !== undefined && isFinite(v);
+    if (!ok(x) || !ok(y)) { const z = now.f < 0.5 ? x : y; return ok(z) ? z : null; }
+    return x + now.f * (y - x);
+  }
+  function fmtv(v) {
+    const a = Math.abs(v);
+    return a !== 0 && (a < 1e-3 || a >= 1e5) ? v.toExponential(3) : String(+v.toPrecision(5));
+  }
+  function esc(s) { return String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]); }
+  // 'P1 1834.2 K', 'P2 mean 1520 K'; '≈' between writes
+  function probeText(it, d, now) {
+    const reg = it.kind !== "point", key = reg ? (d.stat || "mean") : "v", v = lerpAt(it[key], now);
+    return "P" + it.id + " " + (reg ? key + " " : "") + (v === null ? "–" : (now.f > 0 ? "≈" : "") + fmtv(v)) +
+      (v !== null && d.unit ? " " + d.unit : "");
+  }
   function cssColour(name, fallback) {
     const v = getComputedStyle(document.body).getPropertyValue(name).trim();      // dark tokens live on <body>
     return v && v.startsWith("#") ? hex(v) : hex(fallback);
@@ -316,6 +335,7 @@ void main() {
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
       this.lbuf = gl.createBuffer(); this.lines = [];
       this.rbuf = gl.createBuffer(); this.labels = [];
+      this.pbuf = gl.createBuffer(); this.plabels = []; this.probes = null; this.ppGen = 0;
       this.tex = { vol: null, vol2: null, cmap: gl.createTexture(), opac: gl.createTexture(), lut: null };
       this.opt = { mode: 0, minOp: 0.01, maxOp: 0.9, gamma: 1.0, density: 1, wlo: 0, whi: 1,
                    stops: ["#000004", "#fcffa4"], show: {} };
@@ -487,8 +507,15 @@ void main() {
       return { VP: mul(P, V), V };
     }
     mouse() {
-      const cv = this.cv; let last = null, btn = 0, down = null;
+      const cv = this.cv; let last = null, btn = 0, down = null, rdown = null;
       cv.addEventListener("contextmenu", e => e.preventDefault());
+      // a right-click (no drag: right-drag pans) while picking stops it (ruler and probes, like Esc)
+      cv.addEventListener("pointerdown", e => { rdown = e.button === 2 ? [e.clientX, e.clientY] : null; });
+      cv.addEventListener("pointerup", e => {
+        if (e.button !== 2 || !rdown || Math.hypot(e.clientX - rdown[0], e.clientY - rdown[1]) > 4) return;
+        rdown = null;
+        if (this.opt.pick && typeof emitEvent === "function") emitEvent("gfv_pick", { cid: cv.id, stop: true });
+      });
       // middle button: pan, not the browser's autoscroll
       cv.addEventListener("mousedown", e => { if (e.button === 1) e.preventDefault(); });
       cv.addEventListener("auxclick", e => { if (e.button === 1) e.preventDefault(); });
@@ -575,6 +602,7 @@ void main() {
       this.drawStreams(VP);
       this.drawLines(VP);
       this.drawRulers(VP);
+      this.drawProbes(VP);
     }
     // the ray-marched volume, slices and surfaces; pick: the NDC of one pixel to find the first visible point
     // (drawn into a 1 x 1 target), else null. Returns which slice planes are on.
@@ -796,6 +824,151 @@ void main() {
         el.style.top = y + "px";
       });
     }
+    // probes: {times, unit, field, stat, items: [{id, kind (point | sphere | box), a, b, r (mm), colour,
+    // colourDark, dz (z shift per time, moving with the beam) or null, v (a point) or mean / min / max per time}]}
+    setProbes(d) { this.probes = d; this.ppGen++; this.draw(); }
+    // the probes' time: the playback's (between writes too), else their only time; i, j: the times around it,
+    // f: the weight of j (0 on a write)
+    probeNow() {
+      const d = this.probes, T = (d && d.times) || [], p = this.player;
+      if (!T.length) return null;
+      const t = p && p.hdr.times.length === T.length ? p.t : T[0], n = T.length - 1;
+      if (t <= T[0]) return { t: T[0], i: 0, j: 0, f: 0 };
+      if (t >= T[n]) return { t: T[n], i: n, j: n, f: 0 };
+      let lo = 0, hi = n;
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (T[m] <= t) lo = m; else hi = m; }
+      const f = T[hi] > T[lo] ? (t - T[lo]) / (T[hi] - T[lo]) : 0;
+      if (f < 1e-9) return { t, i: lo, j: lo, f: 0 };
+      if (f > 1 - 1e-9) return { t, i: hi, j: hi, f: 0 };
+      return { t, i: lo, j: hi, f };
+    }
+    drawProbes(VP) {
+      const d = this.probes, items = (d && d.items) || [], now = this.probeNow(), cv = this.cv;
+      while (this.plabels.length > items.length) this.plabels.pop().remove();
+      if (!items.length || !now) { this.probePlot(null); return; }
+      const dark = document.body.classList.contains("body--dark"), gl = this.gl, lp = this.lprog;
+      const s = 0.015 * Math.hypot(...this.L);
+      gl.useProgram(lp);
+      gl.uniformMatrix4fv(gl.getUniformLocation(lp, "VP"), false, VP);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.pbuf);
+      const al = gl.getAttribLocation(lp, "p");
+      gl.enableVertexAttribArray(al);
+      const placed = [];
+      items.forEach((it, k) => {
+        const dz = it.dz ? (lerpAt(it.dz, now) || 0) : 0, A = [it.a[0], it.a[1], it.a[2] + dz];
+        const v = [], seg = (p, q) => v.push(...this.toWorld(p), ...this.toWorld(q));
+        let at = A;
+        if (it.kind === "point") {
+          const w = this.toWorld(A);
+          for (let c = 0; c < 3; c++) {
+            const e = [0, 0, 0]; e[c] = s; v.push(w[0] - e[0], w[1] - e[1], w[2] - e[2], w[0] + e[0], w[1] + e[1], w[2] + e[2]);
+          }
+        } else if (it.kind === "sphere") {           // three great circles
+          for (const [p, q] of [[0, 1], [1, 2], [0, 2]]) {
+            let last = null;
+            for (let m = 0; m <= 48; m++) {
+              const ang = m / 48 * 2 * Math.PI, c = A.slice();
+              c[p] += it.r * Math.cos(ang); c[q] += it.r * Math.sin(ang);
+              if (last) seg(last, c);
+              last = c;
+            }
+          }
+        } else {                                       // the box's 12 edges
+          const B = [it.b[0], it.b[1], it.b[2] + dz], lo = A.map((x, i) => Math.min(x, B[i])), hi = A.map((x, i) => Math.max(x, B[i]));
+          const c = [[lo[0], lo[1], lo[2]], [hi[0], lo[1], lo[2]], [hi[0], hi[1], lo[2]], [lo[0], hi[1], lo[2]],
+                     [lo[0], lo[1], hi[2]], [hi[0], lo[1], hi[2]], [hi[0], hi[1], hi[2]], [lo[0], hi[1], hi[2]]];
+          for (const [i, j] of [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]])
+            seg(c[i], c[j]);
+          at = lo.map((x, i) => (x + hi[i]) / 2);
+        }
+        const col = dark ? (it.colourDark || it.colour) : it.colour;
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
+        gl.vertexAttribPointer(al, 3, gl.FLOAT, false, 0, 0);
+        gl.uniform4fv(gl.getUniformLocation(lp, "col"), [...hex(col), 1]);
+        gl.drawArrays(gl.LINES, 0, v.length / 3);
+        let el = this.plabels[k];
+        if (!el) {
+          el = document.createElement("div");
+          el.style.cssText = "position:absolute;transform:translate(10px,-50%);font-size:11px;padding:0 4px;" +
+            "border-radius:2px;white-space:nowrap;background:var(--gf-panel);color:var(--gf-text);border:1px solid";
+          this.ov.appendChild(el); this.plabels.push(el);
+        }
+        el.style.borderColor = col;
+        el.textContent = probeText(it, d, now);
+        const c = xf(VP, [...this.toWorld(at), 1]);
+        el.style.display = c[3] > 0 ? "block" : "none";
+        if (c[3] > 0) {                                // a label that would overlap an earlier one moves down
+          const x = ((c[0] / c[3]) * 0.5 + 0.5) * cv.clientWidth, w = el.offsetWidth, h = el.offsetHeight;
+          let y = (0.5 - (c[1] / c[3]) * 0.5) * cv.clientHeight;
+          const hit = y0 => placed.some(b => Math.abs(b.x - x) < (b.w + w) / 2 + 10 && Math.abs(b.y - y0) < (b.h + h) / 2 + 1);
+          for (let n = 0; n < items.length && hit(y); n++) y += h + 2;
+          placed.push({ x, y, w, h });
+          el.style.left = x + "px";
+          el.style.top = y + "px";
+        }
+      });
+      gl.disableVertexAttribArray(al);
+      this.probePlot(now);
+    }
+    // the probes over time in the pane (gfv-pp-<canvas id>): one line per probe (a region: its statistic and a
+    // light min-max band), the cursor at the shown time; a click goes to that time. Rebuilt only when the probes,
+    // the width or the theme change; per frame only the cursor and the values move
+    probePlot(now) {
+      const box = document.getElementById("gfv-pp-" + this.cv.id);
+      if (!box) return;
+      const d = this.probes, items = (d && d.items) || [], T = (d && d.times) || [];
+      if (!items.length || !now) { if (box.innerHTML) box.innerHTML = ""; this.pp = null; return; }
+      const dark = document.body.classList.contains("body--dark"), W = box.clientWidth || 296, H = 132;
+      const key = this.ppGen + "|" + W + "|" + dark, col = it => dark ? (it.colourDark || it.colour) : it.colour;
+      const stat = d.stat || "mean", line = it => it.kind === "point" ? it.v : it[stat];
+      if (!this.pp || this.pp.key !== key) {
+        let svg = "";
+        const m = { l: 48, r: 6, t: 6, b: 18 }, pw = W - m.l - m.r, ph = H - m.t - m.b, n = T.length;
+        let X = null;
+        if (n >= 2) {
+          const ys = [];
+          for (const it of items) for (const a of it.kind === "point" ? [it.v] : [it.min, it.max, it[stat]])
+            for (const y of a || []) if (y !== null && y !== undefined && isFinite(y)) ys.push(y);
+          let lo = ys.length ? Math.min(...ys) : 0, hi = ys.length ? Math.max(...ys) : 1;
+          if (!(hi > lo)) { lo -= 1; hi += 1; }
+          const pad = 0.05 * (hi - lo); lo -= pad; hi += pad;
+          X = t => m.l + (t - T[0]) / (T[n - 1] - T[0]) * pw;
+          const Y = y => m.t + (1 - (y - lo) / (hi - lo)) * ph, ok = y => y !== null && y !== undefined && isFinite(y);
+          const pts = a => T.map((t, i) => ok(a[i]) ? X(t).toFixed(1) + "," + Y(a[i]).toFixed(1) : null).filter(Boolean);
+          for (const it of items) {
+            if (it.kind !== "point") {
+              const up = T.map((t, i) => ok(it.min[i]) && ok(it.max[i]) ? [X(t), Y(it.max[i])] : null).filter(Boolean);
+              const dn = T.map((t, i) => ok(it.min[i]) && ok(it.max[i]) ? [X(t), Y(it.min[i])] : null).filter(Boolean).reverse();
+              if (up.length > 1) svg += `<polygon points='${[...up, ...dn].map(q => q[0].toFixed(1) + "," + q[1].toFixed(1)).join(" ")}' fill='${col(it)}' fill-opacity='0.15' stroke='none'/>`;
+            }
+            svg += `<polyline points='${pts(line(it) || []).join(" ")}' fill='none' stroke='${col(it)}' stroke-width='1.6'/>`;
+          }
+          const tx = (x, y, s, a) => `<text x='${x}' y='${y}' font-size='10' fill='currentColor' fill-opacity='0.7' text-anchor='${a}'>${s}</text>`;
+          svg = `<rect x='${m.l}' y='${m.t}' width='${pw}' height='${ph}' fill='none' stroke='currentColor' stroke-opacity='0.25'/>` + svg +
+            tx(m.l - 3, m.t + 9, fmtv(hi), "end") + tx(m.l - 3, m.t + ph, fmtv(lo), "end") +
+            tx(m.l - 3, m.t + ph / 2 + 4, d.unit || "", "end") +
+            tx(m.l, H - 4, (1e3 * T[0]).toFixed(3) + " ms", "start") + tx(W - m.r, H - 4, (1e3 * T[n - 1]).toFixed(3) + " ms", "end") +
+            `<line class='cur' x1='0' x2='0' y1='${m.t}' y2='${m.t + ph}' stroke='currentColor' stroke-dasharray='3 2'/>`;
+          svg = `<svg width='${W}' height='${H}' style='display:block;cursor:pointer;color:var(--gf-text)'>${svg}</svg>`;
+        }
+        box.innerHTML = svg + "<div class='gfpp-v' style='font-size:11px;line-height:1.5'></div>";
+        const el = box.querySelector("svg");
+        if (el) el.onclick = e => {                   // go to the clicked time
+          const r = el.getBoundingClientRect(), p = this.player;
+          if (!p || p.hdr.times.length !== n) return;
+          const t = Math.max(T[0], Math.min(T[n - 1], T[0] + (e.clientX - r.left - m.l) / pw * (T[n - 1] - T[0])));
+          p.pause();
+          if (p.interp) p.showTime(t);
+          else { let b = 0; T.forEach((x, i) => { if (Math.abs(x - t) < Math.abs(T[b] - t)) b = i; }); p.show(b); }
+        };
+        this.pp = { key, X, cur: box.querySelector(".cur"), vals: box.querySelector(".gfpp-v"), txt: "" };
+      }
+      const pp = this.pp;
+      if (pp.X && pp.cur) { const x = pp.X(now.t).toFixed(1); pp.cur.setAttribute("x1", x); pp.cur.setAttribute("x2", x); }
+      const txt = items.map(it => `<span style='color:${col(it)}'>■</span> ${esc(probeText(it, d, now))}`).join("<br>") +
+        `<br><span style='opacity:0.7'>t = ${(1e3 * now.t).toFixed(3)} ms${d.field ? " · " + esc(d.field) : ""}</span>`;
+      if (txt !== pp.txt) { pp.vals.innerHTML = txt; pp.txt = txt; }
+    }
     png(name) {
       this.render();
       const a = document.createElement("a"); a.href = this.cv.toDataURL("image/png"); a.download = name; a.click();
@@ -976,6 +1149,9 @@ void main() {
       return p ? { t: p.t, i: p.i, tmix: v.tmix, slot: p.slot, playing: p.playing(), interp: p.interp } : null;
     },
     pick(id, x, y) { return get(id).pickAt(x, y); },
+    probes(id, d) { get(id).setProbes(d); return true; },
+    redraw(id) { const v = viewers[id]; if (v) v.draw(); return true; },
+    probeText(id) { return get(id).plabels.map(e => e.textContent); },     // for checks
     set(id, o) { get(id).set(o); return true; },
     preset(id, name) { get(id).preset(name); return true; },
     png(id, name) { get(id).png(name); return true; },
