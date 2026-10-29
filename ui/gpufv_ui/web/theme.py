@@ -249,6 +249,24 @@ kbd { font-family: inherit; font-size: 11px; padding: 0 5px; border: 1px solid v
   background: var(--gf-panel); white-space: nowrap; }
 .gf-measure .q-btn { color: var(--gf-muted); min-height: 18px; min-width: 18px; }
 .gf-measure .q-btn:hover { color: var(--gf-text); }
+/* 3-D view ribbon: one button per tool, its controls in the pane beside the view (one at a time) */
+.gf-ribbon { display: flex; align-items: stretch; flex-wrap: wrap; background: var(--gf-head); flex-shrink: 0;
+  border: 1px solid var(--gf-border-soft); border-radius: 2px; padding: 2px 2px 0; }
+.gf-ribbon .grp { display: flex; flex-direction: column; align-items: center; padding: 0 6px;
+  border-right: 1px solid var(--gf-border-soft); }
+.gf-ribbon .grp.end { margin-left: auto; border-right: none; }
+.gf-ribbon .btns { display: flex; align-items: center; gap: 1px; flex: 1; }
+.gf-ribbon .grid2 { display: grid; grid-template-columns: auto auto; gap: 1px 2px; }
+.gf-ribbon .cap { font-size: 9.5px; color: var(--gf-muted); letter-spacing: .03em; padding: 1px 0 2px; }
+.q-btn.gf-rb { color: var(--gf-text2) !important; min-width: 56px; min-height: 40px; padding: 2px 6px !important;
+  border-radius: 3px; position: relative; }
+.q-btn.gf-rb .q-btn__content { font-size: 11px; line-height: 1.15; text-transform: none; }
+.q-btn.gf-rb .q-icon { font-size: 20px; margin: 0 !important; }
+.q-btn.gf-rb.mini { min-width: 34px; min-height: 19px; padding: 0 6px !important; }
+.q-btn.gf-rb:hover { background: var(--gf-hover); color: var(--gf-text) !important; }
+.q-btn.gf-rb.sel { background: var(--gf-sel); color: var(--gf-text) !important; box-shadow: inset 0 -2px 0 var(--gf-accent); }
+.q-btn.gf-rb.act::after { content: ""; position: absolute; top: 4px; right: 9px; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--gf-good); box-shadow: 0 0 0 1.5px var(--gf-head); }
 .gf-note { color: var(--gf-text2); font-size: 11.5px; line-height: 1.45; }
 .gf-muted { color: var(--gf-muted); }
 .gf-mono { font-family: var(--gf-mono); font-size: 11.5px; }

@@ -51,6 +51,19 @@ SEEDS = {"beam": "Near the beam (± 0.5 mm)", "fast": "Fastest cells (whole phas
 
 
 LINE_KEYS = {"domain": "Domain", "plates": "Plates", "selection": "Selection", "slice": "Slice", "beam": "Beam"}
+# the ribbon: (group caption, ((pane key, label, icon, tip), ...)); a button shows its pane beside the view, the
+# same button again closes it; a dot marks a tool that is on while its pane is closed
+RIBBON = (("Display", (("opacity", "Opacity", "opacity", "Opacity curve, window and density of the volume"),
+                       ("range", "Range", "palette", "Colour range and log scale"))),
+          ("Filters", (("surfaces", "Surfaces", "layers", "Contours (iso-surfaces) and the metal surface"),
+                       ("slices", "Slices", "view_agenda", "Planes normal to x, y, z coloured by the field"),
+                       ("clip", "Clip", "content_cut", "Cut by planes or by a value of a field"),
+                       ("threshold", "Threshold", "filter_alt", "Show only the cells of a region or conditions"),
+                       ("streams", "Streamlines", "air", "Stream Tracer of U or another vector"))),
+          ("Tools", (("ruler", "Ruler", "straighten", "Distance, radius and arc measurements"),
+                     ("play", "Animate", "play_circle", "Preload the frames of several times and play them"))))
+VIEW_PRESETS = (("iso", "Iso", "Reset to the iso view"), ("front", "x-y", "Look along z (cross-section)"),
+                ("side", "z-y", "Look along x (side)"), ("top", "Top", "Look down onto the surface"))
 
 
 @app.get("/gpufv_volume/{token}")
@@ -156,7 +169,48 @@ def view3d(ctx: Ctx) -> None:
                          "in Average the mean of the stretch in front covers it.")
             gas_sw = ui.switch("Hide gas", value=bool(p.get("v3_gas", True))).props("dense")\
                 .tooltip("Cells with alpha.phase1 < 0.5 are transparent")
-        # the canvas fills the page height; every control is in the right column, which scrolls on its own
+        # the ribbon (tools by group, the view's actions) above the canvas; the chosen tool's controls are in the
+        # pane on the right, one tool at a time
+        tools: dict[str, ui.button] = {}
+        panes: dict[str, ui.element] = {}
+
+        def rb(label: str, icon: str | None, tip: str, small: bool = False) -> ui.button:
+            b = ui.button(label, icon=icon).props("flat dense no-caps" + ("" if small else " stack"))\
+                .classes("gf-rb" + (" mini" if small else ""))
+            b.tooltip(tip)
+            return b
+
+        with ui.element("div").classes("gf-ribbon w-full"):
+            for cap, items in RIBBON:
+                with ui.element("div").classes("grp"):
+                    with ui.element("div").classes("btns"):
+                        for key, label, icon, tip in items:
+                            tools[key] = rb(label, icon, tip + " (again: close)")
+                            tools[key].on_click(lambda k=key: pick_pane(None if p.get("v3_tab") == k else k))
+                    ui.label(cap).classes("cap")
+            with ui.element("div").classes("grp"):
+                with ui.element("div").classes("btns"):
+                    with ui.element("div").classes("grid2"):
+                        for name, label, tip in VIEW_PRESETS:
+                            rb(label, None, tip, small=True)\
+                                .on_click(lambda n=name: js(f"gfVolume.preset('{cid}', '{n}')"))
+                    tools["show"] = rb("Show", "visibility", "Volume on/off and the outlines (again: close)")
+                    tools["show"].on_click(lambda: pick_pane(None if p.get("v3_tab") == "show" else "show"))
+                    rb("PNG", "image", "Picture of the view")\
+                        .on_click(lambda: js(f"gfVolume.png('{cid}', '{case.name}_3d.png')"))
+                ui.label("View").classes("cap")
+            with ui.element("div").classes("grp end"):
+                with ui.element("div").classes("btns"):
+                    pane_btn = rb("Panel", "view_sidebar", "Show or hide the tool pane (the view takes the width)")
+                    pane_btn.on_click(lambda: pick_pane(None if p.get("v3_tab") else
+                                                        (p.get("v3_tab_last") or "opacity")))
+                ui.label(" ").classes("cap")
+
+        def pane(key: str) -> ui.element:
+            """The container of one tool's controls (shown by its ribbon button)."""
+            panes[key] = ui.element("div").classes("w-full")
+            return panes[key]
+        # the canvas fills the page height; the tool pane on the right scrolls on its own
         with ui.row().classes("w-full no-wrap items-stretch").style("gap:6px;flex:1;min-height:0"):
             with ui.element("div").style("flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:4px"):
                 with ui.element("div").classes("gf-chart-box").style("flex:1;min-height:380px;position:relative"):
@@ -168,8 +222,8 @@ def view3d(ctx: Ctx) -> None:
                 info = ui.label("").classes("gf-muted").style("font-size:11px")
             cid = f"c{canvas.id}"
             with ui.element("div").style("width:320px;flex-shrink:0;display:flex;flex-direction:column;gap:6px;"
-                                         "overflow-y:auto;min-height:0;padding-right:2px"):
-                with ui.element("div").classes("gf-group"):
+                                         "overflow-y:auto;min-height:0;padding-right:2px") as panel:
+                with pane("opacity"), ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("opacity").style("font-size:14px")
                         ui.label("Opacity")
@@ -202,7 +256,7 @@ def view3d(ctx: Ctx) -> None:
                         with ui.row().classes("no-wrap").style("gap:4px"):
                             wlo_in = text_input(str(p.get("v3_wlo") or ""), placeholder="low")
                             whi_in = text_input(str(p.get("v3_whi") or ""), placeholder="high")
-                with ui.element("div").classes("gf-group"):
+                with pane("surfaces"), ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("layers").style("font-size:14px")
                         ui.label("Surfaces")
@@ -230,7 +284,7 @@ def view3d(ctx: Ctx) -> None:
                             .tooltip("The metal/gas interface (alpha.phase1 = 0.5), needs Hide gas")
                         if_a = ui.slider(min=0.05, max=1.0, step=0.05, value=float(p.get("v3_if_a", 0.3)))\
                             .props("dense label").tooltip("Opacity of the interface")
-                with ui.element("div").classes("gf-group"):
+                with pane("clip"), ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("content_cut").style("font-size:14px")
                         ui.label("Clip")
@@ -274,7 +328,7 @@ def view3d(ctx: Ctx) -> None:
                             .props("dense label").tooltip("The cut face is as opaque as the volume at its value (the "
                                                           "opacity curve, window, invert and density above), times "
                                                           "this; 0: no cut face, the removed side only hidden")
-                with ui.element("div").classes("gf-group"):
+                with pane("threshold"), ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("filter_alt").style("font-size:14px")
                         ui.label("Threshold")
@@ -303,7 +357,7 @@ def view3d(ctx: Ctx) -> None:
                             thr_apply = button("Apply", icon="check", primary=True,
                                                tip="Rebuild with these conditions (Enter in a value too)")
                         thr_info = ui.label("").classes("gf-muted").style("font-size:11px;overflow-wrap:anywhere")
-                with ui.element("div").classes("gf-group"):
+                with pane("slices"), ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("view_agenda").style("font-size:14px")
                         ui.label("Slices")
@@ -325,7 +379,7 @@ def view3d(ctx: Ctx) -> None:
                             .props("dense label")
                         ui.label("Show volume off (View): only the slices.").classes("gf-muted")\
                             .style("font-size:10.5px")
-                with ui.element("div").classes("gf-group"):
+                with pane("range"), ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("palette").style("font-size:14px")
                         ui.label("Colour range")
@@ -341,27 +395,21 @@ def view3d(ctx: Ctx) -> None:
                                      "spanning decades (velocity, pressure, a ratio). A low end <= 0 is raised to the "
                                      f"smallest positive value, at most {vo.LOG_DECADES} decades below the top.")
                         cbar = ui.html("", sanitize=False)
-                with ui.element("div").classes("gf-group"):
+                with pane("show"), ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
-                        ui.icon("videocam").style("font-size:14px")
-                        ui.label("View")
+                        ui.icon("visibility").style("font-size:14px")
+                        ui.label("Show")
                     with ui.element("div").classes("gf-group-body").style("display:flex;flex-direction:column;gap:4px"):
-                        with ui.row().classes("no-wrap").style("gap:3px;flex-wrap:wrap"):
-                            for name, lbl in (("iso", "Iso"), ("front", "x-y"), ("side", "z-y"), ("top", "Top")):
-                                button(lbl, (lambda n=name: js(f"gfVolume.preset('{cid}', '{n}')")),
-                                       tip={"iso": "Reset to the iso view", "front": "Look along z (cross-section)",
-                                            "side": "Look along x (side)", "top": "Look down onto the surface"}[name])
                         shows = {}
                         s_vol = ui.switch("Show volume", value=bool(p.get("v3_s_vol", True))).props("dense")\
                             .tooltip("Off: only the slices, streamlines and outlines")
+                        ui.label("Outlines").classes("gf-muted").style("font-size:11px")
                         for k, lbl in LINE_KEYS.items():
                             shows[k] = ui.switch(lbl, value=bool(p.get(f"v3_show_{k}", True))).props("dense")
-                        button("PNG", lambda: js(f"gfVolume.png('{cid}', '{case.name}_3d.png')"), icon="image",
-                               tip="Picture of the view")
                         ui.label("Drag: rotate · right-drag or Shift-drag: pan · wheel: zoom. "
                                  "The depth axis (y) points down, like Field preview.")\
                             .classes("gf-muted").style("font-size:10.5px")
-                with ui.element("div").classes("gf-group"):
+                with pane("ruler"), ui.element("div").classes("gf-group"):
                     with ui.element("div").classes("gf-group-title"):
                         ui.icon("straighten").style("font-size:14px")
                         ui.label("Ruler")
@@ -390,7 +438,7 @@ def view3d(ctx: Ctx) -> None:
                             rl_add = button("Measure", icon="straighten", tip="Measure with the typed points")
                             rl_clear = button("Clear all", icon="clear", tip="Remove all measurements")
                         rl_list = ui.row().classes("items-center").style("gap:4px;flex-wrap:wrap")
-                with group("Streamlines (Stream Tracer)", "air", classes="w-full"):
+                with pane("streams"), group("Streamlines (Stream Tracer)", "air", classes="w-full"):
                     with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
                         ui.label("Vector").classes("gf-muted")
                         s_vec = ui.select([], value=None).props("dense outlined options-dense").classes("gf-input")\
@@ -426,7 +474,7 @@ def view3d(ctx: Ctx) -> None:
                             .props("dense label").style("width:120px")
                         s_cbar = ui.html("", sanitize=False).style("width:260px")
                     s_status = ui.label("").classes("gf-muted").style("overflow-wrap:anywhere")
-                with group("Play over time", "play_circle", classes="w-full"):
+                with pane("play"), group("Play over time", "play_circle", classes="w-full"):
                     with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
                         ui.label("From").classes("gf-muted")
                         pt0 = ui.select(tnames, value=p.get("v3_from") if p.get("v3_from") in tnames else tnames[0])\
@@ -469,6 +517,22 @@ def view3d(ctx: Ctx) -> None:
                             pfollow.bind_visibility_from(pint, "value")
                     pctl.set_visibility(False)
         pctl.move(left_slot)
+
+    def pick_pane(key: str | None) -> None:
+        """Shows one tool's pane (None: none, the view takes the width); the choice is kept like the others."""
+        key = key if key in panes else None
+        p["v3_tab"] = key
+        if key:
+            p["v3_tab_last"] = key
+        for k, el in panes.items():
+            el.set_visibility(k == key)
+        panel.set_visibility(key is not None)
+        for k, b in [*tools.items(), ("", pane_btn)]:
+            if k == key or (not k and key):
+                b.classes(add="sel")
+            else:
+                b.classes(remove="sel")
+    pick_pane(p.get("v3_tab", "opacity"))
 
     # thr / xnames / xr: the threshold, the extra fields (B: clip by value, A: contour colours) and their ranges
     # the shown bytes were built with
@@ -568,6 +632,7 @@ def view3d(ctx: Ctx) -> None:
         if state["vrange"]:
             colourbar(state["vrange"], state.get("unit", ""))
         cby_colourbar()
+        mark()
 
     # -- filters: clip by value, contours, threshold, ruler ----------------------------------------------------
     def funit(name: str) -> str:
@@ -636,6 +701,7 @@ def view3d(ctx: Ctx) -> None:
         """A filter that changes the bytes (threshold, the field that clips or colours the contours): rebuild
         what is shown, the frames too when they are loaded."""
         save_thr()
+        mark()
         if thr_now() == state["thr"] and xnames_now() == state["xnames"]:
             vc_sync()
             return
@@ -1142,6 +1208,7 @@ def view3d(ctx: Ctx) -> None:
         vmin_in.value, vmax_in.value = f"{geo.vmin:.6g}", f"{geo.vmax:.6g}"
         vc_sync()
         pctl.set_visibility(True)
+        mark()
         thr_info.text = (f"{min(kept):,} … {max(kept):,} of {g.n_cells:,} cells kept per frame"
                          f"{' (gas hidden too)' if gas_sw.value else ''}." if thr else "")
         pstatus.text = (f"{len(names)} frames ({fbytes(len(data))}, download {r.get('ms', '?')} ms) · colours "
@@ -1257,6 +1324,25 @@ def view3d(ctx: Ctx) -> None:
         s_status.text = ""
         s_cbar.content = ""
         js(f"window.gfVolume && gfVolume.clearStreams('{cid}')")
+        mark()
+
+    marked: dict[str, bool] = {}
+
+    def mark() -> None:
+        """A dot on the ribbon button of each tool that is on (its pane may be closed)."""
+        on = {"surfaces": bool(if_sw.value) or any(c.get("on") and num(c.get("value")) is not None for c in contours),
+              "slices": any(s[0].value for s in slices.values()),
+              "clip": bool(vc_on.value) or any(c[0].value for c in clips.values()),
+              "threshold": bool(thr_sw.value),
+              "streams": bool(s_state["on"]),
+              "ruler": bool(measures) or pick_on[0],
+              "play": bool(state["player"]),
+              "range": bool(log_sw.value),
+              "show": not s_vol.value or not all(w.value for w in shows.values())}
+        for k, v in on.items():
+            if marked.get(k) != v and k in tools:
+                marked[k] = v
+                tools[k].classes(add="act") if v else tools[k].classes(remove="act")
 
     s_go.on_click(trace_streams)
     s_clear.on_click(clear_streams)
@@ -1344,4 +1430,5 @@ def view3d(ctx: Ctx) -> None:
         p["v3_log"] = bool(e.value)
         ui.timer(0.01, load, once=True)
     log_sw.on_value_change(on_log)
+    mark()
     ui.timer(0.2, load, once=True)
