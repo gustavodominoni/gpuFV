@@ -31,7 +31,8 @@ Description
     (tests/run_beam_from0.sh). Missing fields (start from t = 0) are
     created. Diagnostics: ddte1 every step, nneps1, Num_divU and BeamProfile
     at write times. gpuFV additions: fusionZone and Tmax, the running
-    maxima of alpha1*epsilon1 and T. Not supported: damperSwitch, writeDiagnostics
+    maxima of alpha1*epsilon1 and T; the optional beam power curve MELTING
+    HS_Q_profile (a Function1 of time in W). Not supported: damperSwitch, writeDiagnostics
     off, parallel runs.
 
 \*---------------------------------------------------------------------------*/
@@ -61,6 +62,12 @@ class beamWeldFoamSolver
     scalar HS_a_ = 0, HS_bg_ = 0, HS_velocity_ = 0, HS_lg_ = 0, HS_Q_ = 0;
     scalar cutoff_ = 0, amplitude_ = 0, frequency_ = 0, Y_R_ = 0, focY_ = 0;
     scalar focShiftVel_ = 0, QRampRate_ = 0, tshift_ = 0;
+
+    //- gpuFV addition: the beam power [W] against time [s] (optional
+    //  MELTING HS_Q_profile, any Function1, e.g. a table); when present it
+    //  replaces max(HS_Q - Q_ramp_rate*(t - tshift), 0). beamWeldFoam on the
+    //  CPU does not read it.
+    autoPtr<Function1<scalar>> QProfile_;
 
     // Engine fields
     int T_ = -1, eps_ = -1, T0_ = -1, eps0_ = -1;
@@ -419,6 +426,10 @@ class beamWeldFoamSolver
             focnow = focY_ - focShiftVel_*(t - tshift_);
             Qnow = max(HS_Q_ - QRampRate_*(t - tshift_), scalar(0));
         }
+        if (QProfile_.valid())
+        {
+            Qnow = max(QProfile_->value(t), scalar(0));
+        }
         gpufv::BeamHeatSourceCall c;
         c.result = "sourceTerm";
         c.alpha = alpha1Name_.c_str();
@@ -598,6 +609,19 @@ public:
         focShiftVel_ = melting.lookup<scalar>("foc_shift_vel");
         QRampRate_ = melting.lookup<scalar>("Q_ramp_rate");
         tshift_ = melting.lookup<scalar>("tshift");
+        if (melting.found("HS_Q_profile"))
+        {
+            // e.g. HS_Q_profile table ((0 0) (0.005 1500) (0.17 1500)
+            // (0.172 0)); (linear, clamped outside the table). tshift still
+            // moves the focus (foc_shift_vel)
+            QProfile_ = Function1<scalar>::New
+            (
+                "HS_Q_profile", runTime_.userUnits(), dimPower, melting
+            );
+            Info<< "gpuFV: beam power from MELTING HS_Q_profile ("
+                << QProfile_->type() << "), not from HS_Q and Q_ramp_rate"
+                << endl;
+        }
 
         th1_ = readThermal(mesh_, phase1_.name);
         th2_ = readThermal(mesh_, phase2_.name);

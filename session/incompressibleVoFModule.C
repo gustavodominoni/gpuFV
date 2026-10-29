@@ -41,6 +41,7 @@ Description
 #include "zeroGradientFvPatchFields.H"
 #include "fixedValueFvPatchFields.H"
 #include "fvc.H"
+#include "Function1.H"
 
 #include "gpufv/Error.hpp"
 #include "gpufv/Speedup.hpp"
