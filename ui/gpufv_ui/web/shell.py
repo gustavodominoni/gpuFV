@@ -405,6 +405,8 @@ class Shell:
         self.ws_tools.clear()
         self.workspace.clear()
         with self.workspace:
+            if v.group == "Results":
+                self._segment_notice()
             try:
                 v.render(self.ctx)
             except Exception as e:  # a broken view must not take the frame down
@@ -412,6 +414,46 @@ class Shell:
                     ui.label(f"This view failed: {type(e).__name__}: {e}").classes("st-crit")
                 self.ctx.log("error", f"view {view}: {type(e).__name__}: {e}")
         self.refresh_pending()
+
+    def _segment_notice(self) -> None:
+        """Results of an active-window run: the running segment writes into activeWindow/w_<t> and its writes reach
+        the full case only when the segment completes. A notice with a link between the two."""
+        case = self.ctx.case
+        if case is None:
+            return
+        try:
+            full = aw.full_case_of(case)
+            if full is not None:
+                seg = next((s for s in aw.parse(aw.read_log(full)).segments
+                            if not s.full and abs(s.t0 - float(case.name[2:])) < 1e-12), None)
+                text = (f"Segment results of the active-window run {full.name}. The domain is truncated at the "
+                        f"window boundary" + (f" (z = {seg.z_end_mm:.3f} mm)" if seg and seg.z_end_mm else "")
+                        + "; the full case receives these results, extended to the whole plate, when the segment "
+                        + (f"completes at t = {fnum(seg.t1)} s." if seg else "completes."))
+                target, label, icon = full, "Return to the full case", "arrow_back"
+            else:
+                r = aw.segment_results(case)
+                if r is None:
+                    return
+                seg = r.segment
+                n = len(r.times)
+                span = r.times[0] if n == 1 else f"{r.times[0]} – {r.times[-1]}"
+                text = ("Active-window run: the current segment"
+                        + (f" ({seg.label}, t = {fnum(seg.t0)} – {fnum(seg.t1)} s, window to z = {seg.z_end_mm:.3f} mm)"
+                           if seg and seg.z_end_mm else "")
+                        + f" stores its results in activeWindow/{r.window.name} ({n} written time{'s' if n != 1 else ''}, "
+                        f"{span} s). They are transferred to this case, extended to the whole plate, when the "
+                        + (f"segment completes at t = {fnum(seg.t1)} s." if seg else "segment completes."))
+                target, label, icon = r.window, "Open the current segment", "open_in_new"
+        except (OSError, ValueError):
+            return
+        with ui.element("div").classes("gf-banner").style("margin:6px 10px 0"):
+            ui.icon("info").classes("st-run")
+            ui.label(text).style("min-width:0;overflow-wrap:anywhere")
+            ui.space()
+            from .common import button
+            button(label, lambda t=target: self.set_case(t), icon=icon,
+                   tip=str(target.relative_to(target.parents[1]) if target.name.startswith("w_") else target))
 
     def tools(self) -> ui.row:
         """The workspace header's tool area (views add buttons here)."""
@@ -448,7 +490,9 @@ class Shell:
             root = c.root.label if c.root else "other"
             opts[str(c.path)] = f"{c.display_name}   ·  {c.status.label}  ·  {root}"
         if self.ctx.case and str(self.ctx.case) not in opts:
-            opts[str(self.ctx.case)] = self.ctx.case.name
+            full = aw.full_case_of(self.ctx.case)          # an active-window segment: named after its run
+            opts[str(self.ctx.case)] = (f"{full.name} › {self.ctx.case.name} (segment)" if full is not None
+                                        else self.ctx.case.name)
         if force or opts != self.case_options:
             self.case_options = opts
             self.case_select.set_options(opts, value=str(self.ctx.case) if self.ctx.case else None)

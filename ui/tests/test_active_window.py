@@ -171,3 +171,22 @@ def test_stop_tick_order(tmp_path, monkeypatch):
     state["driver"] = None
     la.aw_stop_tick(c, Cfg())
     assert aw.load_stop(c)["done"] and la.aw_stop_tick(c, Cfg()) is None
+
+
+def test_segment_results_point_to_the_window(tmp_path):
+    """The full case's Results notice: the newest segment's writes after the full case's latest time."""
+    case = tmp_path / "c"
+    (case / "system").mkdir(parents=True)
+    (case / "system" / "controlDict").write_text("endTime 0.8;\n")
+    (case / "0").mkdir()
+    w = case / "activeWindow" / "w_0"
+    for t in ("0", "0.001", "0.002"):
+        (w / t).mkdir(parents=True)
+    assert aw.segment_results(case) is None                      # no driver log: not an active-window case
+    (case / "activeWindow" / "log.activeWindow").write_text(
+        "11:12:39 segment 1: t 0 -> 0.045 s, window 143 of 450 slabs (32%, z to 9.533 mm), beam at 2.500 mm\n")
+    r = aw.segment_results(case)
+    assert r.window == w and r.times == ["0.001", "0.002"] and r.segment.t1 == 0.045 and r.segment.z_end_mm == 9.533
+    assert aw.full_case_of(w) == case
+    (case / "0.002").mkdir()                                     # grown back: nothing left to point to
+    assert aw.segment_results(case) is None

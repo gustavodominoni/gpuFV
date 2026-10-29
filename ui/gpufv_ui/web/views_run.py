@@ -73,6 +73,12 @@ def run_view(ctx: Ctx) -> None:
         if aw.is_active(case):
             with group("Active window (tools/active_window.py)", "view_week"):
                 active_window_ui.run_group(case, ctx.cfg, proc is not None)
+        if not aw.requirements(case) and aw.full_case_of(case) is None:
+            # the plan of an active-window run of this case, at any time: a dry run, no GPU, nothing written
+            with group("Active window: plan the segments", "view_timeline"), \
+                    ui.expansion("Preview the segments of an active-window run").props("dense")\
+                    .classes("gf-expand w-full"):
+                active_window_ui.preview_box(case, ctx.cfg, auto=False)
         with group("Terminal commands", "terminal"), ui.expansion("Show the equivalent terminal commands")\
                 .props("dense").classes("gf-expand w-full"):
             argv, human = la.launch_commands(case, ctx.cfg)

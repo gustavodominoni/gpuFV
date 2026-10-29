@@ -216,6 +216,32 @@ def full_case_of(path: Path) -> Path | None:
     return None
 
 
+@dataclass
+class SegmentResults:
+    """Writes of the latest segment case that the full case does not have yet (they are grown back at the
+    segment's end): what the Results views point to."""
+    case: Path                   # the full case
+    window: Path                 # <case>/activeWindow/w_<t>
+    times: list[str]             # its time directories after the full case's latest
+    segment: Segment | None      # the segment from log.activeWindow (its end time, window)
+
+
+def segment_results(case: Path) -> SegmentResults | None:
+    """The newest segment case's writes not yet in the full case (None: none, or not an active-window case)."""
+    if not is_active(case):
+        return None
+    wins = window_dirs(case)
+    if not wins:
+        return None
+    latest = max((t for t, _ in time_dirs(case)), default=-1.0)
+    w = wins[-1]
+    times = [n for t, n in time_dirs(w) if t > latest + 1e-12]
+    if not times:
+        return None
+    seg = next((s for s in reversed(parse(read_log(case)).segments) if not s.full), None)
+    return SegmentResults(case, w, times, seg)
+
+
 def follow_dir(case: Path, log_name: str = "log.gpuFVRun") -> Path:
     """Where the solver writes now: the segment case or the case itself, whichever wrote its log last."""
     best, best_t = case, -1.0

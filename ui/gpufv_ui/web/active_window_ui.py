@@ -103,36 +103,43 @@ def start_panel(case: Path, cfg: Config, holder: dict, *, normal_why: str, aw_wh
             body = ui.element("div").style("display:flex;flex-direction:column;gap:4px")
             body.set_visibility(sw.value)
             with body:
-                ui.label(INTRO).classes("gf-note").style("font-size:10.5px")
-                ins = options_inputs(default_options(case))
-                holder["opts"] = lambda: read_options(ins)
-                with ui.row().classes("items-center").style("gap:6px"):
-                    prev = ui.button("Preview segments", icon="view_timeline").props("dense flat no-caps")\
-                        .classes("gf-btn flat").tooltip("The driver's --dry-run plan from the latest written time "
-                                                        "(run on a temporary copy of system/: nothing is written)")
-                    msg = ui.label("").classes("gf-muted")
-                out = ui.html("", sanitize=False)
+                holder["opts"] = preview_box(case, cfg)
                 ui.label("Cooling mode (above) is not used with an active window: the driver makes the coarse "
                          "writes itself.").classes("gf-muted").style("font-size:10.5px")
 
-                async def preview() -> None:
-                    try:
-                        opts = read_options(ins)
-                    except ValueError as e:
-                        msg.text = f"Options: {e}"
-                        return
-                    msg.text = "planning..."
-                    try:
-                        plan, _ = await run.io_bound(aw.plan_case, case, aw.driver_path(cfg.gpufv_root), opts)
-                    except (RuntimeError, OSError) as e:
-                        msg.text, out.content = f"{e}", ""
-                        return
-                    msg.text = (f"{plan.nz} slabs of {plan.dz_um:g} µm, laser off {plan.t_off:.6g} s, endTime "
-                                f"{plan.end_time:.6g} s" if plan.nz and plan.dz_um and plan.t_off is not None
-                                and plan.end_time is not None else "")
-                    out.content = plan_table(plan)
-                prev.on_click(preview)
-                ui.timer(0.05, preview, once=True)
+
+def preview_box(case: Path, cfg: Config, *, auto: bool = True):
+    """The options and the segment preview (the driver's --dry-run on a temporary copy of system/: nothing is
+    written, no GPU). Returns a function giving the options typed (ValueError when invalid)."""
+    ui.label(INTRO).classes("gf-note").style("font-size:10.5px")
+    ins = options_inputs(default_options(case))
+    with ui.row().classes("items-center").style("gap:6px"):
+        prev = ui.button("Preview segments", icon="view_timeline").props("dense flat no-caps")\
+            .classes("gf-btn flat").tooltip("The driver's --dry-run plan from the latest written time "
+                                            "(run on a temporary copy of system/: nothing is written)")
+        msg = ui.label("").classes("gf-muted")
+    out = ui.html("", sanitize=False)
+
+    async def preview() -> None:
+        try:
+            opts = read_options(ins)
+        except ValueError as e:
+            msg.text = f"Options: {e}"
+            return
+        msg.text = "planning..."
+        try:
+            plan, _ = await run.io_bound(aw.plan_case, case, aw.driver_path(cfg.gpufv_root), opts)
+        except (RuntimeError, OSError) as e:
+            msg.text, out.content = f"{e}", ""
+            return
+        msg.text = (f"{plan.nz} slabs of {plan.dz_um:g} µm, laser off {plan.t_off:.6g} s, endTime "
+                    f"{plan.end_time:.6g} s" if plan.nz and plan.dz_um and plan.t_off is not None
+                    and plan.end_time is not None else "")
+        out.content = plan_table(plan)
+    prev.on_click(preview)
+    if auto:
+        ui.timer(0.05, preview, once=True)
+    return lambda: read_options(ins)
 
 
 def run_group(case: Path, cfg: Config, running: bool) -> None:
