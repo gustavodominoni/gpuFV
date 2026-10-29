@@ -104,21 +104,26 @@ async def stop(ctx: Ctx) -> None:
     _report(ctx, res)
 
 
-async def stop_window(ctx: Ctx) -> None:
-    """Stop an active-window run: the running part writes, its write is grown back to the case, then the driver
-    stops (the background loop takes these steps; see adapter/active_window.stop_step)."""
+async def stop_window(ctx: Ctx, after_segment: bool = False) -> None:
+    """Stop an active-window run: the running part writes (or, after_segment, reaches its planned end), its writes
+    are grown back to the case, then the driver exits. A driver from da1d1b7 does this itself (--stop); for an
+    older one the background loop takes these steps (see adapter/active_window.stop_step)."""
     case = ctx.case
     if case is None:
         return
-    human = await run.io_bound(la.aw_stop_commands, case, ctx.cfg)
+    human = await run.io_bound(la.aw_stop_commands, case, ctx.cfg, after_segment=after_segment)
+    if after_segment:
+        text = (f"Stop {case.name} after the running segment? The segment runs on to its planned end; the driver "
+                f"grows its writes back to the case and exits instead of starting the next segment.")
+    else:
+        text = (f"Stop {case.name}? The running segment (or the full plate) finishes its step, writes and exits; "
+                f"the driver grows the writes back to the case and exits before it starts the next segment. This "
+                f"takes a minute or two (Messages tab).")
     if not await confirm("Stop active-window run",
-                         f"Stop {case.name}? The running segment (or the full plate) finishes its step, writes and "
-                         f"exits; the driver grows that write back to the case and is then stopped, before it starts "
-                         f"the next segment. This takes a minute or two (Messages tab). Resume later with Run › "
-                         f"Resume: the driver continues from the latest written time.{_dry_tag(ctx)}",
-                         ok_label="Stop run", danger=True, details=human):
+                         f"{text} Resume later with Run › Resume: the driver continues from the latest written "
+                         f"time.{_dry_tag(ctx)}", ok_label="Stop run", danger=True, details=human):
         return
-    res = await run.io_bound(la.aw_stop, case, ctx.cfg, dry_run=ctx.cfg.dry_run)
+    res = await run.io_bound(la.aw_stop, case, ctx.cfg, dry_run=ctx.cfg.dry_run, after_segment=after_segment)
     _report(ctx, res)
 
 

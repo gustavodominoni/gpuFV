@@ -173,6 +173,53 @@ def test_stop_tick_order(tmp_path, monkeypatch):
     assert aw.load_stop(c)["done"] and la.aw_stop_tick(c, Cfg()) is None
 
 
+def test_parse_the_newer_driver_lines():
+    """From da1d1b7 the grow lines name the folder (w_<t0>) and a stop ends with "stopped on request"."""
+    p = aw.parse(LOG + "14:00:00 segment 2: 900 steps in 200 s\n"
+                       "14:00:20 w_0.045: latest write 0.06 grown to /r/c; 14 more in the background\n"
+                       "14:00:21 stopped on request at t = 0.06\n")
+    assert p.segments[1].grown == "0.06" and p.segments[0].grown == "0.045"
+    assert p.stopped_at == 0.06 and p.last_kind == "stopped" and not p.end_reached
+    assert aw.parse(LOG + "14:00:20 w_0.045: all 15 writes grown to /r/c\n").last_kind == "segment"
+
+
+class _Cfg:
+    gpufv_root = DRIVER.parent.parent
+
+    def get(self, k, default=None):
+        return default
+
+
+@pytest.mark.skipif(not DRIVER.is_file(), reason="gpuFV tools/active_window.py not present")
+def test_newer_driver_stops_itself(tmp_path):
+    """driver.pid alive: Stop runs the driver's --stop (the flag, and stop (write) to the folder in 'current');
+    the console follows 'current'."""
+    import os
+    c = _case(tmp_path)
+    W = c / "activeWindow"
+    w, old = W / "w_0.045", W / "w_0"
+    for d in (w / "gpuFV", old):
+        d.mkdir(parents=True)
+    (W / aw.LOG).write_text(LOG)
+    (old / "log.gpuFVRun").write_text("x")              # newer than w's: without 'current' it would be followed
+    assert aw.driver_pid(c) is None and aw.current_dir(c) is None
+    (W / aw.PID_FILE).write_text("999999999\n")         # no such process: a driver that was killed
+    assert aw.driver_pid(c) is None
+    (W / aw.PID_FILE).write_text(f"{os.getpid()}\n")
+    (W / aw.CURRENT).write_text(f"{w}\n")
+    assert aw.driver_pid(c) == os.getpid() and aw.follow_dir(c) == w
+    assert la.aw_stop_commands(c, _Cfg(), after_segment=True)[0].endswith(f"{c} --stop --after-segment")
+    r = la.aw_stop(c, _Cfg(), dry_run=True)
+    assert r.ok and not r.executed and aw.stop_request(c) is None
+    r = la.aw_stop(c, _Cfg(), dry_run=False)
+    assert r.ok and r.executed and aw.stop_request(c) == "now" and aw.load_stop(c) is None
+    assert (w / "gpuFV" / "commands.jsonl").read_text().count('"stop"') == 1
+    (W / aw.STOP_FLAG).unlink()
+    r = la.aw_stop(c, _Cfg(), dry_run=False, after_segment=True)
+    assert r.ok and aw.stop_request(c) == "segment"
+    assert (w / "gpuFV" / "commands.jsonl").read_text().count('"stop"') == 1     # it runs on to its end
+
+
 def test_segment_results_point_to_the_window(tmp_path):
     """The full case's Results notice: the newest segment's writes after the full case's latest time."""
     case = tmp_path / "c"

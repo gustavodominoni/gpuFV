@@ -8,13 +8,18 @@ to <case>/activeWindow/log.activeWindow (each line with a HH:MM:SS prefix; --dry
     case <dir>: 450 slabs of 66.7 um to z 30.000 mm; beam z = 2.500 mm + 0.0667 m/s * t, laser off 0.375 s, ...
     segment 1: t 0 -> 0.045 s, window 143 of 450 slabs (32%, z to 9.533 mm), beam at 2.500 mm
     segment 1: 4150 steps in 812 s
-    segment 1: latest write 0.045 grown to <case>; 44 more in the background
+    segment 1: latest write 0.045 grown to <case>; 44 more in the background     (drivers before da1d1b7)
+    w_0: latest write 0.045 grown to <case>; 44 more in the background           (from da1d1b7)
     t = 0.3: the window would reach the plate's end: the full case runs to 0.425 s
-    endTime reached (0.8)
+    endTime reached (0.8)            or: stopped on request at t = 0.12
+
+From da1d1b7 the driver also keeps activeWindow/driver.pid, current (the folder gpuFVRun runs in) and stop (a stop
+request) while it runs, runs the case's binaries snapshot (gpufv-binaries/, as run.sh) and stops cleanly by itself
+(`active_window.py <case> --stop [--after-segment]`).
 
 This module parses that, checks a case's requirements, plans a run (the driver's own --dry-run on a temporary copy
 of system/, so nothing is written into the case), sums the ETA over the planned segments (s/step in proportion to
-the window's cells, as measured) and decides the steps of a stop that loses no work."""
+the window's cells, as measured) and, for the older driver, decides the steps of a stop that loses no work."""
 
 from __future__ import annotations
 
@@ -38,7 +43,10 @@ LOG = "log.activeWindow"
 OUT = "activeWindow.out"              # the driver's stdout/stderr when the UI starts it
 SCRIPT = "run_window.sh"              # the UI's start script (like run.sh)
 ARGS_FILE = "ui_args.json"            # <case>/activeWindow/: the options the UI started it with
-STOP_FILE = "ui_stop.json"            # <case>/activeWindow/: a stop in progress (see stop_step)
+STOP_FILE = "ui_stop.json"            # <case>/activeWindow/: a stop in progress (see stop_step; older driver)
+PID_FILE = "driver.pid"               # <case>/activeWindow/, while the driver runs (from da1d1b7)
+CURRENT = "current"                   # ... the folder gpuFVRun runs in now
+STOP_FLAG = "stop"                    # ... a stop request: "now" | "segment"
 
 _T = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 _STAMP = re.compile(r"^\d\d:\d\d:\d\d ")
@@ -48,9 +56,10 @@ _SEG = re.compile(rf"^segment (\d+): t ({_T}) -> ({_T}) s, window (\d+) of (\d+)
                   rf"beam at ({_T}) mm")
 _FULL = re.compile(rf"^t = ({_T}): the window would reach the plate's end: the full case runs to ({_T}) s")
 _STEPS = re.compile(r"^segment (\d+): (\d+) steps in (\d+) s")
-_GROWN = re.compile(r"^segment (\d+): latest write (\S+) grown")
-_ALL = re.compile(r"^segment (\d+): all (\d+) writes grown")
+_GROWN = re.compile(r"^(?:segment (\d+)|w_(\S+)): latest write (\S+) grown")
+_ALL = re.compile(r"^(?:segment (\d+)|w_(\S+)): all (\d+) writes grown")
 _END = re.compile(r"^endTime reached")
+_STOPPED = re.compile(rf"^stopped on request at t = ({_T})")
 
 
 @dataclass
@@ -128,7 +137,8 @@ class Plan:
     chunk_mm: float | None = None
     segments: list[Segment] = field(default_factory=list)
     end_reached: bool = False
-    last_kind: str = ""          # the last line kind: head | segment | full | steps | grown | end
+    stopped_at: float | None = None   # "stopped on request at t = ..." (the driver exited on a stop)
+    last_kind: str = ""          # the last line kind: head | segment | full | steps | grown | end | stopped
     lines: int = 0               # lines of the current run (after its header)
 
     def current(self) -> Segment | None:
@@ -167,18 +177,30 @@ def parse(lines: list[str] | str) -> Plan:
                 seg.steps, seg.wall_s = int(m.group(2)), float(m.group(3))
             plan.last_kind = "steps"
         elif m := _GROWN.match(s):
-            seg = _find(plan, int(m.group(1)))
+            seg = _find(plan, int(m.group(1))) if m.group(1) else _find_t0(plan, m.group(2))
             if seg is not None:
-                seg.grown = m.group(2)
+                seg.grown = m.group(3)
             plan.last_kind = "grown"
         elif _END.match(s):
             plan.end_reached = True
             plan.last_kind = "end"
+        elif m := _STOPPED.match(s):
+            plan.stopped_at = float(m.group(1))
+            plan.last_kind = "stopped"
     return plan
 
 
 def _find(plan: Plan, n: int) -> Segment | None:
     return next((g for g in reversed(plan.segments) if not g.full and g.n == n), None)
+
+
+def _find_t0(plan: Plan, t0: str) -> Segment | None:
+    """The segment of the folder w_<t0> (it starts at t0)."""
+    try:
+        t = float(t0)
+    except ValueError:
+        return None
+    return next((g for g in reversed(plan.segments) if not g.full and abs(g.t0 - t) <= 1e-12 + 1e-9 * abs(t)), None)
 
 
 # -- the case -----------------------------------------------------------------------------------
@@ -242,8 +264,49 @@ def segment_results(case: Path) -> SegmentResults | None:
     return SegmentResults(case, w, times, seg)
 
 
+def _read_line(p: Path) -> str:
+    try:
+        return p.read_text(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def driver_pid(case: Path) -> int | None:
+    """The PID in activeWindow/driver.pid when that process is alive (a driver from da1d1b7 runs), else None."""
+    try:
+        pid = int(_read_line(case / WORK_DIR / PID_FILE).split()[0])
+        os.kill(pid, 0)
+    except (ValueError, IndexError, ProcessLookupError):
+        return None
+    except PermissionError:
+        pass
+    return pid
+
+
+def current_dir(case: Path) -> Path | None:
+    """The folder gpuFVRun runs in now (activeWindow/current: a w_<t> or the case), while a driver runs."""
+    s = _read_line(case / WORK_DIR / CURRENT)
+    return Path(s) if s and Path(s).is_dir() else None
+
+
+def stop_request(case: Path) -> str | None:
+    """The stop the driver has been asked for ('now' | 'segment'), or None."""
+    p = case / WORK_DIR / STOP_FLAG
+    return (_read_line(p) or "now") if p.is_file() else None
+
+
+def stop_argv(driver: Path, case: Path, *, after_segment: bool = False) -> list[str]:
+    """The driver's own clean stop: the running part writes (or, after_segment, reaches its planned end), its
+    writes are grown back and the driver exits."""
+    return ["python3", "-I", str(driver), str(case), "--stop", *(["--after-segment"] if after_segment else [])]
+
+
 def follow_dir(case: Path, log_name: str = "log.gpuFVRun") -> Path:
-    """Where the solver writes now: the segment case or the case itself, whichever wrote its log last."""
+    """Where the solver writes now: activeWindow/current while a driver runs, else the segment case or the case
+    itself, whichever wrote its log last."""
+    cur = current_dir(case)
+    if cur is not None:
+        return cur
     best, best_t = case, -1.0
     for d in [case, *window_dirs(case)]:
         try:
@@ -372,8 +435,10 @@ def render_script(case: Path, driver: Path, opts: Options, env_script: Path, dat
     return (f"#!/bin/bash\n# gpuFV active-window run, written by the gpuFV UI on {date}.\n#\n"
             f"#   bash {q(str(case / SCRIPT))}   # start, or continue from the latest written time\n#\n"
             f"# The driver ({driver.name}) runs the case in segments on a cut copy of the plate\n"
-            f"# (activeWindow/w_<time>/) and grows their writes back to the case. It uses the\n"
-            f"# current gpuFV build (env script), not a per-case snapshot of the binaries.\n"
+            f"# (activeWindow/w_<time>/) and grows their writes back to the case. It runs the\n"
+            f"# case's binaries snapshot (gpufv-binaries/, made from the current build on the\n"
+            f"# first start, as run.sh). Clean stop:\n"
+            f"#   python3 {q(str(driver))} {q(str(case))} --stop [--after-segment]\n"
             f"set -u\ncd {q(str(case))}\n"
             f"echo \"start $(date '+%F %T'), latest time $(ls -d [0-9]* 2>/dev/null | sort -g | tail -1)\" "
             f">> {OUT}\n"

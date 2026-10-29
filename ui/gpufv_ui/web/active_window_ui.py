@@ -16,7 +16,8 @@ INTRO = ("Faster, approximate: the plate ahead of the beam is not computed until
          "runs a copy of the plate cut at the beam + margin + chunk; its writes are grown back to the full plate "
          "(the uncomputed slabs keep their starting values); once the window would reach the plate's end the full "
          "case runs on. Measured on a 16 mm plate (0–4 ms): molten cells within 1.7 %, mean metal T within 0.3 K. "
-         "Grown writes have no phi (gpuFV recomputes it at a restart). The driver uses the current gpuFV build.")
+         "Grown writes have no phi (gpuFV recomputes it at a restart). The driver runs the case's binaries snapshot "
+         "(gpufv-binaries/, made from the current gpuFV build on the first start, as run.sh).")
 
 
 def plan_table(plan: aw.Plan, *, now: float | None = None) -> str:
@@ -142,10 +143,22 @@ def preview_box(case: Path, cfg: Config, *, auto: bool = True):
     return lambda: read_options(ins)
 
 
-def run_group(case: Path, cfg: Config, running: bool) -> None:
-    """Run page: the active-window run of this case (its parts so far, the options, the stop in progress)."""
+def run_group(case: Path, cfg: Config, running: bool, on_stop_after=None) -> None:
+    """Run page: the active-window run of this case (its parts so far, the options, the stop in progress).
+    on_stop_after: the action of "Stop after this segment" (a driver from da1d1b7 running a segment)."""
     plan = aw.parse(aw.read_log(case))
     stop = aw.load_stop(case)
+    pid = aw.driver_pid(case)
+    asked = aw.stop_request(case) if pid is not None else None
+    if plan.end_reached:
+        state = "end time reached"
+    elif running:
+        state = "running" + ({"now": ": stopping (the running part writes, then the driver exits)",
+                              "segment": ": stops after the running segment"}.get(asked or "", ""))
+    elif plan.last_kind == "stopped" and plan.stopped_at is not None:
+        state = f"stopped on request at t = {plan.stopped_at:.6g} s: Resume continues from the latest written time"
+    else:
+        state = "stopped: Resume continues from the latest written time"
     rows = [("Driver log", str(case / aw.WORK_DIR / aw.LOG)),
             ("Plate", f"{plan.nz} slabs of {plan.dz_um:g} µm to z {plan.z_max_mm:g} mm" if plan.nz and plan.dz_um
              else DASH),
@@ -153,9 +166,19 @@ def run_group(case: Path, cfg: Config, running: bool) -> None:
              and plan.chunk_mm is not None else DASH),
             ("Laser off / endTime", f"{plan.t_off:.6g} / {plan.end_time:.6g} s" if plan.t_off is not None
              and plan.end_time is not None else DASH),
-            ("State", "end time reached" if plan.end_reached else ("running" if running else "stopped: Resume "
-                                                                   "continues from the latest written time"))]
+            ("Driver", f"PID {pid}, runs in {aw.current_dir(case) or DASH}" if pid is not None else
+             ("an older version (no activeWindow/driver.pid): it runs the current gpuFV build; Stop takes the "
+              "step-by-step path"
+              if running else DASH)),
+            ("State", state)]
     if stop and not stop.get("done"):
         rows.append(("Stop in progress", str(stop.get("note") or "requested")))
     kv(rows)
+    cur = plan.current()
+    if (on_stop_after is not None and running and pid is not None and asked is None and cur is not None
+            and not cur.full):
+        ui.button(f"Stop after {cur.label} (t = {cur.t1:.6g} s)", icon="stop_circle", on_click=on_stop_after)\
+            .props("dense flat no-caps").classes("gf-btn flat")\
+            .tooltip("The running segment reaches its planned end; the driver grows its writes back and exits "
+                     "instead of starting the next segment (active_window.py --stop --after-segment)")
     ui.html(plan_table(plan), sanitize=False)

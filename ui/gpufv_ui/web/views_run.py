@@ -72,7 +72,8 @@ def run_view(ctx: Ctx) -> None:
                      f"Active window not available: {aw_why}.").classes("gf-muted").style("font-size:11px")
         if aw.is_active(case):
             with group("Active window (tools/active_window.py)", "view_week"):
-                active_window_ui.run_group(case, ctx.cfg, proc is not None)
+                active_window_ui.run_group(case, ctx.cfg, proc is not None,
+                                           on_stop_after=lambda: actions.stop_window(ctx, after_segment=True))
         if not aw.requirements(case) and aw.full_case_of(case) is None:
             # the plan of an active-window run of this case, at any time: a dry run, no GPU, nothing written
             with group("Active window: plan the segments", "view_timeline"), \

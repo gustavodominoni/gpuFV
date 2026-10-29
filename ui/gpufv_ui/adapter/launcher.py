@@ -399,7 +399,8 @@ def send_command(case: Path, cfg: Config, command: str, args: dict | None = None
 # -- active-window runs (tools/active_window.py) ---------------------------------------------
 #
 # Start writes <case>/run_window.sh (the driver's command line, like run.sh) and launches it detached the same way
-# as run.sh; Resume starts it again (the driver continues from the case's latest time). Stop: see
+# as run.sh; Resume starts it again (the driver continues from the case's latest time). Stop: a driver from
+# da1d1b7 (activeWindow/driver.pid) stops by itself (`active_window.py <case> --stop`); an older one: see
 # active_window.stop_step: the UI records the stop in activeWindow/ui_stop.json and aw_stop_tick (the state's
 # background loop) takes its steps, so no segment's work is lost.
 
@@ -437,6 +438,9 @@ def aw_start(case: Path, cfg: Config, opts: aw.Options, *, dry_run: bool, resume
         script.chmod(0o755)
         aw.save_options(case, opts)
         aw.clear_stop(case)
+        if aw.driver_pid(case) is None:
+            # a stop flag left by a driver that was killed: the new driver would exit at once
+            (case / aw.WORK_DIR / aw.STOP_FLAG).unlink(missing_ok=True)
         subprocess.Popen(argv, cwd=str(case), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, env=dict(os.environ))
     except OSError as e:
@@ -453,7 +457,10 @@ def _aw_solver(case: Path, cfg: Config) -> SolverProcess | None:
     return processes_by_case(cfg, drivers=False).get(key)
 
 
-def aw_stop_commands(case: Path, cfg: Config) -> list[str]:
+def aw_stop_commands(case: Path, cfg: Config, *, after_segment: bool = False) -> list[str]:
+    if aw.driver_pid(case) is not None:
+        return [" ".join(shlex.quote(a) for a in aw.stop_argv(aw.driver_path(cfg.gpufv_root), case,
+                                                              after_segment=after_segment))]
     rel = str(cfg.get("files.command_file", "gpuFV/commands.jsonl"))
     p, d = _aw_solver(case, cfg), driver_for(case)
     out = []
@@ -466,9 +473,29 @@ def aw_stop_commands(case: Path, cfg: Config) -> list[str]:
     return out
 
 
-def aw_stop(case: Path, cfg: Config, *, dry_run: bool) -> ActionResult:
-    """Starts a stop of an active-window run (aw_stop_tick finishes it from the background loop)."""
-    human = aw_stop_commands(case, cfg)
+def aw_stop(case: Path, cfg: Config, *, dry_run: bool, after_segment: bool = False) -> ActionResult:
+    """Stops an active-window run: through the driver's own --stop (from da1d1b7), else by steps (aw_stop_tick
+    finishes it from the background loop). after_segment: the running segment reaches its planned end first (the
+    newer driver only)."""
+    human = aw_stop_commands(case, cfg, after_segment=after_segment)
+    if aw.driver_pid(case) is not None:
+        if dry_run:
+            return ActionResult("stop", human, False, "dry run: would ask the driver to stop "
+                                + ("after the running segment" if after_segment else "now (the running part writes)"))
+        argv = aw.stop_argv(aw.driver_path(cfg.gpufv_root), case, after_segment=after_segment)
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return ActionResult("stop", human, False, f"stop failed: {e}", ok=False)
+        out = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()
+        if r.returncode != 0:
+            return ActionResult("stop", human, False, "stop failed: " + (out[-1] if out else f"exit {r.returncode}"),
+                                ok=False)
+        return ActionResult("stop", human, True, (out[-1] if out else "stop requested") + ": the driver grows the "
+                            "writes back to the case and exits (activeWindow/log.activeWindow)")
+    if after_segment:
+        return ActionResult("stop", human, False, "this run's driver predates --after-segment (no "
+                            "activeWindow/driver.pid): use Stop", ok=False)
     if not human:
         return ActionResult("stop", [], False, "no active-window driver or segment running for this case", ok=False)
     if dry_run:
