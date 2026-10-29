@@ -15,6 +15,8 @@ beamWeldFoam (heatSource.C): after tshift the power falls as
 Q = max(HS_Q - Q_ramp_rate (t - tshift), 0) and the beam centre moves as
 z = HS_velocity t + HS_lg, so the laser is off at tshift + HS_Q/Q_ramp_rate,
 or when the beam has left the domain by a few HS_a, whichever comes first.
+With gpuFV's power curve (MELTING HS_Q_profile, adapter/power_curve.py) the
+power ends where the curve stays 0 to the end of its table instead.
 gpuFV reads maxDeltaT only at start (hence the restart); writeInterval is
 re-read with runTimeModifiable, but it is changed at a restart too, so both
 edits follow one tested path.
@@ -32,6 +34,7 @@ from typing import Any
 
 import numpy as np
 
+from . import power_curve as pc
 from .events import StepEvent
 from .fields import field_exists, read_field, structured_grid, time_dirs
 from .foamdict import FoamDict
@@ -132,11 +135,17 @@ MELTING_KEYS = ("HS_Q", "Q_ramp_rate", "tshift", "HS_velocity", "HS_lg", "HS_a")
 
 
 def laser_off(melting: dict[str, float | None], end_time: float | None,
-              z_range: tuple[float, float] | None, margin_a: float = BEAM_MARGIN_A) -> LaserOff:
+              z_range: tuple[float, float] | None, margin_a: float = BEAM_MARGIN_A,
+              profile: tuple[str, list[tuple[float, float]]] | None = None) -> LaserOff:
+    """profile: MELTING/HS_Q_profile as power_curve.parse returns it (gpuFV's power curve), None when absent. With a
+    profile the power ends where the curve stays 0 to the end of its table; a curve ending above 0, or a Function1
+    the UI does not model, never ends it (only the beam leaving the domain applies)."""
     q, rate, tshift = melting.get("HS_Q"), melting.get("Q_ramp_rate"), melting.get("tshift")
     v, lg, a = melting.get("HS_velocity"), melting.get("HS_lg"), melting.get("HS_a")
     t_ramp = t_leave = None
-    if q is not None and q <= 0:
+    if profile is not None:
+        t_ramp = pc.power_end(profile[1]) if profile[0] in ("table", "constant") else None
+    elif q is not None and q <= 0:
         t_ramp = 0.0
     elif q is not None and tshift is not None and rate is not None and rate > 0:
         t_ramp = tshift + q / rate
@@ -148,17 +157,24 @@ def laser_off(melting: dict[str, float | None], end_time: float | None,
     out = LaserOff(None, "", t_ramp, t_leave, end_time, v, a)
     if not cands:
         missing = [k for k in ("HS_Q", "tshift", "Q_ramp_rate") if melting.get(k) is None]
-        out.rule = (f"MELTING does not define {', '.join(missing)}" if missing else
-                    "the power is never ramped down (Q_ramp_rate ≤ 0) and the beam does not exit the domain")
+        if profile is not None:
+            out.rule = ("the power curve (HS_Q_profile) does not end at 0" if profile[0] != "other" else
+                        "the power curve (HS_Q_profile) is a Function1 the UI does not model") + \
+                " and the beam does not exit the domain"
+        else:
+            out.rule = (f"MELTING does not define {', '.join(missing)}" if missing else
+                        "the power is never ramped down (Q_ramp_rate ≤ 0) and the beam does not exit the domain")
         return out
     t_off, which = min(cands)
     if end_time is not None and t_off >= end_time:
         out.rule = (f"the laser remains on until endTime: switch-off at {fmt(t_off)} s (tshift {fmt(tshift)} s) "
-                    f"≥ endTime {fmt(end_time)} s" if tshift is not None else
+                    f"≥ endTime {fmt(end_time)} s" if tshift is not None and profile is None else
                     f"the laser remains on until endTime (switch-off at {fmt(t_off)} s)")
         return out
     out.t_off = t_off
-    if which == "power":
+    if which == "power" and profile is not None:
+        out.rule = f"power curve ends at {fmt(t_off)} s"
+    elif which == "power":
         if q is not None and q <= 0:
             out.rule = "HS_Q is 0: no laser power"
         elif rate is not None and q is not None and q / rate <= 1e-7:
@@ -179,6 +195,21 @@ def melting_values(case: Path) -> dict[str, float | None]:
     return {k: d.get_float(f"MELTING/{k}") for k in MELTING_KEYS}
 
 
+def melting_profile(case: Path) -> tuple[str, list[tuple[float, float]]] | None:
+    """MELTING/HS_Q_profile parsed (power_curve.parse), None when the case has none."""
+    try:
+        d = FoamDict.from_file(case / "system" / "fvSolution")
+    except OSError:
+        return None
+    return pc.parse(profile_text(d))
+
+
+def profile_text(d: FoamDict) -> str | None:
+    """The entry's text: a value, or a block (the dictionary form) with its braces."""
+    e = d.find(pc.PATH)
+    return None if e is None else d.raw(e)
+
+
 def controldict(case: Path) -> FoamDict:
     return FoamDict.from_file(case / "system" / "controlDict")
 
@@ -196,7 +227,7 @@ def laser_off_case(case: Path) -> LaserOff:
         end = controldict(case).get_float("endTime")
     except OSError:
         end = None
-    return laser_off(melting_values(case), end, z_range(case))
+    return laser_off(melting_values(case), end, z_range(case), profile=melting_profile(case))
 
 
 # -- one written time ----------------------------------------------------------------

@@ -223,6 +223,12 @@ def history(ctx: Ctx) -> None:
                 cls = " class='diff'" if va != vb else ""
                 rows.append(f"<tr{cls}><td>{esc(s.label)}</td><td class='gf-muted'>{esc(s.unit)}</td>"
                             f"<td class='num gf-mono'>{esc(va)}</td><td class='num gf-mono'>{esc(vb)}</td></tr>")
+            # gpuFV's beam power curve (MELTING HS_Q_profile; beamWeldFoam on the CPU does not read it)
+            va, vb = (" ".join(get(c, "system/fvSolution", "MELTING/HS_Q_profile").split()) for c in (A, B))
+            if va != "not set" or vb != "not set":
+                cls = " class='diff'" if va != vb else ""
+                rows.append(f"<tr{cls}><td>Beam power curve (HS_Q_profile, gpuFV only)</td><td class='gf-muted'>W"
+                            f"</td><td class='num gf-mono'>{esc(va)}</td><td class='num gf-mono'>{esc(vb)}</td></tr>")
             ea, eb = env_from_run_sh(A, ctx.cfg), env_from_run_sh(B, ctx.cfg)
             for k in sorted(set(ea) | set(eb)):
                 va, vb = ea.get(k, "default"), eb.get(k, "default")

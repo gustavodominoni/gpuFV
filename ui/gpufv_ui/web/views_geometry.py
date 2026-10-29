@@ -22,6 +22,7 @@ from nicegui import run, ui
 from ..adapter import cooling as co
 from ..adapter import geometry as geo
 from ..adapter import meshgen, metalb
+from ..adapter import power_curve as pc
 from ..adapter.foamdict import NEW_FILE, FoamDict
 from ..adapter.launcher import LaunchError
 from ..adapter.logparse import sample_steps
@@ -1052,7 +1053,10 @@ class Page:
         if cool is not None and cool.enabled and end_time:
             # cooling mode on for this case: the laser-off time of this draft (its z extent, pending MELTING edits)
             melt = {k: _pending_float(self.ctx, docs, "system/fvSolution", f"MELTING/{k}") for k in co.MELTING_KEYS}
-            cooled = co.cooled_steps(cool, co.laser_off(melt, end_time, (lo_m[2], hi_m[2])), end_time, est.dt)
+            key = (pc.FILE, pc.PATH)          # the power curve, pending edit (None: removed) or the file's
+            prof = pc.parse(self.ctx.pending[key]) if key in self.ctx.pending else co.melting_profile(self.ctx.case)
+            cooled = co.cooled_steps(cool, co.laser_off(melt, end_time, (lo_m[2], hi_m[2]), profile=prof),
+                                     end_time, est.dt)
         counts = self._counts(lo_m, hi_m, regs)
         two = any(k == "B" for k, *_ in regs)
         n_a, n_b = geo.metal_split(counts) if counts is not None else (0, 0)

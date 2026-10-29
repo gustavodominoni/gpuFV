@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from nicegui import ui
 
+from ..adapter import power_curve as pc
 from ..adapter.cases import controldict_summary, disk_usage, readonly_reason
 from ..adapter.foamdict import DictEditError, FoamDict
 from ..adapter.launcher import env_from_run_sh, render_run_sh
@@ -211,19 +212,266 @@ def general(ctx: Ctx) -> None:
 
 
 # ---------------------------------------------------------------------- heat source
+POWER_MODES = {"const": "Constant, then ramp down at tshift (beamWeldFoam)", "curve": "Power curve (gpuFV)"}
+
+
+def _curve_state(ctx: Ctx) -> tuple[str, list[tuple[float, float]], str]:
+    """(mode 'const' | 'curve' | 'other', points, the entry's text) of MELTING/HS_Q_profile: the pending edit if
+    there is one (None: removed), else the file."""
+    key = (pc.FILE, pc.PATH)
+    if key in ctx.pending:
+        text = ctx.pending[key]
+    else:
+        d = _load(ctx, pc.FILE)
+        lk = d.lookup(pc.PATH) if d else None
+        text = lk.value if lk else None
+    got = pc.parse(text)
+    if got is None:
+        return "const", [], ""
+    kind, pts = got
+    return ("curve", pts, text or "") if kind in ("table", "constant") and pts else ("other", [], text or "")
+
+
 @register("heat_source", "Setup", "Heat source", "flare")
 def heat_source(ctx: Ctx) -> None:
     if _no_case(ctx):
         return
+    mode0, pts0, other_text = _curve_state(ctx)
+    cs: dict = {"mode": mode0, "pts": list(pts0)}
     with ui.element("div").classes("gf-ws"):
         pending_bar(ctx)
         chart_box = ui.element("div")
         with group("Moving Gaussian beam (system/fvSolution, MELTING)", "flare"):
             settings_form(ctx, _specs(ctx, "heat_source"), on_change=lambda: draw())
+        with group("Beam power over time (MELTING HS_Q_profile)", "show_chart"):
+            opts = dict(POWER_MODES)
+            if mode0 == "other":
+                opts["other"] = "Other Function1 (as in the file)"
+            mode_tg = ui.toggle(opts, value=mode0).props("dense no-caps unelevated size=sm toggle-color=primary")\
+                .style("font-size:11.5px")
+            other_box = ui.element("div")
+            with other_box:
+                ui.label("The file defines HS_Q_profile as a Function1 this page cannot draw; it stays as it is unless "
+                         "you choose another mode:").classes("gf-note")
+                ui.label(f"HS_Q_profile {other_text};").classes("gf-mono").style("font-size:11px;"
+                                                                                 "overflow-wrap:anywhere")
+            const_box = ui.label("Q = HS_Q until tshift, then max(HS_Q - Q_ramp_rate·(t - tshift), 0), as "
+                                 "beamWeldFoam does: the fields above. No HS_Q_profile entry.").classes("gf-note")
+            curve_box = ui.element("div").style("display:flex;flex-direction:column;gap:6px")
+            with curve_box:
+                ui.label(pc.CPU_NOTE + " gpuFV still needs HS_Q, Q_ramp_rate and tshift (tshift still starts the "
+                         "focus shift).").classes("gf-note")
+                with ui.row().classes("items-end").style("gap:8px;flex-wrap:wrap"):
+                    ui.label("Shape").style("font-weight:600;font-size:12px")
+                    shape_in = {}
+                    for k, lbl, tip in (("start", "Ramp start [ms]", "When the power starts rising"),
+                                        ("up", "Ramp-up [ms]", "Time to reach the peak; 0 = instant (1 µs)"),
+                                        ("peak", "Peak power [W]", "Absorbed power, like HS_Q"),
+                                        ("off", "Laser off at [ms]", "When the ramp down starts"),
+                                        ("down", "Ramp-down [ms]", "Time from the peak to 0; 0 = instant cut-off "
+                                                                   "(1 µs)")):
+                        with ui.element("div").style("display:flex;flex-direction:column;gap:1px"):
+                            ui.label(lbl).classes("gf-muted").style("font-size:10.5px")
+                            shape_in[k] = text_input("", width="96px")
+                            shape_in[k].tooltip(tip)
+                    custom_lbl = ui.label("custom curve: edit the points").classes("st-warn")\
+                        .style("font-size:11px")
+                    hsq_btn = button("Set HS_Q = peak", icon="sync_alt",
+                                     tip="HS_Q is not used while the curve is on, but gpuFV still needs it: the peak "
+                                         "keeps the old field sensible")
+                with ui.expansion("Edit points (time [ms], power [W])").props("dense").classes("gf-expand"):
+                    rows_box = ui.element("div").style("display:flex;flex-direction:column;gap:2px")
+                    with ui.row().classes("items-center").style("gap:6px;margin-top:4px"):
+                        add_btn = button("Add point", icon="add", tip="A point after the last one")
+                    ui.label("Paste rows 'time [ms], power [W]' (commas, semicolons, tabs or spaces; a header is "
+                             "skipped), or import a .csv:").classes("gf-note")
+                    paste = ui.textarea(placeholder="0, 0\n5, 1500\n170, 1500\n172, 0")\
+                        .props("dense outlined autogrow").classes("w-full gf-mono").style("font-size:11px")
+                    with ui.row().classes("items-center").style("gap:6px"):
+                        use_btn = button("Use these rows", icon="check", tip="Replace the points by the pasted rows")
+                        ui.upload(label="Import CSV", auto_upload=True, on_upload=lambda e: on_upload(e))\
+                            .props("dense flat accept=.csv,.txt max-files=1").style("max-width:260px")
+                msgs = ui.element("div").style("display:flex;flex-direction:column;gap:1px")
         with chart_box:
             with ui.row().classes("w-full no-wrap").style("gap:6px;height:220px"):
                 b1 = ui.element("div").classes("gf-chart-box").style("flex:1")
                 b2 = ui.element("div").classes("gf-chart-box").style("flex:1")
+            facts = ui.label("").classes("gf-note")
+
+    def refresh_pending() -> None:
+        if ctx.shell:
+            ctx.shell.refresh_pending()
+        redraw = ctx.prefs.get("redraw_pending")
+        if redraw:
+            redraw()
+
+    def file_text() -> str | None:
+        d = _load(ctx, pc.FILE)
+        lk = d.lookup(pc.PATH) if d else None
+        return lk.value if lk else None
+
+    def ms(x: float) -> str:
+        return pc.fmt_num(round(x * 1e3, 9))
+
+    def defaults() -> pc.Shape:
+        q, rate, ts = val("MELTING/HS_Q") or 0.0, val("MELTING/Q_ramp_rate") or 0.0, val("MELTING/tshift")
+        return pc.Shape(0.0, 0.0, q, ts if ts is not None else end_time(), q / rate if rate > 0 and q > 0 else 0.0)
+
+    def fill_shape(sh: pc.Shape | None) -> None:
+        custom_lbl.set_visibility(sh is None)
+        if sh is None:
+            return
+        cs["sync"] = True
+        try:
+            for k in ("start", "up", "off", "down"):
+                shape_in[k].value = ms(getattr(sh, k))
+            shape_in["peak"].value = pc.fmt_num(sh.peak)
+        finally:
+            cs["sync"] = False
+
+    def from_shape(_=None) -> None:
+        if cs.get("sync"):
+            return
+        try:
+            v = {k: float(str(w.value).strip()) for k, w in shape_in.items()}
+        except ValueError:
+            show_msgs(["the shape needs numbers in all five fields"], [])
+            return
+        cs["pts"] = pc.Shape(v["start"] * 1e-3, v["up"] * 1e-3, v["peak"], v["off"] * 1e-3,
+                             v["down"] * 1e-3).points()
+        custom_lbl.set_visibility(False)
+        draw_rows()
+        stage()
+
+    def draw_rows() -> None:
+        rows_box.clear()
+        with rows_box:
+            for k, (t, q) in enumerate(cs["pts"]):
+                with ui.row().classes("no-wrap items-center").style("gap:4px"):
+                    ui.label(f"{k + 1}").classes("gf-muted").style("font-size:11px;width:16px")
+                    ti = text_input(ms(t), placeholder="time [ms]", width="110px")
+                    qi = text_input(pc.fmt_num(q), placeholder="power [W]", width="110px")
+                    rm = ui.button(icon="close").props("flat dense round size=xs").tooltip("Remove this point")
+                ti.on_value_change(lambda e, k=k: edit(k, 0, e.value))
+                qi.on_value_change(lambda e, k=k: edit(k, 1, e.value))
+                rm.on_click(lambda k=k: remove(k))
+
+    def edit(k: int, col: int, text: str) -> None:
+        try:
+            x = float(str(text).strip())
+        except ValueError:
+            show_msgs([f"point {k + 1}: '{text}' is not a number"], [])
+            return
+        if k >= len(cs["pts"]):
+            return
+        t, q = cs["pts"][k]
+        cs["pts"][k] = (x * 1e-3, q) if col == 0 else (t, x)
+        sh = pc.shape_of(cs["pts"])
+        fill_shape(sh)
+        stage()
+
+    def remove(k: int) -> None:
+        if 0 <= k < len(cs["pts"]):
+            del cs["pts"][k]
+        fill_shape(pc.shape_of(cs["pts"]))
+        draw_rows()
+        stage()
+
+    def add_point() -> None:
+        t, q = cs["pts"][-1] if cs["pts"] else (0.0, 0.0)
+        cs["pts"].append((t + 1e-3 if cs["pts"] else 0.0, 0.0 if cs["pts"] else q))
+        fill_shape(pc.shape_of(cs["pts"]))
+        draw_rows()
+        stage()
+
+    def use_rows(text: str) -> None:
+        try:
+            cs["pts"] = pc.parse_csv(text)
+        except pc.CurveError as e:
+            show_msgs([str(e)], [])
+            return
+        fill_shape(pc.shape_of(cs["pts"]))
+        draw_rows()
+        stage()
+
+    async def on_upload(e) -> None:
+        f = getattr(e, "file", None)
+        try:
+            data = (await f.read()) if f is not None else e.content.read()
+        except Exception as err:          # an unreadable upload only shows its error
+            show_msgs([f"import failed: {err}"], [])
+            return
+        use_rows(data.decode("utf-8", errors="replace") if isinstance(data, bytes) else str(data))
+
+    def show_msgs(errors: list[str], warnings: list[str]) -> None:
+        msgs.clear()
+        with msgs:
+            for m in errors:
+                ui.label("✖ " + m).classes("st-crit").style("font-size:11.5px")
+            for m in warnings:
+                ui.label("⚠ " + m).classes("st-warn").style("font-size:11.5px")
+
+    def start_time() -> float:
+        d = _load(ctx, "system/controlDict")
+        v = d.get_float("startTime") if d else None
+        return v if v is not None else 0.0
+
+    def check() -> pc.Check:
+        return pc.validate(cs["pts"], end_time() or None, start_time())
+
+    def stage() -> None:
+        """The curve (or its removal) as a pending edit; a curve with errors is not staged."""
+        key = (pc.FILE, pc.PATH)
+        cur = file_text()
+        if cs["mode"] == "const":
+            if cur is not None:
+                ctx.pending[key] = None
+            else:
+                ctx.pending.pop(key, None)
+            show_msgs([], [])
+        elif cs["mode"] == "curve":
+            c = check()
+            show_msgs(c.errors, c.warnings)
+            if not c.errors:
+                text = pc.format_table(cs["pts"])
+                same = cur is not None and pc.parse(cur) == ("table", [tuple(p) for p in cs["pts"]])
+                if same:
+                    ctx.pending.pop(key, None)
+                else:
+                    ctx.pending[key] = text
+        else:                                   # other: as in the file
+            ctx.pending.pop(key, None)
+        hsq_btn.set_visibility(cs["mode"] == "curve" and bool(cs["pts"])
+                               and abs(pc.peak(cs["pts"]) - (val("MELTING/HS_Q") or 0.0)) > 1e-9)
+        refresh_pending()
+        draw()
+
+    def on_mode(e) -> None:
+        cs["mode"] = e.value
+        if e.value == "curve" and not cs["pts"]:
+            cs["pts"] = defaults().points()
+            fill_shape(pc.shape_of(cs["pts"]))
+            draw_rows()
+        show_mode()
+        stage()
+
+    def show_mode() -> None:
+        other_box.set_visibility(cs["mode"] == "other")
+        const_box.set_visibility(cs["mode"] == "const")
+        curve_box.set_visibility(cs["mode"] == "curve")
+
+    def set_hsq() -> None:
+        ctx.pending[("system/fvSolution", "MELTING/HS_Q")] = pc.fmt_num(pc.peak(cs["pts"]))
+        refresh_pending()
+        if ctx.shell:
+            ctx.shell.show(ctx.view)            # the settings form shows the staged HS_Q
+
+    def end_time() -> float:
+        cd = controldict_summary(ctx.case)
+        try:
+            return float((cd.get("endTime") or "0").split()[0])
+        except ValueError:
+            return 0.0
 
     def val(path: str) -> float | None:
         key = ("system/fvSolution", path)
@@ -239,25 +487,66 @@ def heat_source(ctx: Ctx) -> None:
     def draw() -> None:
         q, v, lg = val("MELTING/HS_Q"), val("MELTING/HS_velocity"), val("MELTING/HS_lg")
         rate, ts = val("MELTING/Q_ramp_rate") or 0.0, val("MELTING/tshift")
-        cd = controldict_summary(ctx.case)
-        try:
-            end = float((cd.get("endTime") or "0").split()[0])
-        except ValueError:
-            end = 0.0
-        if not end or q is None or v is None or lg is None:
+        end = end_time()
+        curve = cs["mode"] == "curve" and len(cs["pts"]) >= 2 and not check().errors
+        if not end or v is None or lg is None or (q is None and not curve):
+            facts.text = ""
             return
-        n = 120
-        ts_v = ts if ts is not None else float("inf")
+        n = 200
         tt = [end * k / n for k in range(n + 1)]
-        qq = [[t * 1e3, q if t <= ts_v else max(q - rate * (t - ts_v), 0.0)] for t in tt]
+        t_end = None
+        if curve:
+            pts = cs["pts"]
+            tt = sorted(set(tt) | {t for t, _ in pts if 0 <= t <= end})      # the corners exact
+            qq = [[t * 1e3, pc.q_at(pts, t)] for t in tt]
+            t_end = pc.power_end(pts)
+            e = pc.energy(pts, end, 0.0)
+            facts.text = (f"Power curve: energy delivered {e:.4g} J over 0 … {ms(end)} ms · peak {pc.peak(pts):g} W · "
+                          + (f"laser off at {ms(t_end)} ms" if t_end is not None
+                             else f"never off: the last point is {pts[-1][1]:g} W"))
+        else:
+            ts_v = ts if ts is not None else float("inf")
+            qq = [[t * 1e3, q if t <= ts_v else max(q - rate * (t - ts_v), 0.0)] for t in tt]
+            facts.text = ""
         zz = [[t * 1e3, (v * t + lg) * 1e3] for t in tt]
         for box, name, data, yname, slot in ((b1, "Beam power Q", qq, "Q [W]", 1),
                                              (b2, "Beam centre z", zz, "z [mm]", 0)):
+            o = charts.line_options(ctx.dark, [(name, data)], x_name="Simulated time [ms]", y_name=yname,
+                                    slots=[slot], zoom=False, legend=False)
+            o["series"][0]["showSymbol"] = False
+            if curve and box is b1:            # the points themselves
+                o["series"].append({"type": "scatter", "name": "points", "symbolSize": 7,
+                                    "color": o["series"][0]["color"],
+                                    "data": [[t * 1e3, p] for t, p in cs["pts"] if 0 <= t <= end]})
+            if curve and box is b2 and t_end is not None and t_end <= end:
+                zl = (v * t_end + lg) * 1e3
+                o["series"][0]["markLine"] = {
+                    "silent": True, "symbol": "none", "lineStyle": {"type": "dashed"},
+                    "label": {"formatter": f"power ends: z = {zl:.3g} mm", "fontSize": 10,
+                              "position": "insideEndTop"},
+                    "data": [{"xAxis": t_end * 1e3}]}
             box.clear()
             with box:
                 ui.label(f"{name} over the run (values below, pending changes included)").classes("cap")
-                ui.echart(charts.line_options(ctx.dark, [(name, data)], x_name="Simulated time [ms]", y_name=yname,
-                                              slots=[slot], zoom=False, legend=False)).classes("gf-chart")
+                ui.echart(o).classes("gf-chart")
+
+    for w in shape_in.values():
+        w.on("keydown.enter", from_shape)
+        w.on("blur", from_shape)
+    add_btn.on_click(add_point)
+    use_btn.on_click(lambda: use_rows(paste.value or ""))
+    hsq_btn.on_click(set_hsq)
+    mode_tg.on_value_change(on_mode)
+    show_mode()
+    fill_shape(pc.shape_of(cs["pts"]) if cs["pts"] else defaults())
+    if not cs["pts"]:
+        custom_lbl.set_visibility(False)
+    draw_rows()
+    if cs["mode"] == "curve":
+        c = check()
+        show_msgs(c.errors, c.warnings)
+    hsq_btn.set_visibility(cs["mode"] == "curve" and bool(cs["pts"])
+                           and abs(pc.peak(cs["pts"]) - (val("MELTING/HS_Q") or 0.0)) > 1e-9)
     draw()
 
 

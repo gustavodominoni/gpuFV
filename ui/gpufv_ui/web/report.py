@@ -20,6 +20,7 @@ import numpy as np
 from .. import __version__
 from ..adapter import cooling as co
 from ..adapter import expmatch as em
+from ..adapter import power_curve as pc
 from ..adapter.cases import readonly_reason
 from ..adapter.fields import field_exists, read_field, slice_plane, structured_grid, time_dirs
 from ..adapter.foamdict import FoamDict
@@ -284,6 +285,17 @@ def build(ctx: Ctx, case: Path, *, all_times: bool = False, with_exp: bool = Tru
         v = (d.get(st.path) if d else None) or "not set"
         rows.append(f"<tr><td>{esc(st.group)}</td><td>{esc(st.label)}</td><td class='num mono'>{esc(v)}</td>"
                     f"<td class='muted'>{esc(st.unit)}</td></tr>")
+    fv = docs.get(pc.FILE)
+    prof_text = co.profile_text(fv) if fv else None
+    if prof_text is not None:                # gpuFV's beam power curve (not read by beamWeldFoam on the CPU)
+        prof = pc.parse(prof_text)
+        pts = prof[1] if prof else []
+        end = pc.power_end(pts) if pts else None
+        summary = (f"{len(pts)} points, peak {pc.peak(pts):.6g} W, power ends at "
+                   f"{'%.6g ms' % (end * 1e3) if end is not None else 'never'}" if pts else "")
+        rows.append(f"<tr><td>heat_source</td><td>Beam power curve (HS_Q_profile, gpuFV only)</td>"
+                    f"<td class='num mono'>{esc(' '.join(prof_text.split()))}</td>"
+                    f"<td class='muted'>{esc(summary or 'W')}</td></tr>")
     env = env_from_run_sh(case, cfg)
     for k in sorted(env):
         rows.append(f"<tr><td>run.sh</td><td class='mono'>{esc(k)}</td><td class='num mono'>{esc(env[k])}</td>"

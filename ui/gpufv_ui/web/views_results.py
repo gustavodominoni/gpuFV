@@ -187,6 +187,10 @@ def compare_ref(ctx: Ctx) -> None:
             btn = button("Compare at matching times", icon="compare_arrows", primary=True)
             status = ui.label("").classes("gf-muted")
         ui.label(DEFINITION).classes("gf-note")
+        from ..adapter import cooling as co, power_curve as pc
+        if co.melting_profile(case) is not None:
+            banner(pc.CPU_NOTE + " A CPU (beamWeldFoam) reference run of the same case had a different beam power.",
+                   "warning", "warn")
         out = ui.element("div").classes("w-full")
 
     def matching(a: Path, b: Path) -> list[tuple[str, str]]:
