@@ -10,6 +10,9 @@ pages.
 
 from __future__ import annotations
 
+import json
+import time
+
 from nicegui import ui
 
 from ..adapter import power_curve as pc
@@ -280,6 +283,12 @@ def heat_source(ctx: Ctx) -> None:
                                      tip="HS_Q is not used while the curve is on, but gpuFV still needs it: the peak "
                                          "keeps the old field sensible")
                 with ui.expansion("Edit points (time [ms], power [W])").props("dense").classes("gf-expand"):
+                    # drag-and-drop editor (static/gf_curve.js); the table below is the same points
+                    ed_box = ui.element("div").classes("gf-chart-box").style("height:260px;width:100%")
+                    ui.label("Drag a point (Shift: power only, Ctrl: time only) · double-click: add a point · "
+                             "right-click a point: remove it · wheel: zoom the time axis (Shift+wheel: power) · drag "
+                             "the background: pan · Fit: the whole curve. The dashed ends are held: gpuFV keeps the "
+                             "first and last values outside the table.").classes("gf-note").style("font-size:10.5px")
                     rows_box = ui.element("div").style("display:flex;flex-direction:column;gap:2px")
                     with ui.row().classes("items-center").style("gap:6px;margin-top:4px"):
                         add_btn = button("Add point", icon="add", tip="A point after the last one")
@@ -297,6 +306,33 @@ def heat_source(ctx: Ctx) -> None:
                 b1 = ui.element("div").classes("gf-chart-box").style("flex:1")
                 b2 = ui.element("div").classes("gf-chart-box").style("flex:1")
             facts = ui.label("").classes("gf-note")
+
+    ed_id = f"c{ed_box.id}"
+
+    def push_editor() -> None:
+        """The points (ms, W) and endTime into the drag-and-drop editor (loads static/gf_curve.js once)."""
+        if cs["mode"] != "curve":
+            return
+        pts = json.dumps([[round(t * 1e3, 9), q] for t, q in cs["pts"]])
+        ui.run_javascript("(async () => { if (!window.gfCurve) { await new Promise((ok, err) => { "
+                          "const s = document.createElement('script'); "
+                          f"s.src = '/gpufv_vol/gf_curve.js?v={int(time.time() // 60)}'; s.onload = ok; "
+                          "s.onerror = err; document.head.append(s); }); } "
+                          f"gfCurve.set('{ed_id}', {pts}, {end_time() * 1e3}); }})()")
+
+    def on_drag(e) -> None:
+        a = e.args if isinstance(e.args, dict) else {}
+        if a.get("id") != ed_id or not isinstance(a.get("pts"), list):
+            return
+        try:
+            cs["pts"] = [(float(t) / 1e3, float(q)) for t, q in a["pts"]]
+        except (TypeError, ValueError):
+            return
+        fill_shape(pc.shape_of(cs["pts"]))
+        draw_rows()
+        stage()
+
+    ui.on("gf_curve", on_drag)
 
     def refresh_pending() -> None:
         if ctx.shell:
@@ -445,6 +481,7 @@ def heat_source(ctx: Ctx) -> None:
                                and abs(pc.peak(cs["pts"]) - (val("MELTING/HS_Q") or 0.0)) > 1e-9)
         refresh_pending()
         draw()
+        push_editor()
 
     def on_mode(e) -> None:
         cs["mode"] = e.value
@@ -548,6 +585,7 @@ def heat_source(ctx: Ctx) -> None:
     hsq_btn.set_visibility(cs["mode"] == "curve" and bool(cs["pts"])
                            and abs(pc.peak(cs["pts"]) - (val("MELTING/HS_Q") or 0.0)) > 1e-9)
     draw()
+    ui.timer(0.1, push_editor, once=True)
 
 
 # ---------------------------------------------------------------------- solution controls
