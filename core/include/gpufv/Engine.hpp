@@ -234,6 +234,16 @@ public:
         //  -1 (no synchronisation)
         virtual label beamHeatSource(const BeamHeatSourceCall& call) = 0;
 
+        //- The lattice for beamRayTrace (see RayGridView); copied
+        virtual void setRayGrid(const RayGridView& grid) = 0;
+
+        //- A laser heat source by ray tracing (see BeamRayTraceCall); needs
+        //  setRayGrid first
+        virtual BeamRayTraceResult beamRayTrace
+        (
+            const BeamRayTraceCall& call
+        ) = 0;
+
         //- beamWeldFoam's viscous dissipation tau && gradU with
         //  tau = ((mu*gradU) + (mu*gradU.T())) - ((((2.0/3.0)*mu)*divPhi)*I),
         //  the double dot a nine-term running sum (xx ... zz), every
