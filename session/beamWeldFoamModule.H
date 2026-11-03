@@ -34,7 +34,8 @@ Description
     maxima of alpha1*epsilon1 and T; the optional beam power curve MELTING
     HS_Q_profile (a Function1 of time in W); the optional laser heat source by
     ray tracing with Fresnel absorption and reflections (MELTING HS_model
-    rayTracing). Not supported: damperSwitch, writeDiagnostics
+    rayTracing), with the paths of a sample of the rays written at write
+    times (rayPaths.vtk). Not supported: damperSwitch, writeDiagnostics
     off, parallel runs.
 
 \*---------------------------------------------------------------------------*/
@@ -65,6 +66,11 @@ class beamWeldFoamSolver
     scalar cutoff_ = 0, amplitude_ = 0, frequency_ = 0, Y_R_ = 0, focY_ = 0;
     scalar focShiftVel_ = 0, QRampRate_ = 0, tshift_ = 0;
 
+    //- gpuFV addition (MELTING pVapFactor, default 0.54 = beamWeldFoam): the
+    //  recoil pressure's factor, pVap = clamp01(r)*pVapFactor*p0*exp(X). Only
+    //  the recoil changes; the evaporative cooling Qv does not use it
+    scalar pVapFactor_ = 0.54;
+
     //- gpuFV addition: the beam power [W] against time [s] (optional
     //  MELTING HS_Q_profile, any Function1, e.g. a table); when present it
     //  replaces max(HS_Q - Q_ramp_rate*(t - tshift), 0). beamWeldFoam on the
@@ -85,10 +91,12 @@ class beamWeldFoamSolver
     //  (default) or constant, HS_fresnelEpsilon, HS_absorptivity,
     //  HS_rayMaxReflections, HS_raySpacing, HS_rayExtent, HS_rayMinPower;
     //  the deposited, escaped and lost power are logged at writes and every
-    //  HS_rayReportInterval steps (0: only at writes)
+    //  HS_rayReportInterval steps (0: only at writes). At writes the paths of
+    //  the rays on a launch grid of spacing HS_rayPathSpacing (in w, rounded
+    //  to a multiple of HS_raySpacing; 0: none) go to <time>/rayPaths.vtk
     bool rays_ = false, rayFresnel_ = true;
     scalar rayEps_ = 0.25, rayAbsorptivity_ = 1, raySpacing_ = 0.02;
-    scalar rayExtent_ = 2, rayMinPower_ = 1e-4;
+    scalar rayExtent_ = 2, rayMinPower_ = 1e-4, rayPathSpacing_ = 0.25;
     label rayMaxRefl_ = 20, rayReportInterval_ = 1000;
 
     //- gpuFV addition, solid mode (MELTING solidMode yes; off by default):
@@ -412,6 +420,7 @@ class beamWeldFoamSolver
         m.Tvap = Tvap_;
         m.R = R_;
         m.LM = LHV_*Mm_;
+        m.pVapFactor = pVapFactor_;
         m.p0 = p0_;
         // Metal B (momentumPredictor.C:47-96)
         m.blendedMarangoni = metalBSigma_ || metalBdSigmadT_;
@@ -573,6 +582,8 @@ class beamWeldFoamSolver
                     rayReportInterval_ > 0
                  && runTime_.timeIndex() % rayReportInterval_ == 0
                 );
+            // The ray paths at write times only: other steps are unchanged
+            r.pathEvery = profile ? rayPathEvery() : 0;
             const gpufv::BeamRayTraceResult res = engine_.beamRayTrace(r);
             if (r.diagnostics)
             {
@@ -580,6 +591,10 @@ class beamWeldFoamSolver
                     << " W in " << res.nRays << " rays: absorbed "
                     << res.absorbed << " W, escaped " << res.escaped
                     << " W, lost " << res.lost << " W" << endl;
+            }
+            if (r.pathEvery > 0)
+            {
+                writeRayPaths(res, t);
             }
             return;
         }
@@ -668,7 +683,108 @@ class beamWeldFoamSolver
             << ": rays every " << raySpacing_ << " w within " << rayExtent_
             << " w, up to " << rayMaxRefl_ << " reflections, "
             << (rayFresnel_ ? "Fresnel absorptivity, epsilon " : "absorptivity ")
-            << (rayFresnel_ ? rayEps_ : rayAbsorptivity_) << endl;
+            << (rayFresnel_ ? rayEps_ : rayAbsorptivity_);
+        if (rayPathEvery() > 0)
+        {
+            Info<< "; ray paths every " << rayPathEvery()*raySpacing_
+                << " w at writes (rayPaths.vtk)";
+        }
+        Info<< endl;
+    }
+
+    //- The launch-grid step of the recorded ray paths (HS_rayPathSpacing in
+    //  units of HS_raySpacing, at least 1), 0 for none
+    label rayPathEvery() const
+    {
+        return rayPathSpacing_ > 0
+          ? max(label(1), label(std::lround(rayPathSpacing_/raySpacing_)))
+          : 0;
+    }
+
+    //- The recorded ray paths in the time directory as VTK lines (legacy
+    //  ASCII polydata), rayPaths.vtk: point data power [W] (what the ray
+    //  carries on from that vertex), cell data end (0 left the lattice, 1
+    //  ended by HS_rayMaxReflections, HS_rayMinPower or the step limit)
+    void writeRayPaths(const gpufv::BeamRayTraceResult& res, const scalar t)
+    const
+    {
+        if (!Pstream::master())
+        {
+            return;
+        }
+        const label nRay = label(res.pathEnd.size());
+        const label nPts = res.pathStart.empty() ? 0 : res.pathStart.back();
+        mkDir(runTime_.timePath());
+        OFstream os(runTime_.timePath()/"rayPaths.vtk");
+        os.precision(10);
+        os  << "# vtk DataFile Version 3.0" << nl
+            << "gpuFV beam ray paths at t = " << t << " s: " << nRay << " of "
+            << res.nRays << " rays" << nl
+            << "ASCII" << nl
+            << "DATASET POLYDATA" << nl
+            << "POINTS " << nPts << " double" << nl;
+        for (label q = 0; q < nPts; q++)
+        {
+            os  << res.pathPoints[4*q] << ' ' << res.pathPoints[4*q + 1] << ' '
+                << res.pathPoints[4*q + 2] << nl;
+        }
+        os  << "LINES " << nRay << ' ' << nRay + nPts << nl;
+        for (label r = 0; r < nRay; r++)
+        {
+            os  << res.pathStart[r + 1] - res.pathStart[r];
+            for (label q = res.pathStart[r]; q < res.pathStart[r + 1]; q++)
+            {
+                os  << ' ' << q;
+            }
+            os  << nl;
+        }
+        os  << "POINT_DATA " << nPts << nl
+            << "SCALARS power double 1" << nl
+            << "LOOKUP_TABLE default" << nl;
+        for (label q = 0; q < nPts; q++)
+        {
+            os  << res.pathPoints[4*q + 3] << nl;
+        }
+        os  << "CELL_DATA " << nRay << nl
+            << "SCALARS end int 1" << nl
+            << "LOOKUP_TABLE default" << nl;
+        for (label r = 0; r < nRay; r++)
+        {
+            os  << res.pathEnd[r] << nl;
+        }
+        writeRayPathSeries();
+    }
+
+    //- rayPaths.vtk.series in the case directory: ParaView's index of the
+    //  writes' rayPaths.vtk (a time slider over the ray paths)
+    void writeRayPathSeries() const
+    {
+        std::vector<std::pair<scalar, word>> w;
+        const fileNameList dirs(readDir(runTime_.path(), fileType::directory));
+        forAll(dirs, i)
+        {
+            scalar t = 0;
+            if
+            (
+                readScalar(dirs[i].c_str(), t)
+             && isFile(runTime_.path()/dirs[i]/"rayPaths.vtk")
+            )
+            {
+                w.push_back({t, dirs[i]});
+            }
+        }
+        std::sort(w.begin(), w.end());
+        OFstream os(runTime_.path()/"rayPaths.vtk.series");
+        os  << "{" << nl
+            << "  \"file-series-version\" : \"1.0\"," << nl
+            << "  \"files\" : [" << nl;
+        for (std::size_t i = 0; i < w.size(); i++)
+        {
+            os  << "    { \"name\" : \"" << w[i].second.c_str()
+                << "/rayPaths.vtk\", \"time\" : " << w[i].second.c_str()
+                << " }" << (i + 1 < w.size() ? "," : "") << nl;
+        }
+        os  << "  ]" << nl << "}" << nl;
     }
 
 
@@ -847,6 +963,12 @@ public:
         focShiftVel_ = melting.lookup<scalar>("foc_shift_vel");
         QRampRate_ = melting.lookup<scalar>("Q_ramp_rate");
         tshift_ = melting.lookup<scalar>("tshift");
+        pVapFactor_ = melting.lookupOrDefault<scalar>("pVapFactor", 0.54);
+        if (pVapFactor_ != 0.54)
+        {
+            Info<< "gpuFV: recoil pressure factor pVapFactor " << pVapFactor_
+                << " (beamWeldFoam: 0.54)" << endl;
+        }
         if (melting.found("HS_Q_profile"))
         {
             // e.g. HS_Q_profile table ((0 0) (0.005 1500) (0.17 1500)
@@ -886,6 +1008,8 @@ public:
                 melting.lookupOrDefault<scalar>("HS_rayMinPower", 1e-4);
             rayReportInterval_ =
                 melting.lookupOrDefault<label>("HS_rayReportInterval", 1000);
+            rayPathSpacing_ =
+                melting.lookupOrDefault<scalar>("HS_rayPathSpacing", 0.25);
         }
         else if (hsModel != "column")
         {

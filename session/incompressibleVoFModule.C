@@ -34,6 +34,7 @@ Description
 #include "gpuFVSession.H"
 
 #include "IOdictionary.H"
+#include "OFstream.H"
 #include "OSspecific.H"
 #include "uniformDimensionedFields.H"
 #include "pressureReference.H"

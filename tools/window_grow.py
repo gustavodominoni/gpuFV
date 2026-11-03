@@ -10,6 +10,8 @@ domain-end patch, frontAndBack). Exact for single-block blockMesh cases (cells a
   reference's values for the added slabs. The reference is a state of the full plate where the added slabs are
   still untouched (e.g. its first write): there the window approximation says nothing has happened yet.
 - Surface fields (phi, ...) are dropped: gpuFV recomputes phi from U at start (its pcorr step).
+- rayPaths.vtk (the ray-traced heat source's ray paths) is copied as it is, and the new case's rayPaths.vtk.series
+  (ParaView's index of them) is rewritten.
 """
 import os, re, shutil, sys
 
@@ -131,6 +133,15 @@ def zs(vals):
     return [float(v.strip("()").split()[2]) for v in vals]
 
 
+def ray_series(case):
+    """rayPaths.vtk.series in the case directory: ParaView's index of the writes' rayPaths.vtk (as gpuFV writes it)."""
+    ts = sorted((d for d in os.listdir(case)
+                 if re.fullmatch(r"[0-9.e+-]+", d) and os.path.isfile(f"{case}/{d}/rayPaths.vtk")), key=float)
+    files = ",\n".join(f'    {{ "name" : "{d}/rayPaths.vtk", "time" : {d} }}' for d in ts)
+    open(f"{case}/rayPaths.vtk.series", "w").write(
+        '{\n  "file-series-version" : "1.0",\n  "files" : [\n' + files + "\n  ]\n}\n")
+
+
 def main():
     global NZ_REF
     win, t, ref, tref, nz_new, new = sys.argv[1:7]
@@ -197,6 +208,10 @@ def main():
             pos = e
         out.append(txt[pos:])
         open(f"{new}/{t}/{name}", "w").write("".join(out))
+    # the ray paths of the ray-traced heat source (VTK lines): the window and the plate share coordinates
+    if os.path.isfile(f"{win}/{t}/rayPaths.vtk"):
+        shutil.copy2(f"{win}/{t}/rayPaths.vtk", f"{new}/{t}/rayPaths.vtk")
+        ray_series(new)
     print(f"resized {win} ({nz_old} slabs) -> {new} ({nz_new} slabs, z end {z_new:.10g}) at t = {t}")
 
 

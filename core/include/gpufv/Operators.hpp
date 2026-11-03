@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include "gpufv/Types.hpp"
 
 namespace gpufv
@@ -329,6 +331,13 @@ struct BeamRayTraceCall
 
     //- Fill BeamRayTraceResult's powers (a readback that synchronises)
     bool diagnostics = false;
+
+    //- Also record the paths of the rays at the launch-grid positions whose
+    //  x and z indices are both multiples of pathEvery (0: none) into
+    //  BeamRayTraceResult's path arrays: a second trace of those rays only,
+    //  which leaves the source as it is, and a readback that synchronises
+    //  (for write times)
+    label pathEvery = 0;
 };
 
 struct BeamRayTraceResult
@@ -337,6 +346,16 @@ struct BeamRayTraceResult
     //- With diagnostics [W]: deposited, left the lattice, ended by
     //  maxReflections or minPower; else -1
     scalar absorbed = -1, escaped = -1, lost = -1;
+
+    //- With pathEvery: the recorded rays' vertices, ray after ray, as
+    //  (x, y, z, P): the launch point, each hit (P the power the ray carries
+    //  on after it) and, for a ray that left the lattice, its exit point.
+    //  Ray r's vertices are [pathStart[r], pathStart[r + 1]); pathEnd[r] is
+    //  0 if it left the lattice, 1 if it ended by maxReflections, minPower
+    //  or the step limit. Rays with fewer than two vertices are left out.
+    std::vector<scalar> pathPoints;
+    std::vector<label> pathStart;
+    std::vector<int> pathEnd;
 };
 
 

@@ -82,6 +82,275 @@ __device__ inline scalar fresnelAbsorptivity(const scalar c, const scalar e)
     return 1 - 0.5*(t1 + t2);
 }
 
+//- What a ray's trace reads: the lattice, the fields, the launch table, the
+//  beam at the launch plane and the absorption
+struct RayTrace
+{
+    RayLattice L;
+    const scalar* tab;
+    const scalar* a;
+    const scalar* gx;
+    const scalar* gy;
+    const scalar* gz;
+    scalar cutoff, Q, xc, zc, y0, w0, dw0;
+    bool fresnel;
+    scalar eps, absorb, minFrac;
+    int nRec;
+    label maxSteps;
+};
+
+//- What a ray's trace gives: its deposit count, the power that left the
+//  lattice or was lost, and (paths) its vertex count and how it ended (0
+//  left the lattice, 1 maxReflections, minPower or the step limit)
+struct RayOut
+{
+    int nb = 0;
+    scalar escaped = 0;
+    scalar lost = 0;
+    int nv = 0;
+    int end = 1;
+};
+
+__device__ inline void putVertex
+(
+    scalar* v,
+    int& nv,
+    const scalar x,
+    const scalar y,
+    const scalar z,
+    const scalar P
+)
+{
+    v[4*nv] = x;
+    v[4*nv + 1] = y;
+    v[4*nv + 2] = z;
+    v[4*nv + 3] = P;
+    nv++;
+}
+
+//- Ray ray of the launch table, traced. Without Record its deposits (cell
+//  and power) go to key and pw [nRec]. With Record (the same trace, for the
+//  ray paths at write times) nothing is deposited; the vertices (x, y, z and
+//  the power the ray carries on from there) go to v [4*(nRec + 2)]: the
+//  launch point, each hit and, for a ray that leaves the lattice, its exit
+//  point
+template<bool Record>
+__device__ inline RayOut traceRay
+(
+    const RayTrace& T,
+    const label ray,
+    label* key,
+    scalar* pw,
+    scalar* v
+)
+{
+    const RayLattice& L = T.L;
+    RayOut o;
+    const scalar P0 = T.Q*T.tab[3*ray + 2];
+    scalar P = P0;
+
+    const scalar sx = T.tab[3*ray];
+    const scalar sz = T.tab[3*ray + 1];
+    scalar px = T.xc + sx*T.w0;
+    scalar py = T.y0;
+    scalar pz = T.zc + sz*T.w0;
+    scalar dx = sx*T.dw0;
+    scalar dy = 1;
+    scalar dz = sz*T.dw0;
+    {
+        const scalar l = sqrt(dx*dx + dy*dy + dz*dz);
+        dx /= l;
+        dy /= l;
+        dz /= l;
+    }
+    if constexpr (Record)
+    {
+        putVertex(v, o.nv, px, py, pz, P0);
+    }
+
+    label i = bracket(L.xe, L.nx, px);
+    label j = 0;
+    label k = bracket(L.ze, L.nz, pz);
+    // The cell before (the gas side of the last face crossed), the axis of
+    // that face and the direction it was crossed in
+    label pi = -1, pj = -1, pk = -1;
+    int axis = 1;
+    int dirn = 1;
+    bool done = false;
+
+    if (!(P0 > 0))
+    {
+        done = true;
+    }
+    else if (i < 0 || k < 0)
+    {
+        o.escaped = P;
+        o.end = 0;
+        done = true;
+    }
+
+    for (label step = 0; !done && step < T.maxSteps; step++)
+    {
+        const label c = L.cells[i + L.nx*(j + L.ny*k)];
+        if (T.a[c] > T.cutoff)
+        {
+            // The interface normal out of the metal, -grad(alpha); the entry
+            // face's if it does not face the ray
+            scalar nx = -T.gx[c];
+            scalar ny = -T.gy[c];
+            scalar nz = -T.gz[c];
+            const scalar mg = sqrt(nx*nx + ny*ny + nz*nz);
+            scalar cosi = 0;
+            if (mg > 0)
+            {
+                nx /= mg;
+                ny /= mg;
+                nz /= mg;
+                cosi = -(dx*nx + dy*ny + dz*nz);
+            }
+            if (!(cosi > 1e-6))
+            {
+                nx = (axis == 0) ? scalar(-dirn) : 0;
+                ny = (axis == 1) ? scalar(-dirn) : 0;
+                nz = (axis == 2) ? scalar(-dirn) : 0;
+                cosi = -(dx*nx + dy*ny + dz*nz);
+            }
+            cosi = rmn(cosi, 1.0);
+
+            const scalar A =
+                T.fresnel ? fresnelAbsorptivity(cosi, T.eps) : T.absorb;
+            const scalar dep = A*P;
+            if constexpr (!Record)
+            {
+                key[o.nb] = c;
+                pw[o.nb] = dep;
+            }
+            o.nb++;
+            P -= dep;
+            if constexpr (Record)
+            {
+                putVertex(v, o.nv, px, py, pz, P);
+            }
+
+            // Specular reflection d - 2(d.n)n = d + 2 cosi n, made to leave
+            // through the entry face (to the cell before)
+            dx += 2*cosi*nx;
+            dy += 2*cosi*ny;
+            dz += 2*cosi*nz;
+            if (axis == 0 && !(dx*dirn < 0))
+            {
+                dx = -dirn*rmx(fabs(dx), 1e-3);
+            }
+            else if (axis == 1 && !(dy*dirn < 0))
+            {
+                dy = -dirn*rmx(fabs(dy), 1e-3);
+            }
+            else if (axis == 2 && !(dz*dirn < 0))
+            {
+                dz = -dirn*rmx(fabs(dz), 1e-3);
+            }
+            const scalar l = sqrt(dx*dx + dy*dy + dz*dz);
+            dx /= l;
+            dy /= l;
+            dz /= l;
+
+            if (o.nb >= T.nRec || P < T.minFrac*P0)
+            {
+                o.lost = P;
+                done = true;
+                break;
+            }
+            if (pi < 0)
+            {
+                // Metal in the first cell: reflected off the lattice
+                o.escaped = P;
+                o.end = 0;
+                done = true;
+                break;
+            }
+            i = pi;
+            j = pj;
+            k = pk;
+            pi = -1;
+            continue;
+        }
+
+        // To the next face
+        const scalar inf = 1e300;
+        const scalar tx =
+            dx > 0 ? (L.xe[i + 1] - px)/dx
+          : (dx < 0 ? (L.xe[i] - px)/dx : inf);
+        const scalar ty =
+            dy > 0 ? (L.ye[j + 1] - py)/dy
+          : (dy < 0 ? (L.ye[j] - py)/dy : inf);
+        const scalar tz =
+            dz > 0 ? (L.ze[k + 1] - pz)/dz
+          : (dz < 0 ? (L.ze[k] - pz)/dz : inf);
+        int ax = 0;
+        scalar t = tx;
+        if (ty < t)
+        {
+            ax = 1;
+            t = ty;
+        }
+        if (tz < t)
+        {
+            ax = 2;
+            t = tz;
+        }
+        t = rmx(t, 0.0);
+        px += t*dx;
+        py += t*dy;
+        pz += t*dz;
+        pi = i;
+        pj = j;
+        pk = k;
+        axis = ax;
+        // Step, and put the crossed coordinate exactly on the face
+        if (ax == 0)
+        {
+            dirn = dx > 0 ? 1 : -1;
+            i += dirn;
+            px = L.xe[dirn > 0 ? i : i + 1];
+        }
+        else if (ax == 1)
+        {
+            dirn = dy > 0 ? 1 : -1;
+            j += dirn;
+            py = L.ye[dirn > 0 ? j : j + 1];
+        }
+        else
+        {
+            dirn = dz > 0 ? 1 : -1;
+            k += dirn;
+            pz = L.ze[dirn > 0 ? k : k + 1];
+        }
+        if
+        (
+            i < 0 || i >= L.nx || j < 0 || j >= L.ny
+         || k < 0 || k >= L.nz
+        )
+        {
+            o.escaped = P;
+            o.end = 0;
+            done = true;
+            if constexpr (Record)
+            {
+                putVertex(v, o.nv, px, py, pz, P);
+            }
+        }
+    }
+    if (!done)
+    {
+        o.lost = P;
+        if constexpr (Record)
+        {
+            putVertex(v, o.nv, px, py, pz, P);
+        }
+    }
+    return o;
+}
+
 } // End anonymous namespace
 
 
@@ -211,6 +480,8 @@ BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
         rayTable_.upload(t.data(), t.size());
         rayTableSpacing_ = call.spacing;
         rayTableExtent_ = call.extent;
+        rayTableHost_ = t;
+        rayPathEvery_ = -1;
     }
 
     const label nR = nRays_;
@@ -235,26 +506,24 @@ BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
         rayNx_, rayNy_, rayNz_,
         rayXe_.data(), rayYe_.data(), rayZe_.data(), rayCells_.data()
     };
-    const scalar* tab = rayTable_.data();
-    const scalar* a = alpha.internal.data();
-    const scalar* gx = gradAlpha.internal.data();
-    const scalar* gy = gx + n;
-    const scalar* gz = gy + n;
+    const RayTrace T
+    {
+        L,
+        rayTable_.data(),
+        alpha.internal.data(),
+        gradAlpha.internal.data(),
+        gradAlpha.internal.data() + n,
+        gradAlpha.internal.data() + 2*n,
+        call.cutoff, call.Q, call.xc, call.zc, rayY0_, w0, dw0,
+        call.fresnel,
+        call.fresnelEpsilon, call.absorptivity, call.minPower,
+        nRec,
+        4*(L.nx + L.ny + L.nz)*(nRec + 1)
+    };
     label* key = rayKeys_.data();
     scalar* pw = rayPower_.data();
     scalar* esc = rayEscaped_.data();
     scalar* lst = rayLost_.data();
-
-    const scalar cutoff = call.cutoff;
-    const scalar Q = call.Q;
-    const scalar xc = call.xc;
-    const scalar zc = call.zc;
-    const scalar y0 = rayY0_;
-    const bool fresnel = call.fresnel;
-    const scalar eps = call.fresnelEpsilon;
-    const scalar absorb = call.absorptivity;
-    const scalar minFrac = call.minPower;
-    const label maxSteps = 4*(L.nx + L.ny + L.nz)*(nRec + 1);
     const label sentinel = n;
 
     parallelFor
@@ -263,197 +532,15 @@ BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
         [=] __device__ (const label ray)
         {
             const label base = ray*nRec;
-            int nb = 0;
-            const scalar P0 = Q*tab[3*ray + 2];
-            scalar P = P0;
-            scalar escaped = 0;
-            scalar lost = 0;
-
-            const scalar sx = tab[3*ray];
-            const scalar sz = tab[3*ray + 1];
-            scalar px = xc + sx*w0;
-            scalar py = y0;
-            scalar pz = zc + sz*w0;
-            scalar dx = sx*dw0;
-            scalar dy = 1;
-            scalar dz = sz*dw0;
-            {
-                const scalar l = sqrt(dx*dx + dy*dy + dz*dz);
-                dx /= l;
-                dy /= l;
-                dz /= l;
-            }
-
-            label i = bracket(L.xe, L.nx, px);
-            label j = 0;
-            label k = bracket(L.ze, L.nz, pz);
-            // The cell before (the gas side of the last face crossed), the
-            // axis of that face and the direction it was crossed in
-            label pi = -1, pj = -1, pk = -1;
-            int axis = 1;
-            int dirn = 1;
-            bool done = false;
-
-            if (!(P0 > 0))
-            {
-                done = true;
-            }
-            else if (i < 0 || k < 0)
-            {
-                escaped = P;
-                done = true;
-            }
-
-            for (label step = 0; !done && step < maxSteps; step++)
-            {
-                const label c = L.cells[i + L.nx*(j + L.ny*k)];
-                if (a[c] > cutoff)
-                {
-                    // The interface normal out of the metal, -grad(alpha);
-                    // the entry face's if it does not face the ray
-                    scalar nx = -gx[c];
-                    scalar ny = -gy[c];
-                    scalar nz = -gz[c];
-                    const scalar mg = sqrt(nx*nx + ny*ny + nz*nz);
-                    scalar cosi = 0;
-                    if (mg > 0)
-                    {
-                        nx /= mg;
-                        ny /= mg;
-                        nz /= mg;
-                        cosi = -(dx*nx + dy*ny + dz*nz);
-                    }
-                    if (!(cosi > 1e-6))
-                    {
-                        nx = (axis == 0) ? scalar(-dirn) : 0;
-                        ny = (axis == 1) ? scalar(-dirn) : 0;
-                        nz = (axis == 2) ? scalar(-dirn) : 0;
-                        cosi = -(dx*nx + dy*ny + dz*nz);
-                    }
-                    cosi = rmn(cosi, 1.0);
-
-                    const scalar A =
-                        fresnel ? fresnelAbsorptivity(cosi, eps) : absorb;
-                    const scalar dep = A*P;
-                    key[base + nb] = c;
-                    pw[base + nb] = dep;
-                    nb++;
-                    P -= dep;
-
-                    // Specular reflection d - 2(d.n)n = d + 2 cosi n, made
-                    // to leave through the entry face (to the cell before)
-                    dx += 2*cosi*nx;
-                    dy += 2*cosi*ny;
-                    dz += 2*cosi*nz;
-                    if (axis == 0 && !(dx*dirn < 0))
-                    {
-                        dx = -dirn*rmx(fabs(dx), 1e-3);
-                    }
-                    else if (axis == 1 && !(dy*dirn < 0))
-                    {
-                        dy = -dirn*rmx(fabs(dy), 1e-3);
-                    }
-                    else if (axis == 2 && !(dz*dirn < 0))
-                    {
-                        dz = -dirn*rmx(fabs(dz), 1e-3);
-                    }
-                    const scalar l = sqrt(dx*dx + dy*dy + dz*dz);
-                    dx /= l;
-                    dy /= l;
-                    dz /= l;
-
-                    if (nb >= nRec || P < minFrac*P0)
-                    {
-                        lost = P;
-                        done = true;
-                        break;
-                    }
-                    if (pi < 0)
-                    {
-                        // Metal in the first cell: reflected off the lattice
-                        escaped = P;
-                        done = true;
-                        break;
-                    }
-                    i = pi;
-                    j = pj;
-                    k = pk;
-                    pi = -1;
-                    continue;
-                }
-
-                // To the next face
-                const scalar inf = 1e300;
-                const scalar tx =
-                    dx > 0 ? (L.xe[i + 1] - px)/dx
-                  : (dx < 0 ? (L.xe[i] - px)/dx : inf);
-                const scalar ty =
-                    dy > 0 ? (L.ye[j + 1] - py)/dy
-                  : (dy < 0 ? (L.ye[j] - py)/dy : inf);
-                const scalar tz =
-                    dz > 0 ? (L.ze[k + 1] - pz)/dz
-                  : (dz < 0 ? (L.ze[k] - pz)/dz : inf);
-                int ax = 0;
-                scalar t = tx;
-                if (ty < t)
-                {
-                    ax = 1;
-                    t = ty;
-                }
-                if (tz < t)
-                {
-                    ax = 2;
-                    t = tz;
-                }
-                t = rmx(t, 0.0);
-                px += t*dx;
-                py += t*dy;
-                pz += t*dz;
-                pi = i;
-                pj = j;
-                pk = k;
-                axis = ax;
-                // Step, and put the crossed coordinate exactly on the face
-                if (ax == 0)
-                {
-                    dirn = dx > 0 ? 1 : -1;
-                    i += dirn;
-                    px = L.xe[dirn > 0 ? i : i + 1];
-                }
-                else if (ax == 1)
-                {
-                    dirn = dy > 0 ? 1 : -1;
-                    j += dirn;
-                    py = L.ye[dirn > 0 ? j : j + 1];
-                }
-                else
-                {
-                    dirn = dz > 0 ? 1 : -1;
-                    k += dirn;
-                    pz = L.ze[dirn > 0 ? k : k + 1];
-                }
-                if
-                (
-                    i < 0 || i >= L.nx || j < 0 || j >= L.ny
-                 || k < 0 || k >= L.nz
-                )
-                {
-                    escaped = P;
-                    done = true;
-                }
-            }
-            if (!done)
-            {
-                lost = P;
-            }
-
-            for (int q = nb; q < nRec; q++)
+            const RayOut o =
+                traceRay<false>(T, ray, key + base, pw + base, nullptr);
+            for (int q = o.nb; q < nRec; q++)
             {
                 key[base + q] = sentinel;
                 pw[base + q] = 0;
             }
-            esc[ray] = escaped;
-            lst[ray] = lost;
+            esc[ray] = o.escaped;
+            lst[ray] = o.lost;
         },
         stream_
     );
@@ -532,6 +619,9 @@ BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
         const scalar ha = call.a;
         const scalar YR = call.YR;
         const scalar focY = call.focY;
+        const scalar Q = call.Q;
+        const scalar xc = call.xc;
+        const scalar zc = call.zc;
         const scalar pi = 3.14159265358979323846;
         const scalar* Cx = m.Cx;
         const scalar* Cy = m.Cy;
@@ -595,6 +685,93 @@ BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
         res.absorbed = h[0];
         res.escaped = h[1];
         res.lost = h[2];
+    }
+
+    // Ray paths: the rays at launch-grid positions (ix, iz) that are both
+    // multiples of pathEvery, traced again with their vertices recorded
+    if (call.pathEvery > 0)
+    {
+        if (call.pathEvery != rayPathEvery_)
+        {
+            std::vector<label> sel;
+            for (label q = 0; q < nR; q++)
+            {
+                const long ix = std::lround(rayTableHost_[3*q]/rayTableSpacing_);
+                const long iz =
+                    std::lround(rayTableHost_[3*q + 1]/rayTableSpacing_);
+                if (ix % call.pathEvery == 0 && iz % call.pathEvery == 0)
+                {
+                    sel.push_back(q);
+                }
+            }
+            rayPathRays_.upload(sel.data(), sel.size());
+            rayPathEvery_ = call.pathEvery;
+        }
+        const label nP = label(rayPathRays_.size());
+        const int nV = nRec + 2;
+        rayPathV_.resize(std::size_t(nP)*4*nV);
+        rayPathN_.resize(nP);
+        rayPathEnd_.resize(nP);
+        res.pathStart.push_back(0);
+        if (nP > 0)
+        {
+            const label* sel = rayPathRays_.data();
+            scalar* pv = rayPathV_.data();
+            int* pn = rayPathN_.data();
+            int* pe = rayPathEnd_.data();
+            parallelFor
+            (
+                nP,
+                [=] __device__ (const label p)
+                {
+                    const RayOut o = traceRay<true>
+                    (
+                        T, sel[p], nullptr, nullptr, pv + std::size_t(p)*4*nV
+                    );
+                    pn[p] = o.nv;
+                    pe[p] = o.end;
+                },
+                stream_
+            );
+            std::vector<scalar> hv(rayPathV_.size());
+            std::vector<int> hn(nP), he(nP);
+            GPUFV_CUDA_CHECK
+            (
+                cudaMemcpyAsync
+                (
+                    hv.data(), pv, hv.size()*sizeof(scalar),
+                    cudaMemcpyDeviceToHost, stream_
+                )
+            );
+            GPUFV_CUDA_CHECK
+            (
+                cudaMemcpyAsync
+                (
+                    hn.data(), pn, nP*sizeof(int), cudaMemcpyDeviceToHost,
+                    stream_
+                )
+            );
+            GPUFV_CUDA_CHECK
+            (
+                cudaMemcpyAsync
+                (
+                    he.data(), pe, nP*sizeof(int), cudaMemcpyDeviceToHost,
+                    stream_
+                )
+            );
+            GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream_));
+            for (label p = 0; p < nP; p++)
+            {
+                if (hn[p] < 2)
+                {
+                    continue;
+                }
+                const auto from = hv.begin() + std::size_t(p)*4*nV;
+                res.pathPoints.insert(res.pathPoints.end(), from, from + 4*hn[p]);
+                res.pathStart.push_back(res.pathStart.back() + hn[p]);
+                res.pathEnd.push_back(he[p]);
+            }
+        }
     }
     return res;
 }

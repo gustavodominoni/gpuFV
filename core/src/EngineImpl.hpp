@@ -439,6 +439,15 @@ private:
         DeviceBuffer<scalar> rayEscaped_, rayLost_;
         DeviceBuffer<unsigned char> rayCubTemp_;
         DeviceBuffer<scalar> raySums_;
+
+        //- beamRayTrace's ray paths (pathEvery): the launch table on the
+        //  host, the recorded rays (made for rayPathEvery_ and the table)
+        //  and their vertices, vertex counts and ends
+        std::vector<scalar> rayTableHost_;
+        label rayPathEvery_ = -1;
+        DeviceBuffer<label> rayPathRays_;
+        DeviceBuffer<scalar> rayPathV_;
+        DeviceBuffer<int> rayPathN_, rayPathEnd_;
 };
 
 } // namespace detail
