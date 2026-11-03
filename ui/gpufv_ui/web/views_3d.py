@@ -29,6 +29,7 @@ from nicegui import app, run, ui
 from ..adapter import active_window as aw
 from ..adapter import derived
 from ..adapter import probe3d as p3
+from ..adapter import raypaths
 from ..adapter import streamlines as stl
 from ..adapter import vectors
 from ..adapter import volume as vo
@@ -533,6 +534,15 @@ def view3d(ctx: Ctx) -> None:
                             .props("dense label").style("width:120px")
                         s_cbar = ui.html("", sanitize=False).style("width:260px")
                     s_status = ui.label("").classes("gf-muted").style("overflow-wrap:anywhere")
+                    with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
+                        ui.label("Laser ray paths").style("font-weight:600;font-size:12px")
+                        r_go = button("Show rays", icon="flare",
+                                      tip="The ray paths gpuFV wrote at this time (rayPaths.vtk: ray tracing, MELTING "
+                                          "HS_rayPathSpacing > 0), coloured by the power each ray carries. They "
+                                          "replace the streamlines and follow the time; with Surfaces › Metal surface "
+                                          "they show over the keyhole.")
+                        ui.label("Colour, opacity and animation as above; Clear removes them.")\
+                            .classes("gf-muted").style("font-size:11px")
                 with pane("play"), group("Play over time", "play_circle", classes="w-full"):
                     with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
                         ui.label("From").classes("gf-muted")
@@ -1333,8 +1343,8 @@ def view3d(ctx: Ctx) -> None:
 
         async def again() -> None:
             await load()
-            if s_state["on"]:                # streamlines follow the time
-                await trace_streams()
+            if s_state["on"]:                # streamlines / ray paths follow the time
+                await (show_rays() if s_state.get("kind") == "rays" else trace_streams())
         ui.timer(0.01, again, once=True)
 
     def build_frames(names: list[str], field: str, hide: bool, rng: list[float] | None, log: bool,
@@ -1583,7 +1593,7 @@ def view3d(ctx: Ctx) -> None:
         except Exception as e:
             s_status.text = f"Streamlines failed in the browser: {e}"
             return
-        s_state["on"] = True
+        s_state.update(on=True, kind="streams")
         push_opts()
         vu = vectors.unit(s_vec.value) or "unit"
         unit = state.get("unit", "") if by_field else vu
@@ -1596,8 +1606,49 @@ def view3d(ctx: Ctx) -> None:
                             else "gradT points towards hotter metal; the heat flows the other way."
                             if s_vec.value == "gradT" else "Field lines of this vector at this written time."))
 
+    async def show_rays() -> None:
+        if s_state["busy"]:
+            return
+        if not state["loaded"]:
+            await load()
+        s_state["busy"] = True
+        r_go.disable()
+        try:
+            rp = await run.io_bound(raypaths.read, case / t_sel.value)
+        except (OSError, raypaths.RayPathsError) as e:
+            s_status.text = f"Ray paths at t = {t_sel.value} s not readable: {e}"
+            return
+        finally:
+            s_state["busy"] = False
+            r_go.enable()
+        if rp is None or not rp.rays:
+            s_status.text = (f"No ray paths at t = {t_sel.value} s: gpuFV writes rayPaths.vtk at each write with ray "
+                             f"tracing (HS_model rayTracing) and MELTING HS_rayPathSpacing > 0 (gpuFV laser-rays).")
+            js(f"window.gfVolume && gfVolume.clearStreams('{cid}')")
+            s_state.update(on=True, kind="rays")       # keep following the time: later writes may have them
+            return
+        L = raypaths.to_lines(rp, scale=scale)
+        sm = raypaths.summary(rp)
+        tok = _stash(L.verts.tobytes())
+        try:
+            await ui.run_javascript(f"return gfVolume.streams('{cid}', '/gpufv_volume/{tok}', "
+                                    f"{json.dumps({'tref': L.tref})})", timeout=60)
+        except Exception as e:
+            s_status.text = f"Ray paths failed in the browser: {e}"
+            return
+        s_state.update(on=True, kind="rays")
+        push_opts()
+        stream_bar(L.cmin, L.cmax, "W" if rp.power is not None else "hit no.")
+        s_status.text = (f"{sm.rays} ray paths at t = {t_sel.value} s ({L.n_points:,} points, {sm.hits:,} metal hits): "
+                         f"{sm.left} left the domain, {sm.stopped} stopped by the reflection / power / step limits"
+                         + (f"; they carry {sm.launched:.4g} W at launch, {sm.escaped:.4g} W leave the domain"
+                            if rp.power is not None else "")
+                         + ". A sample of the launch grid (HS_rayPathSpacing): the totals are the sample's, not the "
+                           "beam's (Monitors › Beam absorption).")
+        mark()
+
     def clear_streams() -> None:
-        s_state["on"] = False
+        s_state.update(on=False, kind=None)
         s_status.text = ""
         s_cbar.content = ""
         js(f"window.gfVolume && gfVolume.clearStreams('{cid}')")
@@ -1623,6 +1674,7 @@ def view3d(ctx: Ctx) -> None:
                 tools[k].classes(add="act") if v else tools[k].classes(remove="act")
 
     s_go.on_click(trace_streams)
+    r_go.on_click(show_rays)
     s_clear.on_click(clear_streams)
     for w in (s_anim, s_aspeed, s_alpha, s_vol, s_cm):
         w.on_value_change(push_opts)

@@ -643,7 +643,8 @@ def complete_write(case: Path, name: str, reference: str | None) -> str:
     if not (d / "uniform" / "time").is_file():
         return f"{name}/uniform/time is missing"
     if reference and reference != name and (case / reference).is_dir():
-        ref = {p.name for p in (case / reference).iterdir() if p.is_file()}
+        # fields only: rayPaths.vtk (gpuFV laser-rays) is written only while rays are traced
+        ref = {p.name for p in (case / reference).iterdir() if p.is_file() and not p.name.endswith(".vtk")}
         missing = sorted(ref - files)
         if missing:
             return f"{name}/ lacks {', '.join(missing[:6])} (written at {reference})"
