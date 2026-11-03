@@ -5,7 +5,9 @@
   rectilinear cell lattice), else gpuFV stops ("MELTING HS_model rayTracing needs a single-block structured mesh").
 - HS_rayAbsorption fresnel | constant; HS_fresnelEpsilon (fresnel, default 0.25; the 11-03 calibration of the CR3 +
   metal B butt joint points to ~0.3); HS_absorptivity (constant, default 1).
-- Advanced: HS_rayMaxReflections, HS_raySpacing, HS_rayExtent, HS_rayMinPower, HS_rayReportInterval.
+- Advanced: HS_rayMaxReflections, HS_raySpacing, HS_rayExtent, HS_rayMinPower, HS_rayReportInterval,
+  HS_rayPathSpacing (ray paths at writes, fc14ed8).
+- pVapFactor (fc14ed8, any model): the recoil pressure's factor, default 0.54 as in beamWeldFoam.
 An unknown HS_model or HS_rayAbsorption word is fatal in gpuFV. Builds before a01a838 (and beamWeldFoam on the CPU)
 ignore all of these and run the column model. Values are written as text (foamDictionary -set rounds numbers).
 
@@ -47,11 +49,22 @@ ADVANCED = {
     "HS_rayMinPower": (1e-4, "-", "Min ray power", "A ray stops below this share of its launch power.", False),
     "HS_rayReportInterval": (1000, "steps", "Report interval", "Steps between the absorbed-power log lines; 0: only "
                              "at writes.", True),
+    "HS_rayPathSpacing": (0.25, "w", "Ray-path spacing", "At each write gpuFV records the rays of a launch sub-grid "
+                          "this many beam radii w apart (rounded to a multiple of the ray spacing) in "
+                          "<time>/rayPaths.vtk, shown in 3-D view › Streamlines › Show rays; 0: none. gpuFV from "
+                          "fc14ed8.", False),
 }
 RAY_KEYS = [ABSORPTION] + [f"MELTING/{k}" for k in (*PARAMS, *ADVANCED)]
 RAYS_COMMIT = "a01a838"              # gpuFV commit (branch laser-rays) that reads HS_model
 CPU_NOTE = ("gpuFV from a01a838 (branch laser-rays) only: older builds and beamWeldFoam on the CPU ignore HS_model and "
             "run the column model.")
+# the recoil pressure's factor (any heat-source model; gpuFV laser-rays fc14ed8): pVap = clamp01(r)*pVapFactor*p0*exp(X)
+PVAP = "MELTING/pVapFactor"
+PVAP_DEFAULT = 0.54                  # beamWeldFoam's constant
+PVAP_COMMIT = "fc14ed8"
+PVAP_HELP = ("Factor of the recoil pressure pVap = pVapFactor*p0*exp(X) (default 0.54, beamWeldFoam's constant); the "
+             "evaporative cooling does not use it. gpuFV from fc14ed8 (branch laser-rays) logs a non-default value at "
+             "start-up; older builds and beamWeldFoam on the CPU use 0.54 whatever is written.")
 
 
 @dataclass
@@ -59,6 +72,14 @@ class Model:
     model: str = "column"            # the word as written ('column' when absent)
     absorption: str = "fresnel"
     params: dict[str, str | None] = field(default_factory=dict)  # PARAMS and ADVANCED as written (None: default)
+    pvap: str | None = None          # MELTING pVapFactor as written (None: 0.54)
+
+    @property
+    def pvap_value(self) -> float:
+        try:
+            return float(self.pvap) if self.pvap not in (None, "") else PVAP_DEFAULT
+        except ValueError:
+            return math.nan
 
     @property
     def rays(self) -> bool:
@@ -89,20 +110,24 @@ def read(fv: FoamDict | None, pending: dict | None = None) -> Model:
             return pending[(FILE, path)]
         return fv.get(path) if fv else None
     return Model(model=_word(get(MODEL)) or "column", absorption=_word(get(ABSORPTION)) or "fresnel",
-                 params={k: get(f"MELTING/{k}") for k in (*PARAMS, *ADVANCED)})
+                 params={k: get(f"MELTING/{k}") for k in (*PARAMS, *ADVANCED)}, pvap=_word(get(PVAP)))
 
 
 def summary(m: Model) -> str:
-    """'column', 'rays, Fresnel ε 0.3', 'rays, constant A 0.4', or the unknown word."""
+    """'column', 'rays, Fresnel ε 0.3', 'rays, constant A 0.4', or the unknown word; ', pVap 0.27' added when
+    pVapFactor is not 0.54."""
     if m.model == "column":
-        return "column"
-    if not m.rays:
-        return f"{m.model} (unknown)"
-    if m.absorption == "fresnel":
-        return f"rays, Fresnel ε {m.value('HS_fresnelEpsilon'):g}"
-    if m.absorption == "constant":
-        return f"rays, constant A {m.value('HS_absorptivity'):g}"
-    return f"rays, {m.absorption} (unknown)"
+        s = "column"
+    elif not m.rays:
+        s = f"{m.model} (unknown)"
+    elif m.absorption == "fresnel":
+        s = f"rays, Fresnel ε {m.value('HS_fresnelEpsilon'):g}"
+    elif m.absorption == "constant":
+        s = f"rays, constant A {m.value('HS_absorptivity'):g}"
+    else:
+        s = f"rays, {m.absorption} (unknown)"
+    pv = m.pvap_value
+    return s if pv == PVAP_DEFAULT else s + (f", pVap {pv:g}" if pv == pv else f", pVap {m.pvap}")
 
 
 def case_summary(case: Path) -> str:
@@ -170,7 +195,23 @@ def validate(absorption: str, params: dict[str, str | None]) -> list[str]:
             errs.append(f"{k}: 0 < share < 1")
         elif k in ("HS_fresnelEpsilon", "HS_raySpacing", "HS_rayExtent") and x <= 0:
             errs.append(f"{k}: must be > 0")
+        elif k == "HS_rayPathSpacing" and x < 0:
+            errs.append(f"{k}: must be >= 0 (0: no ray paths)")
     return errs
+
+
+def pvap_edit(v: str | None, fv: FoamDict | None) -> tuple[dict[str, str | None], str]:
+    """({PVAP: value text, or None to remove the entry when emptied}, error) for the pVapFactor input."""
+    v = (v or "").strip()
+    if not v:
+        return ({PVAP: None} if fv is not None and fv.find(PVAP) is not None else {}), ""
+    try:
+        x = float(v)
+    except ValueError:
+        return {}, f"pVapFactor: '{v}' is not a number"
+    if x < 0:
+        return {}, "pVapFactor: must be >= 0"
+    return {PVAP: v}, ""
 
 
 def mesh_check(case: Path) -> str:
@@ -202,22 +243,22 @@ def start_check(case: Path) -> str:
     return f"HS_model rayTracing: {why}" if why else ""
 
 
-def support(case: Path, repo: Path, snapshot_dir: str = "gpufv-binaries") -> tuple[bool, str]:
-    """Do the binaries this case runs with read HS_model? (ok, why). The case's binaries snapshot when it has one,
-    else the build of the repository's checked-out branch."""
+def support(case: Path, repo: Path, snapshot_dir: str = "gpufv-binaries", commit: str = RAYS_COMMIT,
+            what: str = "ray tracing") -> tuple[bool, str]:
+    """Do the binaries this case runs with have `what` (gpuFV `commit`, default: HS_model)? (ok, why). The case's
+    binaries snapshot when it has one, else the build of the repository's checked-out branch."""
     snap = snapshot_commit(case, snapshot_dir)
     if snap is not None:
-        got = _ancestor(repo, RAYS_COMMIT, snap)
+        got = _ancestor(repo, commit, snap)
         if got is None:
-            return False, f"could not compare the snapshot {snap} with {RAYS_COMMIT} (git)"
-        return (True, f"binaries {snap} include ray tracing") if got else \
-            (False, f"the case's binaries ({snap}) predate ray tracing (gpuFV {RAYS_COMMIT}, branch laser-rays)")
-    got = _ancestor(repo, RAYS_COMMIT, "HEAD")
+            return False, f"could not compare the snapshot {snap} with {commit} (git)"
+        return (True, f"binaries {snap} include {what}") if got else \
+            (False, f"the case's binaries ({snap}) predate {what} (gpuFV {commit}, branch laser-rays)")
+    got = _ancestor(repo, commit, "HEAD")
     if got is None:
-        return False, f"could not check the current build for {RAYS_COMMIT} (git)"
-    return (True, "the current build includes ray tracing") if got else \
-        (False, f"the current build does not include ray tracing yet (gpuFV {RAYS_COMMIT}, branch laser-rays, "
-                f"not merged)")
+        return False, f"could not check the current build for {commit} (git)"
+    return (True, f"the current build includes {what}") if got else \
+        (False, f"the current build does not include {what} yet (gpuFV {commit}, branch laser-rays, not merged)")
 
 
 # -- the absorbed-power log lines -------------------------------------------------------------------------------------

@@ -1639,7 +1639,9 @@ def view3d(ctx: Ctx) -> None:
         s_state.update(on=True, kind="rays")
         push_opts()
         stream_bar(L.cmin, L.cmax, "W" if rp.power is not None else "hit no.")
-        s_status.text = (f"{sm.rays} ray paths at t = {t_sel.value} s ({L.n_points:,} points, {sm.hits:,} metal hits): "
+        of = f" (of {rp.traced:,} rays traced)" if rp.traced else ""
+        s_status.text = (f"{sm.rays} ray paths{of} at t = {t_sel.value} s ({L.n_points:,} points, {sm.hits:,} metal "
+                         f"hits): "
                          f"{sm.left} left the domain, {sm.stopped} stopped by the reflection / power / step limits"
                          + (f"; they carry {sm.launched:.4g} W at launch, {sm.escaped:.4g} W leave the domain"
                             if rp.power is not None else "")

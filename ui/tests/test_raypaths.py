@@ -43,6 +43,43 @@ def test_parse_and_summary():
     assert s.stopped_power == pytest.approx(0.02)
 
 
+def test_gpufv_sample_layout():
+    """As gpuFV fc14ed8 writes it (calib/rayPaths_sample_flat_t3e-5.vtk): the traced total in the title, a ray over
+    the gap with 2 vertices (launch, exit) and one hit ray with 3, every vertex's power on one line each."""
+    text = """# vtk DataFile Version 3.0
+gpuFV beam ray paths at t = 3e-05 s: 2 of 31417 rays
+ASCII
+DATASET POLYDATA
+POINTS 5 double
+0.0025 0 0.001
+0.0025 0.003 0.001
+0.0026 0 0.001
+0.0026 0.001 0.001
+0.0027 0 0.0011
+LINES 2 7
+2 0 1
+3 2 3 4
+POINT_DATA 5
+SCALARS power double 1
+LOOKUP_TABLE default
+0.1
+0.1
+0.12
+0.06
+0.06
+CELL_DATA 2
+SCALARS end int 1
+LOOKUP_TABLE default
+0
+0
+"""
+    r = rp.parse(text)
+    assert r.traced == 31417 and rp.parse(VTK).traced is None
+    s = rp.summary(r)
+    assert (s.rays, s.left, s.hits) == (2, 2, 1) and s.escaped == pytest.approx(0.16)
+    assert rp.to_lines(r).verts.shape == ((1 + 2) * 2, 5)
+
+
 def test_vtk51_lines_and_field_arrays():
     text = VTK.replace("LINES 2 8\n4 0 1 2 3\n2 4 5\n",
                        "LINES 3 6\nOFFSETS vtktypeint64\n0 4 6\nCONNECTIVITY vtktypeint64\n0 1 2 3 4 5\n")

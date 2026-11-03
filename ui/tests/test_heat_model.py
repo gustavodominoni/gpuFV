@@ -66,6 +66,23 @@ def test_validate():
     assert len(errs) == 4 and not any("HS_absorptivity" in e for e in errs)     # constant only: not checked
     assert hm.validate("constant", {"HS_absorptivity": "0"}) == ["HS_absorptivity: 0 < A <= 1"]
     assert hm.validate("lambert", {}) == ["HS_rayAbsorption: 'lambert' is not fresnel or constant"]
+    assert hm.validate("fresnel", {"HS_rayPathSpacing": "0"}) == []                    # 0: no ray paths
+    assert hm.validate("fresnel", {"HS_rayPathSpacing": "-0.1"}) == ["HS_rayPathSpacing: must be >= 0 (0: no ray "
+                                                                       "paths)"]
+
+
+def test_recoil_pressure_factor(tmp_path):
+    c = _case(tmp_path, "    HS_model rayTracing;\n    HS_fresnelEpsilon 0.3;\n    pVapFactor 0.27;\n")
+    fv = _fv(c)
+    assert hm.read(fv).pvap_value == 0.27 and hm.case_summary(c) == "rays, Fresnel ε 0.3, pVap 0.27"
+    assert hm.summary(hm.read(fv, {(hm.FILE, hm.PVAP): "0.54"})) == "rays, Fresnel ε 0.3"     # the default
+    assert hm.summary(hm.read(None, {(hm.FILE, hm.PVAP): "0.3"})) == "column, pVap 0.3"
+    # written as typed; emptied: removed when the file has it; bad values refused
+    assert hm.pvap_edit("0.270", fv) == ({hm.PVAP: "0.270"}, "")
+    assert hm.pvap_edit(" ", fv) == ({hm.PVAP: None}, "") and hm.pvap_edit("", None) == ({}, "")
+    assert hm.pvap_edit("-1", fv)[1] == "pVapFactor: must be >= 0" and "not a number" in hm.pvap_edit("x", fv)[1]
+    # switching to column keeps it (any model)
+    assert hm.PVAP not in hm.edits("column", "fresnel", {}, fv)
 
 
 def test_mesh_and_start_checks(tmp_path):
@@ -103,6 +120,8 @@ def test_support_by_snapshot_or_current_build(tmp_path, monkeypatch):
     (c / "gpufv-binaries" / "commit.txt").write_text("1234567 some commit\n")
     ok, why = hm.support(c, tmp_path)
     assert not ok and "predate ray tracing" in why and seen[-1] == "1234567"
+    ok, why = hm.support(c, tmp_path, commit=hm.PVAP_COMMIT, what="pVapFactor")
+    assert not ok and "predate pVapFactor (gpuFV fc14ed8" in why
 
 
 LINE = "gpuFV: beam rays at t = {t}: {q} W in 31417 rays: absorbed {a} W, escaped {e} W, lost 0 W\n"

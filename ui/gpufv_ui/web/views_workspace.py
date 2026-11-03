@@ -236,7 +236,7 @@ def history(ctx: Ctx) -> None:
             cls = " class='diff'" if va != vb else ""
             rows.append(f"<tr{cls}><td>Heat-source model (HS_model, gpuFV from a01a838)</td><td class='gf-muted'>-"
                         f"</td><td class='num gf-mono'>{esc(va)}</td><td class='num gf-mono'>{esc(vb)}</td></tr>")
-            for p in [hm.MODEL] + hm.RAY_KEYS:
+            for p in [hm.MODEL] + hm.RAY_KEYS + [hm.PVAP]:
                 va, vb = get(A, hm.FILE, p), get(B, hm.FILE, p)
                 if va == vb == "not set":
                     continue

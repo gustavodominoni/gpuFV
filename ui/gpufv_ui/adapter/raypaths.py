@@ -14,6 +14,7 @@ the power the ray carries along it."""
 from __future__ import annotations
 
 import gzip
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -34,6 +35,13 @@ class RayPaths:
     rays: list[np.ndarray]                 # point indices of each ray, in order
     point_data: dict[str, np.ndarray] = field(default_factory=dict)
     cell_data: dict[str, np.ndarray] = field(default_factory=dict)
+    title: str = ""                        # the header's second line
+
+    @property
+    def traced(self) -> int | None:
+        """All rays traced at that step when the title says so ('...: 185 of 31417 rays'), else None."""
+        m = re.search(r"\b\d+ of (\d+) rays\b", self.title)
+        return int(m.group(1)) if m else None
 
     @property
     def power(self) -> np.ndarray | None:
@@ -125,7 +133,7 @@ def parse(text: str) -> RayPaths:
         raise RayPathsError(f"cannot read the VTK data near token {i}: {e}") from e
     if pts is None:
         raise RayPathsError("no POINTS")
-    rp = RayPaths(pts, [r for r in rays if len(r)], data["POINT_DATA"], data["CELL_DATA"])
+    rp = RayPaths(pts, [r for r in rays if len(r)], data["POINT_DATA"], data["CELL_DATA"], lines[1].strip())
     if any(len(r) and (r.min() < 0 or r.max() >= len(pts)) for r in rp.rays):
         raise RayPathsError("a line refers to a point that does not exist")
     for name, v in rp.point_data.items():

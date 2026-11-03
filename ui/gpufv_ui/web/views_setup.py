@@ -786,8 +786,41 @@ def heat_model_form(ctx: Ctx) -> None:
     mesh_lbl = ui.label("").classes("st-crit").style("font-size:11.5px")
     build_lbl = ui.label("").classes("st-warn").style("font-size:11.5px")
     mesh_why = hm.mesh_check(ctx.case)
-    ok, why = hm.support(ctx.case, Path(str(ctx.cfg.get("gpufv.root", "~/gpuFV"))).expanduser(),
-                         snapshot_dir=str(ctx.cfg.get("gpufv.snapshot_dir", "gpufv-binaries")))
+    repo = Path(str(ctx.cfg.get("gpufv.root", "~/gpuFV"))).expanduser()
+    snap_dir = str(ctx.cfg.get("gpufv.snapshot_dir", "gpufv-binaries"))
+    ok, why = hm.support(ctx.case, repo, snapshot_dir=snap_dir)
+    # the recoil pressure's factor (any model)
+    with ui.expansion("Advanced: recoil pressure (MELTING pVapFactor)", icon="tune",
+                      value=m.pvap_value != hm.PVAP_DEFAULT).classes("w-full").props("dense"):
+        with ui.element("div").classes("gf-form"):
+            with ui.element("div").classes("lbl"):
+                ui.label("Recoil pressure factor")
+                ui.icon("help_outline").tooltip(f"{hm.PVAP_HELP}\n{hm.FILE}: {hm.PVAP} (default {hm.PVAP_DEFAULT:g})")
+            pv_in = text_input(m.pvap or "", placeholder=f"default {hm.PVAP_DEFAULT:g}")
+            ui.label("-").classes("unit")
+            ui.label((fv.get(hm.PVAP) if fv else None) or "not set").classes("orig")
+        pv_err = ui.label("").classes("st-crit").style("font-size:11px")
+        pv_build = ui.label("").classes("st-warn").style("font-size:11.5px")
+    pv_ok, pv_why = hm.support(ctx.case, repo, snapshot_dir=snap_dir, commit=hm.PVAP_COMMIT, what="pVapFactor")
+
+    def show_pvap() -> None:
+        v = hm.read(fv, ctx.pending).pvap_value
+        pv_build.text = (f"pVapFactor has no effect for this case: {pv_why}; gpuFV would use 0.54."
+                         if v != hm.PVAP_DEFAULT and not pv_ok else "")
+
+    def on_pvap(_=None) -> None:
+        new, e = hm.pvap_edit(pv_in.value, fv)
+        pv_err.text = e
+        if e:
+            return
+        if not new:                              # left as in the file
+            ctx.pending.pop((hm.FILE, hm.PVAP), None)
+        _stage(ctx, hm.FILE, fv, new)
+        show_pvap()
+
+    pv_in.on("blur", on_pvap)
+    pv_in.on("keydown.enter", on_pvap)
+    show_pvap()
 
     def show() -> None:
         rays = model_tg.value == "rayTracing"
