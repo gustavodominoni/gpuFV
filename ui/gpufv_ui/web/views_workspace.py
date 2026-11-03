@@ -12,6 +12,7 @@ from nicegui import run, ui
 
 from ..adapter import events as ev
 from ..adapter import expmatch as em
+from ..adapter import heat_model as hm
 from ..adapter.cases import disk_usage
 from ..adapter.fields import time_dirs
 from ..adapter.foamdict import FoamDict
@@ -29,6 +30,7 @@ def runs(ctx: Ctx) -> None:
     cols = [
         {"name": "status", "label": "Status", "field": "status", "align": "left", "sortable": True},
         {"name": "name", "label": "Case", "field": "name", "align": "left", "sortable": True},
+        {"name": "hs", "label": "Heat source", "field": "hs", "align": "left", "sortable": True},
         {"name": "root", "label": "Root", "field": "root", "align": "left", "sortable": True},
         {"name": "progress", "label": "Progress", "field": "progress", "align": "right", "sortable": True},
         {"name": "latest", "label": "Latest time [s]", "field": "latest", "align": "right", "sortable": True},
@@ -60,7 +62,7 @@ def runs(ctx: Ctx) -> None:
             iou = em.cached_iou(c.path, mp)
             out.append({
                 "path": str(c.path), "status": status_html(c.status), "state": c.status.state,
-                "name": c.display_name,
+                "name": c.display_name, "hs": hm.case_summary(c.path),
                 "root": esc(root) + (f" {lock}" if c.readonly_reason else ""),
                 "progress": fpct(c.progress, 1), "latest": fnum(c.latest_time) if c.times else DASH,
                 "end": fnum(c.end_time), "wi": fnum(c.write_interval), "ntimes": len(c.times),
@@ -228,6 +230,18 @@ def history(ctx: Ctx) -> None:
             if va != "not set" or vb != "not set":
                 cls = " class='diff'" if va != vb else ""
                 rows.append(f"<tr{cls}><td>Beam power curve (HS_Q_profile, gpuFV only)</td><td class='gf-muted'>W"
+                            f"</td><td class='num gf-mono'>{esc(va)}</td><td class='num gf-mono'>{esc(vb)}</td></tr>")
+            # the heat-source model (gpuFV laser-rays; older builds run the column model whatever is written)
+            va, vb = hm.case_summary(A) or "no file", hm.case_summary(B) or "no file"
+            cls = " class='diff'" if va != vb else ""
+            rows.append(f"<tr{cls}><td>Heat-source model (HS_model, gpuFV from a01a838)</td><td class='gf-muted'>-"
+                        f"</td><td class='num gf-mono'>{esc(va)}</td><td class='num gf-mono'>{esc(vb)}</td></tr>")
+            for p in [hm.MODEL] + hm.RAY_KEYS:
+                va, vb = get(A, hm.FILE, p), get(B, hm.FILE, p)
+                if va == vb == "not set":
+                    continue
+                cls = " class='diff'" if va != vb else ""
+                rows.append(f"<tr{cls}><td class='gf-mono'>{esc(p.split('/')[-1])}</td><td class='gf-muted'>MELTING"
                             f"</td><td class='num gf-mono'>{esc(va)}</td><td class='num gf-mono'>{esc(vb)}</td></tr>")
             ea, eb = env_from_run_sh(A, ctx.cfg), env_from_run_sh(B, ctx.cfg)
             for k in sorted(set(ea) | set(eb)):

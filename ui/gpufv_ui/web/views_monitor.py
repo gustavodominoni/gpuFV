@@ -8,6 +8,7 @@ from typing import Any
 
 from nicegui import ui
 
+from ..adapter import heat_model as hm
 from ..adapter.logparse import StepRecord
 from ..services.monitor import RunMonitor, RunStats
 from . import charts
@@ -412,6 +413,89 @@ def reports(ctx: Ctx) -> None:
 
 
 # ---------------------------------------------------------------------- GPU
+@register("absorption", "Monitors", "Beam absorption", "flare")
+def absorption(ctx: Ctx) -> None:
+    """The ray-tracing heat source's power balance (gpuFV laser-rays), from the text log lines 'gpuFV: beam rays at
+    t = ...' of the case and of each active-window segment (plain or gzipped)."""
+    if ctx.case is None:
+        with ui.element("div").classes("gf-ws"):
+            banner("No case selected. Pick one in the title bar or in Workspace › Runs & cases.")
+        return
+    case = ctx.case
+    data: dict[str, Any] = {"reps": [], "start": None, "logs": 0, "scanned": False}
+
+    def share() -> Series:
+        reps = charts.decimate(data["reps"], 2000)
+        return [("Absorbed", [[r.t * 1e3, charts.clean(100 * r.absorbed_share if r.absorbed_share is not None
+                                                       else None)] for r in reps]),
+                ("Escaped", [[r.t * 1e3, charts.clean(100 * r.escaped_share if r.escaped_share is not None
+                                                      else None)] for r in reps])]
+
+    def watts() -> Series:
+        reps = charts.decimate(data["reps"], 2000)
+        return [("Launched Q", [[r.t * 1e3, r.q] for r in reps]),
+                ("Absorbed", [[r.t * 1e3, r.absorbed] for r in reps]),
+                ("Escaped", [[r.t * 1e3, r.escaped] for r in reps]),
+                ("Lost", [[r.t * 1e3, r.lost] for r in reps])]
+
+    with ui.element("div").classes("gf-ws-fill"):
+        head = ui.html("", sanitize=False)
+        with ui.element("div").classes("gf-grid2"):
+            with chart_box("Share of the beam power [%]: absorbed in the metal, escaped from the domain"):
+                c_share = LiveChart(ctx, share, x_name="Simulated time [ms]", y_name="% of Q", zoom=True, y_min=0)
+            with chart_box("Beam power [W]"):
+                c_watts = LiveChart(ctx, watts, x_name="Simulated time [ms]", y_name="W", zoom=True, y_min=0)
+        ui.label("From gpuFV's log lines 'gpuFV: beam rays at t = …: Q W in n rays: absorbed A W, escaped E W, lost "
+                 "L W' (every HS_rayReportInterval steps and at writes; ray tracing only, gpuFV from a01a838). "
+                 "Active-window runs: all segments' logs, a later segment replacing what an earlier one reported "
+                 "after its start. The absorbed share grows as the keyhole deepens and drops once a through-hole "
+                 "lets power escape.").classes("gf-muted")
+
+    def draw_head() -> None:
+        reps = data["reps"]
+        model = hm.case_summary(case) or DASH
+        parts = [f'<div class="row items-center" style="gap:10px"><span style="font-size:15px;font-weight:600">'
+                 f'{esc(case.name)}</span><span class="gf-muted">heat source: {esc(model)}</span></div>']
+        if data["start"]:
+            parts.append(f'<div class="gf-note">Ray tracing {esc(data["start"])}</div>')
+        if reps:
+            r = reps[-1]
+            a, e = r.absorbed_share, r.escaped_share
+            parts.append('<div class="gf-kpis">'
+                         + kpi("Latest report", f"{r.t * 1e3:.3f} ms", f"{len(reps)} reports in {data['logs']} "
+                                                                       f"log{'s' if data['logs'] != 1 else ''}")
+                         + kpi("Absorbed", fpct(a, 1), f"{r.absorbed:.0f} of {r.q:.0f} W")
+                         + kpi("Escaped", fpct(e, 1), f"{r.escaped:.0f} W")
+                         + kpi("Lost", f"{r.lost:.3g} W", f"{r.rays} rays",
+                               tip="Power of rays stopped by the reflection or minimum-power limits")
+                         + "</div>")
+        elif data["scanned"]:
+            parts.append('<div class="gf-banner">No ray reports in this case\'s logs: the case runs the column '
+                         'model (HS_model column), its gpuFV predates ray tracing (a01a838), or no report was '
+                         'written yet.</div>')
+        else:
+            parts.append('<div class="gf-note">Reading the logs...</div>')
+        head.content = "".join(parts)
+
+    async def scan() -> None:
+        from nicegui import run
+        got = await run.io_bound(hm.case_reports, case)
+        n_old = len(data["reps"])
+        data.update(reps=got.reports, start=got.start, logs=got.logs, scanned=True)
+        draw_head()
+        if len(got.reports) != n_old or not n_old:
+            c_share.refresh()
+            c_watts.refresh()
+
+    async def poll() -> None:
+        if ctx.info and ctx.info.status.state == "running":
+            await scan()
+
+    draw_head()
+    ui.timer(0.05, scan, once=True)
+    ui.timer(15.0, poll)
+
+
 @register("gpu", "Monitors", "GPU", "memory")
 def gpu(ctx: Ctx) -> None:
     samples = ctx.state.gpu

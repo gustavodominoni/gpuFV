@@ -27,6 +27,7 @@ from pathlib import Path
 
 from ..config import Config
 from . import active_window as aw
+from . import heat_model
 from .cases import is_case, readonly_reason
 from .fields import is_time_name, time_dirs
 from .foamdict import DELETE_FILE, NEW_FILE, DeletedFile, DictEditError, FoamDict
@@ -329,7 +330,7 @@ def check_can_start(case: Path, cfg: Config, procs: dict[Path, SolverProcess] | 
         return f"the case is {why}"
     if not _run_sh(case, cfg).exists():
         return f"no {_run_sh(case, cfg).name} in the case (create it from the Run panel)"
-    return ""
+    return heat_model.start_check(case)
 
 
 def start(case: Path, cfg: Config, *, dry_run: bool, resume: bool = False) -> ActionResult:
@@ -406,7 +407,7 @@ def send_command(case: Path, cfg: Config, command: str, args: dict | None = None
 
 def aw_check(case: Path, cfg: Config, procs: dict[Path, SolverProcess] | None = None) -> str:
     """'' when an active-window run may start now, else the reason."""
-    why = aw.requirements(case)
+    why = aw.requirements(case) or heat_model.start_check(case)
     if why:
         return why
     driver = aw.driver_path(cfg.gpufv_root)

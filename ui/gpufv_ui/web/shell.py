@@ -39,7 +39,7 @@ OUTLINE: list[tuple[str, str, list[str]]] = [
     ("Case", "folder_open", ["overview"]),
     ("Setup", "tune", ["general", "geometry", "materials", "heat_source", "boundaries", "controls", "run_settings"]),
     ("Solution", "play_circle_outline", ["run", "queue", "sweep"]),
-    ("Monitors", "monitor_heart", ["dashboard", "residuals", "reports", "gpu"]),
+    ("Monitors", "monitor_heart", ["dashboard", "residuals", "reports", "absorption", "gpu"]),
     ("Results", "insights", ["meltpool", "compare_ref", "expmatch", "contours", "preview", "view3d", "probes", "pipeline", "paraview"]),
     ("Workspace", "dns", ["runs", "history", "logs", "health"]),
 ]

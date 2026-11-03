@@ -16,6 +16,7 @@ from pathlib import Path
 
 from nicegui import ui
 
+from ..adapter import heat_model as hm
 from ..adapter import power_curve as pc
 from ..adapter import speed_options as so
 from ..adapter.cases import controldict_summary, disk_usage, readonly_reason
@@ -248,6 +249,8 @@ def heat_source(ctx: Ctx) -> None:
         chart_box = ui.element("div")
         with group("Moving Gaussian beam (system/fvSolution, MELTING)", "flare"):
             settings_form(ctx, _specs(ctx, "heat_source"), on_change=lambda: draw())
+        with group("Heat-source model (system/fvSolution, MELTING HS_model)", "blur_on"):
+            heat_model_form(ctx)
         with group("Beam power over time (MELTING HS_Q_profile)", "show_chart"):
             opts = dict(POWER_MODES)
             if mode0 == "other":
@@ -698,18 +701,7 @@ def speed_options(ctx: Ctx) -> None:
                      f"it. A new run (File › New run) gets the current build.")
 
     def stage(edits: dict[str, str | None]) -> None:
-        for path, v in edits.items():
-            key = (so.FILE, path)
-            cur = fv.get(path) if fv else None
-            if (v is None and cur is None) or (v is not None and cur is not None and v.strip() == cur.strip()):
-                ctx.pending.pop(key, None)
-            else:
-                ctx.pending[key] = v
-        if ctx.shell:
-            ctx.shell.refresh_pending()
-        redraw = ctx.prefs.get("redraw_pending")
-        if redraw:
-            redraw()
+        _stage(ctx, so.FILE, fv, edits)
 
     def on_surface(e) -> None:          # off: removed where the file has them, a pending 'no' dropped
         stage({k: so.surface_edits(bool(e.value), fv).get(k) for k in so.SURFACE_KEYS})
@@ -729,6 +721,105 @@ def speed_options(ctx: Ctx) -> None:
     for w in inputs.values():
         w.on("blur", on_solid)
         w.on("keydown.enter", on_solid)
+
+
+def _stage(ctx: Ctx, file: str, fv: FoamDict | None, edits: dict[str, str | None]) -> None:
+    """Pending edits (path -> value; None removes) of one file; an edit equal to the file is dropped."""
+    for path, v in edits.items():
+        key = (file, path)
+        cur = fv.get(path) if fv else None
+        if (v is None and cur is None) or (v is not None and cur is not None and v.strip() == cur.strip()):
+            ctx.pending.pop(key, None)
+        else:
+            ctx.pending[key] = v
+    if ctx.shell:
+        ctx.shell.refresh_pending()
+    redraw = ctx.prefs.get("redraw_pending")
+    if redraw:
+        redraw()
+
+
+def heat_model_form(ctx: Ctx) -> None:
+    """MELTING HS_model column | rayTracing and the ray settings (adapter/heat_model.py), staged as pending edits."""
+    fv = _load(ctx, hm.FILE)
+    m = hm.read(fv, ctx.pending)
+    ui.label(hm.CPU_NOTE).classes("gf-note")
+    opts = {"column": "Column (beamWeldFoam)", "rayTracing": "Ray tracing"}
+    if m.model not in opts:
+        opts[m.model] = f"{m.model} (unknown: gpuFV stops)"
+    model_tg = ui.toggle(opts, value=m.model).props("dense no-caps unelevated size=sm toggle-color=primary")\
+        .style("font-size:11.5px")
+    desc = ui.label("").classes("gf-note")
+    rays_box = ui.element("div").style("display:flex;flex-direction:column;gap:6px")
+    inputs: dict[str, ui.input] = {}
+    rows: dict[str, list] = {}
+
+    def row(k: str, spec: tuple) -> None:
+        default, unit, label, help_, _ = spec
+        cells = []
+        with ui.element("div").classes("lbl") as lbl:
+            ui.label(label)
+            ui.icon("help_outline").tooltip(f"{help_}\n{hm.FILE}: MELTING/{k} (default {default:g})")
+        cells.append(lbl)
+        inputs[k] = text_input(m.params.get(k) or "", placeholder=f"default {default:g}")
+        cells.append(inputs[k])
+        cells.append(ui.label(unit).classes("unit"))
+        cells.append(ui.label((fv.get(f"MELTING/{k}") if fv else None) or "not set").classes("orig"))
+        rows[k] = cells
+
+    with rays_box:
+        abs_opts = dict(hm.ABSORPTIONS)
+        if m.absorption not in abs_opts:
+            abs_opts[m.absorption] = f"{m.absorption} (unknown: gpuFV stops)"
+        with ui.row().classes("items-center").style("gap:8px"):
+            ui.label("Absorption").style("font-weight:600;font-size:12px")
+            abs_tg = ui.toggle(abs_opts, value=m.absorption)\
+                .props("dense no-caps unelevated size=sm toggle-color=primary").style("font-size:11.5px")
+        with ui.element("div").classes("gf-form"):
+            for k, spec in hm.PARAMS.items():
+                row(k, spec)
+        with ui.expansion("Advanced ray settings", icon="tune").classes("w-full").props("dense"):
+            with ui.element("div").classes("gf-form"):
+                for k, spec in hm.ADVANCED.items():
+                    row(k, spec)
+    err = ui.label("").classes("st-crit").style("font-size:11px")
+    mesh_lbl = ui.label("").classes("st-crit").style("font-size:11.5px")
+    build_lbl = ui.label("").classes("st-warn").style("font-size:11.5px")
+    mesh_why = hm.mesh_check(ctx.case)
+    ok, why = hm.support(ctx.case, Path(str(ctx.cfg.get("gpufv.root", "~/gpuFV"))).expanduser(),
+                         snapshot_dir=str(ctx.cfg.get("gpufv.snapshot_dir", "gpufv-binaries")))
+
+    def show() -> None:
+        rays = model_tg.value == "rayTracing"
+        desc.text = hm.MODELS.get(model_tg.value, "")
+        rays_box.set_visibility(rays)
+        for k, show_k in (("HS_fresnelEpsilon", abs_tg.value == "fresnel"),
+                          ("HS_absorptivity", abs_tg.value == "constant")):
+            for w in rows[k]:
+                w.set_visibility(show_k)
+        mesh_lbl.text = f"gpuFV would stop at start-up: {mesh_why}" if rays and mesh_why else ""
+        build_lbl.text = (f"Ray tracing has no effect for this case: {why}; gpuFV would ignore HS_model and run the "
+                          f"column model." if rays and not ok else "")
+
+    def on_change(_=None) -> None:
+        show()
+        params = {k: w.value for k, w in inputs.items()}
+        errs = hm.validate(abs_tg.value, params) if model_tg.value == "rayTracing" else []
+        err.text = "; ".join(errs)
+        if errs:
+            return
+        new = hm.edits(model_tg.value, abs_tg.value, params, fv)
+        for p in [hm.MODEL] + hm.RAY_KEYS:
+            if p not in new:                     # left as in the file
+                ctx.pending.pop((hm.FILE, p), None)
+        _stage(ctx, hm.FILE, fv, new)
+
+    model_tg.on_value_change(on_change)
+    abs_tg.on_value_change(on_change)
+    for w in inputs.values():
+        w.on("blur", on_change)
+        w.on("keydown.enter", on_change)
+    show()
 
 
 # ---------------------------------------------------------------------- run settings
