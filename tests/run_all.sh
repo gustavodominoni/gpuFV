@@ -10,7 +10,9 @@
 # name.
 #   5. solver comparisons against foamRun: PISO cavity, VoF damBreak,
 #      beamWeldFoam (EB_3D_coarse), metal B (EB_3D_dissimilar, against the
-#      CPU reference tools/metalB_reference builds)
+#      CPU reference tools/metalB_reference builds); the ray-traced laser
+#      heat source (no CPU counterpart: energy balance, the column model
+#      and the Fresnel formula)
 #   6. isolation check (user work areas untouched, OpenFOAM unaffected)
 set -uo pipefail
 
@@ -50,6 +52,8 @@ step "beamWeldFoam GPU from t = 0, 60 steps vs foamRun (Phase 6)" \
     bash "$GPUFV_ROOT/tests/run_beam_from0.sh"
 step "1-D Stefan problem, foamRun and GPU vs the exact solution (Phase 6)" \
     bash "$GPUFV_ROOT/tests/run_stefan.sh"
+step "Ray-traced laser heat source: energy balance, column and Fresnel checks, determinism" \
+    bash "$GPUFV_ROOT/tests/run_rays.sh"
 step "Metal B: GPU from t = 0, 60 steps vs the CPU reference; speed-ups off vs on (Phase 9)" \
     bash "$GPUFV_ROOT/tools/metalB_reference/check_from0.sh" 60
 step "Metal B: GPU step vs the CPU reference from a 1 ms melting state, tight solvers (Phase 9)" \
