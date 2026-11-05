@@ -503,7 +503,12 @@ void main() {
       const e = [c.target[0] + c.dist * Math.cos(c.phi) * Math.sin(c.theta), c.target[1] + c.dist * Math.sin(c.phi),
                  c.target[2] + c.dist * Math.cos(c.phi) * Math.cos(c.theta)];
       const V = lookAt(e, c.target, [0, 1, 0]);
-      const P = persp(30 * Math.PI / 180, cv.width / Math.max(cv.height, 1), c.dist / 100, c.dist * 10);
+      // the far plane reaches past the whole box from wherever the camera is: zoomed in (small dist), a far plane of
+      // 10 dist clipped the lines (streamlines, rays, outline) while the ray-marched volume ignores it
+      const L = this.L || [1, 1, 1], d = Math.hypot(...L);
+      const off = Math.hypot(...c.target.map((t, i) => t - L[i] / 2));
+      const P = persp(30 * Math.PI / 180, cv.width / Math.max(cv.height, 1), c.dist / 100,
+                      c.dist * 10 + 2 * d + off);
       return { VP: mul(P, V), V };
     }
     mouse() {

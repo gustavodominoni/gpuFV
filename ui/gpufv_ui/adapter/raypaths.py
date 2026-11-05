@@ -14,6 +14,7 @@ the power the ray carries along it."""
 from __future__ import annotations
 
 import gzip
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -188,6 +189,44 @@ def summary(rp: RayPaths) -> Summary:
             elif e == 1:
                 stopped_power += float(pw[r[-1]])
     return Summary(len(rp.rays), left, stopped, launched, escaped, stopped_power, hits)
+
+
+def launch_radius(rp: RayPaths) -> np.ndarray:
+    """Distance [m] of each ray's launch point from the beam axis, in the launch plane (x, z; the beam points along
+    y). The axis is the launch-power-weighted centre of the launch points (their plain centre without power)."""
+    if not rp.rays:
+        return np.zeros(0)
+    first = np.array([r[0] for r in rp.rays])
+    lp = rp.points[first]
+    w = rp.power[first] if rp.power is not None else np.ones(len(first))
+    w = w if w.sum() > 0 else np.ones(len(first))
+    cx, cz = (w * lp[:, 0]).sum() / w.sum(), (w * lp[:, 2]).sum() / w.sum()
+    return np.hypot(lp[:, 0] - cx, lp[:, 2] - cz)
+
+
+CORE_SHARE = math.exp(-1)    # default selection: the rays launched with >= 1/e of the strongest ray's power
+
+
+def core_radius(rp: RayPaths, share: float = CORE_SHARE) -> float:
+    """The default launch radius [m]: it holds the rays launched with >= share of the strongest one's power (the
+    beam's core), set halfway to the next ring of rays. All rays when the file has no power."""
+    r = launch_radius(rp)
+    if not len(r):
+        return 0.0
+    if rp.power is None:
+        return float(r.max())
+    p = rp.power[[x[0] for x in rp.rays]]
+    keep = p >= share * p.max()
+    inside, outside = r[keep].max(), r[~keep]
+    outside = outside[outside > inside]
+    return float((inside + outside.min()) / 2 if len(outside) else r.max())
+
+
+def within(rp: RayPaths, radius: float) -> RayPaths:
+    """The rays launched within `radius` [m] of the beam axis (points and point data kept whole)."""
+    keep = np.flatnonzero(launch_radius(rp) <= radius * (1 + 1e-9))
+    cells = {k: v[keep] for k, v in rp.cell_data.items() if len(v) == len(rp.rays)}
+    return RayPaths(rp.points, [rp.rays[k] for k in keep], rp.point_data, cells, rp.title)
 
 
 def to_lines(rp: RayPaths, *, scale: float = 1e3, crange: tuple[float, float] | None = None) -> Lines:

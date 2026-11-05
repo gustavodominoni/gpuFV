@@ -541,7 +541,18 @@ def view3d(ctx: Ctx) -> None:
                                           "HS_rayPathSpacing > 0), coloured by the power each ray carries. They "
                                           "replace the streamlines and follow the time; with Surfaces › Metal surface "
                                           "they show over the keyhole.")
-                        ui.label("Colour, opacity and animation as above; Clear removes them.")\
+                        ui.label("Launched within").classes("gf-muted")
+                        r_rad = ui.slider(min=0, max=1, step=0.005, value=0).props("dense label")\
+                            .style("width:160px").tooltip(
+                                "Only the rays launched within this distance of the beam axis [mm]. Default: the beam's "
+                                "core, the rays launched with at least 1/e (37 %) of the strongest ray's power")
+                        r_rlbl = ui.label("").classes("gf-mono").style("font-size:11px")
+                        r_core = button("Core", icon="filter_center_focus",
+                                        tip="Back to the default: the rays launched with >= 1/e of the strongest "
+                                            "ray's power")
+                        r_all = button("All", icon="blur_on", tip="Every ray in the file")
+                        ui.label("Colour, opacity and animation as above; Clear removes them. More rays per mm: "
+                                 "a smaller MELTING HS_rayPathSpacing in new runs.")\
                             .classes("gf-muted").style("font-size:11px")
                 with pane("play"), group("Play over time", "play_circle", classes="w-full"):
                     with ui.row().classes("items-center no-wrap").style("gap:8px;flex-wrap:wrap"):
@@ -1606,6 +1617,9 @@ def view3d(ctx: Ctx) -> None:
                             else "gradT points towards hotter metal; the heat flows the other way."
                             if s_vec.value == "gradT" else "Field lines of this vector at this written time."))
 
+    # the rays of the shown write (read once per time) and the launch radius: the user's [mm], else the core's
+    rays: dict[str, Any] = {"t": None, "rp": None, "user": None, "core": 0.0, "rmax": 0.0, "setting": False}
+
     async def show_rays() -> None:
         if s_state["busy"]:
             return
@@ -1625,10 +1639,32 @@ def view3d(ctx: Ctx) -> None:
             s_status.text = (f"No ray paths at t = {t_sel.value} s: gpuFV writes rayPaths.vtk at each write with ray "
                              f"tracing (HS_model rayTracing) and MELTING HS_rayPathSpacing > 0 (gpuFV laser-rays).")
             js(f"window.gfVolume && gfVolume.clearStreams('{cid}')")
+            rays.update(t=None, rp=None)
             s_state.update(on=True, kind="rays")       # keep following the time: later writes may have them
             return
-        L = raypaths.to_lines(rp, scale=scale)
-        sm = raypaths.summary(rp)
+        rmax, core = float(raypaths.launch_radius(rp).max()) * 1e3, raypaths.core_radius(rp) * 1e3
+        rays.update(t=t_sel.value, rp=rp, rmax=rmax, core=core)
+        rays["setting"] = True
+        r_rad.props(f"max={rmax * 1.001:.4g} step={max(rmax / 200, 1e-4):.2g}")
+        r_rad.value = round(min(rays["user"] if rays["user"] is not None else core, rmax * 1.001), 4)
+        rays["setting"] = False
+        await draw_rays()
+
+    async def draw_rays() -> None:
+        rp = rays["rp"]
+        if rp is None:
+            return
+        radius = float(r_rad.value or 0.0)
+        sub = raypaths.within(rp, radius / 1e3)
+        pmax = float(np.nanmax(rp.power)) if rp.power is not None else None
+        r_rlbl.text = f"{radius:.3g} mm" + (" (core)" if rays["user"] is None else "")
+        if not sub.rays:
+            js(f"window.gfVolume && gfVolume.clearStreams('{cid}')")
+            s_status.text = f"No ray launched within {radius:.3g} mm of the beam axis at t = {rays['t']} s."
+            s_state.update(on=True, kind="rays")
+            return
+        L = raypaths.to_lines(sub, scale=scale, crange=(0.0, pmax) if pmax else None)   # colours as for all rays
+        sm, sm_all = raypaths.summary(sub), raypaths.summary(rp)
         tok = _stash(L.verts.tobytes())
         try:
             await ui.run_javascript(f"return gfVolume.streams('{cid}', '/gpufv_volume/{tok}', "
@@ -1640,14 +1676,32 @@ def view3d(ctx: Ctx) -> None:
         push_opts()
         stream_bar(L.cmin, L.cmax, "W" if rp.power is not None else "hit no.")
         of = f" (of {rp.traced:,} rays traced)" if rp.traced else ""
-        s_status.text = (f"{sm.rays} ray paths{of} at t = {t_sel.value} s ({L.n_points:,} points, {sm.hits:,} metal "
-                         f"hits): "
+        share = (f", {sm.launched / sm_all.launched:.0%} of the file's launch power" if sm_all.launched > 0 else "")
+        s_status.text = (f"{sm.rays} of {sm_all.rays} ray paths{of} at t = {rays['t']} s, launched within "
+                         f"{radius:.3g} mm of the beam axis{share} ({L.n_points:,} points, {sm.hits:,} metal hits): "
                          f"{sm.left} left the domain, {sm.stopped} stopped by the reflection / power / step limits"
                          + (f"; they carry {sm.launched:.4g} W at launch, {sm.escaped:.4g} W leave the domain"
                             if rp.power is not None else "")
                          + ". A sample of the launch grid (HS_rayPathSpacing): the totals are the sample's, not the "
                            "beam's (Monitors › Beam absorption).")
         mark()
+
+    async def set_radius(v: float | None) -> None:
+        """v [mm]: the user's radius; None: back to the core."""
+        rays["user"] = v
+        if rays["rp"] is None:
+            return
+        rays["setting"] = True
+        r_rad.value = round(min(v if v is not None else rays["core"], rays["rmax"] * 1.001), 4)
+        rays["setting"] = False
+        if not s_state["busy"]:
+            await draw_rays()
+
+    async def on_radius(e) -> None:
+        if rays["setting"] or rays["rp"] is None:
+            return
+        v = e.args if isinstance(e.args, (int, float)) else r_rad.value
+        await set_radius(float(v))
 
     def clear_streams() -> None:
         s_state.update(on=False, kind=None)
@@ -1677,6 +1731,9 @@ def view3d(ctx: Ctx) -> None:
 
     s_go.on_click(trace_streams)
     r_go.on_click(show_rays)
+    r_rad.on("change", on_radius)                     # on release, not while dragging
+    r_core.on_click(lambda: set_radius(None))
+    r_all.on_click(lambda: set_radius(rays["rmax"] * 1.001))
     s_clear.on_click(clear_streams)
     for w in (s_anim, s_aspeed, s_alpha, s_vol, s_cm):
         w.on_value_change(push_opts)

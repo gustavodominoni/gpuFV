@@ -80,6 +80,40 @@ LOOKUP_TABLE default
     assert rp.to_lines(r).verts.shape == ((1 + 2) * 2, 5)
 
 
+def _beam(w=0.4e-3, spacing=0.1e-3, extent=2.0, centre=(0.5e-3, 2e-3)):
+    """Straight rays launched on a grid within extent*w of the axis, Gaussian launch power 2/(pi w^2) exp(-2 r^2/w^2)
+    (relative), each going 1 mm down."""
+    pts, rays, pw = [], [], []
+    n = int(extent * w / spacing)
+    for i in range(-n, n + 1):
+        for k in range(-n, n + 1):
+            x, z = i * spacing, k * spacing
+            if np.hypot(x, z) > extent * w:
+                continue
+            p = np.exp(-2 * (x * x + z * z) / w ** 2)
+            rays.append(np.array([len(pts), len(pts) + 1]))
+            pts += [(centre[0] + x, 0.0, centre[1] + z), (centre[0] + x, 1e-3, centre[1] + z)]
+            pw += [p, p]
+    return rp.RayPaths(np.array(pts), rays, {"power": np.array(pw)}, {"end": np.zeros(len(rays))}, "")
+
+
+def test_launch_radius_core_and_selection():
+    b = _beam()
+    r = rp.launch_radius(b)
+    assert r.min() == pytest.approx(0, abs=1e-12) and r.max() == pytest.approx(0.8e-3, rel=0.02)   # axis found
+    # core: launch power >= 1/e of the peak -> r <= w/sqrt(2) = 0.283 mm; halfway to the next ring of rays
+    core = rp.core_radius(b)
+    assert 0.2828e-3 < core < 0.3e-3
+    s = rp.within(b, core)
+    p = s.power[[x[0] for x in s.rays]]
+    assert p.min() >= np.exp(-1) * 0.999 and len(s.end) == len(s.rays) < len(b.rays)
+    assert len(rp.within(b, 1.0).rays) == len(b.rays) and rp.within(b, -1).rays == []
+    # no power: every ray, axis at the plain centre
+    nop = rp.RayPaths(b.points, b.rays, {}, {}, "")
+    assert rp.core_radius(nop) == pytest.approx(r.max())
+    assert rp.core_radius(rp.RayPaths(np.zeros((0, 3)), [])) == 0.0
+
+
 def test_vtk51_lines_and_field_arrays():
     text = VTK.replace("LINES 2 8\n4 0 1 2 3\n2 4 5\n",
                        "LINES 3 6\nOFFSETS vtktypeint64\n0 4 6\nCONNECTIVITY vtktypeint64\n0 1 2 3 4 5\n")
