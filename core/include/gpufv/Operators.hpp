@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include "gpufv/Types.hpp"
 
 namespace gpufv
@@ -278,6 +280,82 @@ struct BeamHeatSourceCall
     //- Count the depositing columns (a device-to-host readback that
     //  synchronises); off, the call returns -1
     bool count = false;
+};
+
+
+//- The rectilinear cell lattice of a single-block structured mesh that the
+//  beam rays of Engine::beamRayTrace march through (Engine::setRayGrid):
+//  the cell edges along x, y and z and the cell at each lattice position
+//  i + nx*(j + ny*k)
+struct RayGridView
+{
+    label nx = 0, ny = 0, nz = 0;
+    const scalar* xEdges = nullptr;  //!< [nx + 1], ascending
+    const scalar* yEdges = nullptr;  //!< [ny + 1], ascending
+    const scalar* zEdges = nullptr;  //!< [nz + 1], ascending
+    const label* cells = nullptr;    //!< [nx*ny*nz], a cell each
+};
+
+//- A laser heat source by ray tracing (gpuFV addition, not in
+//  beamWeldFoam) into the same source field as BeamHeatSourceCall. The
+//  Gaussian beam of beamIntensity (power Q, centre (xc, zc), radius
+//  w(y) = a*sqrt(1 + ((y - focY)/YR)^2)) is sampled by rays launched at the
+//  lattice's lowest y, travelling to +y, on a square grid of spacing
+//  spacing*w(y0) within extent*w(y0) of the axis; each carries its share of
+//  the Gaussian (the shares sum to 1) and follows the beam caustic
+//  (r(y) = s*w(y) to first order). A ray marches cell by cell; in the first
+//  cell with alpha > cutoff it deposits A*P, A the Fresnel absorptivity of
+//  the angle between the ray and the interface normal -grad(alpha)/|.|
+//  (fresnelEpsilon form) or a constant, reflects specularly with the rest
+//  and goes on, until it leaves the lattice (escaped), has hit
+//  maxReflections + 1 times or carries less than minPower of its launch
+//  power (lost). The deposits are summed per cell in a fixed order
+//  (deterministic); the source is the summed power over the cell volume.
+struct BeamRayTraceCall
+{
+    const char* result = nullptr;     //!< vol scalar (sourceTerm)
+    const char* alpha = nullptr;      //!< vol scalar, the substrate fraction
+    const char* gradAlpha = nullptr;  //!< vol vector, grad(alpha)
+    scalar cutoff = 0.5;
+    scalar Q = 0, focY = 0, xc = 0, zc = 0, a = 0, YR = 0;
+    scalar spacing = 0.02;    //!< ray spacing at launch, in w(y0)
+    scalar extent = 2;        //!< launch radius, in w(y0)
+    int maxReflections = 20;
+    bool fresnel = true;      //!< Fresnel absorptivity; false: constant
+    scalar fresnelEpsilon = 0.25;
+    scalar absorptivity = 1;  //!< the constant absorptivity
+    scalar minPower = 1e-4;   //!< a ray ends below this share of its start
+
+    //- If set: BeamProfile as BeamHeatSourceCall's
+    const char* profile = nullptr;
+
+    //- Fill BeamRayTraceResult's powers (a readback that synchronises)
+    bool diagnostics = false;
+
+    //- Also record the paths of the rays at the launch-grid positions whose
+    //  x and z indices are both multiples of pathEvery (0: none) into
+    //  BeamRayTraceResult's path arrays: a second trace of those rays only,
+    //  which leaves the source as it is, and a readback that synchronises
+    //  (for write times)
+    label pathEvery = 0;
+};
+
+struct BeamRayTraceResult
+{
+    label nRays = 0;
+    //- With diagnostics [W]: deposited, left the lattice, ended by
+    //  maxReflections or minPower; else -1
+    scalar absorbed = -1, escaped = -1, lost = -1;
+
+    //- With pathEvery: the recorded rays' vertices, ray after ray, as
+    //  (x, y, z, P): the launch point, each hit (P the power the ray carries
+    //  on after it) and, for a ray that left the lattice, its exit point.
+    //  Ray r's vertices are [pathStart[r], pathStart[r + 1]); pathEnd[r] is
+    //  0 if it left the lattice, 1 if it ended by maxReflections, minPower
+    //  or the step limit. Rays with fewer than two vertices are left out.
+    std::vector<scalar> pathPoints;
+    std::vector<label> pathStart;
+    std::vector<int> pathEnd;
 };
 
 

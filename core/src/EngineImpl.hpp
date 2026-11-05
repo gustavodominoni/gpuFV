@@ -346,6 +346,10 @@ public:
 
         label beamHeatSource(const BeamHeatSourceCall& call) override;
 
+        void setRayGrid(const RayGridView& grid) override;
+
+        BeamRayTraceResult beamRayTrace(const BeamRayTraceCall& call) override;
+
         int beamViscousDissipation
         (
             const char* result,
@@ -417,6 +421,33 @@ private:
         DeviceBuffer<scalar> maxResult_;
         PinnedBuffer<scalar> hostScalar_;
         DeviceBuffer<label> deposits_;
+
+        //- beamRayTrace: the lattice (setRayGrid), the launch table (s_x,
+        //  s_z, share per ray, made for rayTableSpacing_ and
+        //  rayTableExtent_) and work memory (deposit records and their
+        //  sorted copies, per-ray escaped and lost power, CUB temporary
+        //  storage, the three diagnostic sums)
+        label rayNx_ = 0, rayNy_ = 0, rayNz_ = 0;
+        scalar rayY0_ = 0;
+        DeviceBuffer<scalar> rayXe_, rayYe_, rayZe_;
+        DeviceBuffer<label> rayCells_;
+        scalar rayTableSpacing_ = -1, rayTableExtent_ = -1;
+        label nRays_ = 0;
+        DeviceBuffer<scalar> rayTable_;
+        DeviceBuffer<label> rayKeys_, rayKeysSorted_;
+        DeviceBuffer<scalar> rayPower_, rayPowerSorted_;
+        DeviceBuffer<scalar> rayEscaped_, rayLost_;
+        DeviceBuffer<unsigned char> rayCubTemp_;
+        DeviceBuffer<scalar> raySums_;
+
+        //- beamRayTrace's ray paths (pathEvery): the launch table on the
+        //  host, the recorded rays (made for rayPathEvery_ and the table)
+        //  and their vertices, vertex counts and ends
+        std::vector<scalar> rayTableHost_;
+        label rayPathEvery_ = -1;
+        DeviceBuffer<label> rayPathRays_;
+        DeviceBuffer<scalar> rayPathV_;
+        DeviceBuffer<int> rayPathN_, rayPathEnd_;
 };
 
 } // namespace detail

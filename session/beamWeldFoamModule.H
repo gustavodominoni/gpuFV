@@ -32,7 +32,10 @@ Description
     created. Diagnostics: ddte1 every step, nneps1, Num_divU and BeamProfile
     at write times. gpuFV additions: fusionZone and Tmax, the running
     maxima of alpha1*epsilon1 and T; the optional beam power curve MELTING
-    HS_Q_profile (a Function1 of time in W). Not supported: damperSwitch, writeDiagnostics
+    HS_Q_profile (a Function1 of time in W); the optional laser heat source by
+    ray tracing with Fresnel absorption and reflections (MELTING HS_model
+    rayTracing), with the paths of a sample of the rays written at write
+    times (rayPaths.vtk). Not supported: damperSwitch, writeDiagnostics
     off, parallel runs.
 
 \*---------------------------------------------------------------------------*/
@@ -63,6 +66,11 @@ class beamWeldFoamSolver
     scalar cutoff_ = 0, amplitude_ = 0, frequency_ = 0, Y_R_ = 0, focY_ = 0;
     scalar focShiftVel_ = 0, QRampRate_ = 0, tshift_ = 0;
 
+    //- gpuFV addition (MELTING pVapFactor, default 0.54 = beamWeldFoam): the
+    //  recoil pressure's factor, pVap = clamp01(r)*pVapFactor*p0*exp(X). Only
+    //  the recoil changes; the evaporative cooling Qv does not use it
+    scalar pVapFactor_ = 0.54;
+
     //- gpuFV addition: the beam power [W] against time [s] (optional
     //  MELTING HS_Q_profile, any Function1, e.g. a table); when present it
     //  replaces max(HS_Q - Q_ramp_rate*(t - tshift), 0). beamWeldFoam on the
@@ -76,6 +84,20 @@ class beamWeldFoamSolver
     //  metal, so a solid surface does not drive the gas next to it
     bool solidMarangoni_ = true, solidSurfaceTension_ = true;
     scalar surfaceTs_ = 0, surfaceTl_ = 0;
+
+    //- gpuFV addition, a laser heat source by ray tracing (MELTING HS_model
+    //  rayTracing; default column = beamWeldFoam's electron-beam columns):
+    //  see gpufv::BeamRayTraceCall. Options HS_rayAbsorption fresnel
+    //  (default) or constant, HS_fresnelEpsilon, HS_absorptivity,
+    //  HS_rayMaxReflections, HS_raySpacing, HS_rayExtent, HS_rayMinPower;
+    //  the deposited, escaped and lost power are logged at writes and every
+    //  HS_rayReportInterval steps (0: only at writes). At writes the paths of
+    //  the rays on a launch grid of spacing HS_rayPathSpacing (in w, rounded
+    //  to a multiple of HS_raySpacing; 0: none) go to <time>/rayPaths.vtk
+    bool rays_ = false, rayFresnel_ = true;
+    scalar rayEps_ = 0.25, rayAbsorptivity_ = 1, raySpacing_ = 0.02;
+    scalar rayExtent_ = 2, rayMinPower_ = 1e-4, rayPathSpacing_ = 0.25;
+    label rayMaxRefl_ = 20, rayReportInterval_ = 1000;
 
     //- gpuFV addition, solid mode (MELTING solidMode yes; off by default):
     //  from solidModeStart, or once the beam power is 0 and the metal's
@@ -398,6 +420,7 @@ class beamWeldFoamSolver
         m.Tvap = Tvap_;
         m.R = R_;
         m.LM = LHV_*Mm_;
+        m.pVapFactor = pVapFactor_;
         m.p0 = p0_;
         // Metal B (momentumPredictor.C:47-96)
         m.blendedMarangoni = metalBSigma_ || metalBdSigmadT_;
@@ -532,7 +555,236 @@ class beamWeldFoamSolver
         c.YR = Y_R_;
         // BeamProfile at write times (writeDiagnostics)
         c.profile = profile ? "BeamProfile" : nullptr;
+        if (rays_)
+        {
+            gpufv::BeamRayTraceCall r;
+            r.result = c.result;
+            r.alpha = c.alpha;
+            r.gradAlpha = gradAlpha1_;
+            r.cutoff = c.cutoff;
+            r.Q = c.Q;
+            r.focY = c.focY;
+            r.xc = c.xc;
+            r.zc = c.zc;
+            r.a = c.a;
+            r.YR = c.YR;
+            r.spacing = raySpacing_;
+            r.extent = rayExtent_;
+            r.maxReflections = rayMaxRefl_;
+            r.fresnel = rayFresnel_;
+            r.fresnelEpsilon = rayEps_;
+            r.absorptivity = rayAbsorptivity_;
+            r.minPower = rayMinPower_;
+            r.profile = c.profile;
+            r.diagnostics =
+                profile
+             || (
+                    rayReportInterval_ > 0
+                 && runTime_.timeIndex() % rayReportInterval_ == 0
+                );
+            // The ray paths at write times only: other steps are unchanged
+            r.pathEvery = profile ? rayPathEvery() : 0;
+            const gpufv::BeamRayTraceResult res = engine_.beamRayTrace(r);
+            if (r.diagnostics)
+            {
+                Info<< "gpuFV: beam rays at t = " << t << ": " << Qnow
+                    << " W in " << res.nRays << " rays: absorbed "
+                    << res.absorbed << " W, escaped " << res.escaped
+                    << " W, lost " << res.lost << " W" << endl;
+            }
+            if (r.pathEvery > 0)
+            {
+                writeRayPaths(res, t);
+            }
+            return;
+        }
         engine_.beamHeatSource(c);
+    }
+
+    //- The mesh's rectilinear lattice for the ray-traced heat source: the
+    //  distinct point coordinates along x, y and z (relative tolerance 1e-9
+    //  of the extent) as the cell edges, each cell at the lattice position
+    //  of its centre. Fatal if the mesh is not such a lattice.
+    void setRayGrid()
+    {
+        const pointField& pp = mesh_.points();
+        const boundBox bb(pp);
+        std::vector<scalar> e[3];
+        for (direction d = 0; d < 3; d++)
+        {
+            std::vector<scalar> v(pp.size());
+            forAll(pp, pointi)
+            {
+                v[pointi] = pp[pointi][d];
+            }
+            std::sort(v.begin(), v.end());
+            const scalar tol = 1e-9*max(bb.max()[d] - bb.min()[d], small);
+            for (const scalar x : v)
+            {
+                if (e[d].empty() || x - e[d].back() > tol)
+                {
+                    e[d].push_back(x);
+                }
+            }
+        }
+        const label nx = label(e[0].size()) - 1;
+        const label ny = label(e[1].size()) - 1;
+        const label nz = label(e[2].size()) - 1;
+        bool ok = nx > 0 && ny > 0 && nz > 0 && nx*ny*nz == mesh_.nCells();
+        std::vector<label> cells(ok ? std::size_t(nx)*ny*nz : 0, -1);
+        const vectorField& C = mesh_.C().primitiveField();
+        for (label c = 0; ok && c < mesh_.nCells(); c++)
+        {
+            label ijk[3];
+            for (direction d = 0; d < 3; d++)
+            {
+                ijk[d] =
+                    label
+                    (
+                        std::upper_bound(e[d].begin(), e[d].end(), C[c][d])
+                      - e[d].begin()
+                    ) - 1;
+                if (ijk[d] < 0 || ijk[d] >= label(e[d].size()) - 1)
+                {
+                    ok = false;
+                }
+            }
+            if (!ok)
+            {
+                break;
+            }
+            const std::size_t q =
+                ijk[0] + std::size_t(nx)*(ijk[1] + std::size_t(ny)*ijk[2]);
+            if (cells[q] != -1)
+            {
+                ok = false;
+                break;
+            }
+            cells[q] = c;
+        }
+        if (!ok)
+        {
+            FatalErrorInFunction
+                << "MELTING HS_model rayTracing needs a single-block"
+                << " structured mesh (a rectilinear lattice of cells)"
+                << exit(FatalError);
+        }
+        gpufv::RayGridView g;
+        g.nx = nx;
+        g.ny = ny;
+        g.nz = nz;
+        g.xEdges = e[0].data();
+        g.yEdges = e[1].data();
+        g.zEdges = e[2].data();
+        g.cells = cells.data();
+        engine_.setRayGrid(g);
+        Info<< "gpuFV: laser heat source by ray tracing on the " << nx << " x "
+            << ny << " x " << nz << " cell lattice from y = " << e[1][0]
+            << ": rays every " << raySpacing_ << " w within " << rayExtent_
+            << " w, up to " << rayMaxRefl_ << " reflections, "
+            << (rayFresnel_ ? "Fresnel absorptivity, epsilon " : "absorptivity ")
+            << (rayFresnel_ ? rayEps_ : rayAbsorptivity_);
+        if (rayPathEvery() > 0)
+        {
+            Info<< "; ray paths every " << rayPathEvery()*raySpacing_
+                << " w at writes (rayPaths.vtk)";
+        }
+        Info<< endl;
+    }
+
+    //- The launch-grid step of the recorded ray paths (HS_rayPathSpacing in
+    //  units of HS_raySpacing, at least 1), 0 for none
+    label rayPathEvery() const
+    {
+        return rayPathSpacing_ > 0
+          ? max(label(1), label(std::lround(rayPathSpacing_/raySpacing_)))
+          : 0;
+    }
+
+    //- The recorded ray paths in the time directory as VTK lines (legacy
+    //  ASCII polydata), rayPaths.vtk: point data power [W] (what the ray
+    //  carries on from that vertex), cell data end (0 left the lattice, 1
+    //  ended by HS_rayMaxReflections, HS_rayMinPower or the step limit)
+    void writeRayPaths(const gpufv::BeamRayTraceResult& res, const scalar t)
+    const
+    {
+        if (!Pstream::master())
+        {
+            return;
+        }
+        const label nRay = label(res.pathEnd.size());
+        const label nPts = res.pathStart.empty() ? 0 : res.pathStart.back();
+        mkDir(runTime_.timePath());
+        OFstream os(runTime_.timePath()/"rayPaths.vtk");
+        os.precision(10);
+        os  << "# vtk DataFile Version 3.0" << nl
+            << "gpuFV beam ray paths at t = " << t << " s: " << nRay << " of "
+            << res.nRays << " rays" << nl
+            << "ASCII" << nl
+            << "DATASET POLYDATA" << nl
+            << "POINTS " << nPts << " double" << nl;
+        for (label q = 0; q < nPts; q++)
+        {
+            os  << res.pathPoints[4*q] << ' ' << res.pathPoints[4*q + 1] << ' '
+                << res.pathPoints[4*q + 2] << nl;
+        }
+        os  << "LINES " << nRay << ' ' << nRay + nPts << nl;
+        for (label r = 0; r < nRay; r++)
+        {
+            os  << res.pathStart[r + 1] - res.pathStart[r];
+            for (label q = res.pathStart[r]; q < res.pathStart[r + 1]; q++)
+            {
+                os  << ' ' << q;
+            }
+            os  << nl;
+        }
+        os  << "POINT_DATA " << nPts << nl
+            << "SCALARS power double 1" << nl
+            << "LOOKUP_TABLE default" << nl;
+        for (label q = 0; q < nPts; q++)
+        {
+            os  << res.pathPoints[4*q + 3] << nl;
+        }
+        os  << "CELL_DATA " << nRay << nl
+            << "SCALARS end int 1" << nl
+            << "LOOKUP_TABLE default" << nl;
+        for (label r = 0; r < nRay; r++)
+        {
+            os  << res.pathEnd[r] << nl;
+        }
+        writeRayPathSeries();
+    }
+
+    //- rayPaths.vtk.series in the case directory: ParaView's index of the
+    //  writes' rayPaths.vtk (a time slider over the ray paths)
+    void writeRayPathSeries() const
+    {
+        std::vector<std::pair<scalar, word>> w;
+        const fileNameList dirs(readDir(runTime_.path(), fileType::directory));
+        forAll(dirs, i)
+        {
+            scalar t = 0;
+            if
+            (
+                readScalar(dirs[i].c_str(), t)
+             && isFile(runTime_.path()/dirs[i]/"rayPaths.vtk")
+            )
+            {
+                w.push_back({t, dirs[i]});
+            }
+        }
+        std::sort(w.begin(), w.end());
+        OFstream os(runTime_.path()/"rayPaths.vtk.series");
+        os  << "{" << nl
+            << "  \"file-series-version\" : \"1.0\"," << nl
+            << "  \"files\" : [" << nl;
+        for (std::size_t i = 0; i < w.size(); i++)
+        {
+            os  << "    { \"name\" : \"" << w[i].second.c_str()
+                << "/rayPaths.vtk\", \"time\" : " << w[i].second.c_str()
+                << " }" << (i + 1 < w.size() ? "," : "") << nl;
+        }
+        os  << "  ]" << nl << "}" << nl;
     }
 
 
@@ -711,6 +963,12 @@ public:
         focShiftVel_ = melting.lookup<scalar>("foc_shift_vel");
         QRampRate_ = melting.lookup<scalar>("Q_ramp_rate");
         tshift_ = melting.lookup<scalar>("tshift");
+        pVapFactor_ = melting.lookupOrDefault<scalar>("pVapFactor", 0.54);
+        if (pVapFactor_ != 0.54)
+        {
+            Info<< "gpuFV: recoil pressure factor pVapFactor " << pVapFactor_
+                << " (beamWeldFoam: 0.54)" << endl;
+        }
         if (melting.found("HS_Q_profile"))
         {
             // e.g. HS_Q_profile table ((0 0) (0.005 1500) (0.17 1500)
@@ -723,6 +981,41 @@ public:
             Info<< "gpuFV: beam power from MELTING HS_Q_profile ("
                 << QProfile_->type() << "), not from HS_Q and Q_ramp_rate"
                 << endl;
+        }
+        const word hsModel(melting.lookupOrDefault<word>("HS_model", "column"));
+        if (hsModel == "rayTracing")
+        {
+            rays_ = true;
+            const word absorption
+            (
+                melting.lookupOrDefault<word>("HS_rayAbsorption", "fresnel")
+            );
+            if (absorption != "fresnel" && absorption != "constant")
+            {
+                FatalIOErrorInFunction(melting)
+                    << "HS_rayAbsorption " << absorption
+                    << ": fresnel or constant" << exit(FatalIOError);
+            }
+            rayFresnel_ = absorption == "fresnel";
+            rayEps_ = melting.lookupOrDefault<scalar>("HS_fresnelEpsilon", 0.25);
+            rayAbsorptivity_ =
+                melting.lookupOrDefault<scalar>("HS_absorptivity", 1);
+            rayMaxRefl_ =
+                melting.lookupOrDefault<label>("HS_rayMaxReflections", 20);
+            raySpacing_ = melting.lookupOrDefault<scalar>("HS_raySpacing", 0.02);
+            rayExtent_ = melting.lookupOrDefault<scalar>("HS_rayExtent", 2);
+            rayMinPower_ =
+                melting.lookupOrDefault<scalar>("HS_rayMinPower", 1e-4);
+            rayReportInterval_ =
+                melting.lookupOrDefault<label>("HS_rayReportInterval", 1000);
+            rayPathSpacing_ =
+                melting.lookupOrDefault<scalar>("HS_rayPathSpacing", 0.25);
+        }
+        else if (hsModel != "column")
+        {
+            FatalIOErrorInFunction(melting)
+                << "HS_model " << hsModel << ": column or rayTracing"
+                << exit(FatalIOError);
         }
 
         th1_ = readThermal(mesh_, phase1_.name);
@@ -897,6 +1190,10 @@ public:
                   - Foam::min(pLocal & vector(0, 1, 0));
             }
             engine_.addField(fieldUpload(yDim).view());
+        }
+        if (rays_)
+        {
+            setRayGrid();
         }
 
         // Metal B: readMetalB's fractions, rho and nu (beamWeldFoam.C:581)
