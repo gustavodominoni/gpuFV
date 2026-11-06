@@ -74,10 +74,44 @@ def _need_monitor(ctx: Ctx) -> RunMonitor | None:
         return None
     info = ctx.info
     if info is not None and not info.has_log:
-        with ui.element("div").classes("gf-ws"):
-            banner(f"{ctx.case.name} has no solver log ({ctx.cfg.get('files.log')}) yet: nothing to monitor.", "info")
+        _wait_for_log(ctx)
         return None
     return ctx.monitor()
+
+
+def _wait_for_log(ctx: Ctx) -> None:
+    """The banner of a case without a solver log, and a check on every refresh: once the log appears (an
+    active-window run's first segment writes it only after the driver has prepared that segment) the case list
+    is rescanned and the view opens by itself, instead of at the next scan and a click."""
+    from nicegui import run
+
+    from ..adapter import active_window as aw
+    from ..adapter.cases import has_solver_log
+
+    case, view = ctx.case, ctx.view
+    log = str(ctx.cfg.get("files.log", "log.gpuFVRun"))
+    with ui.element("div").classes("gf-ws"):
+        if aw.is_active(case):
+            banner(f"{case.name} is an active-window run whose first segment has not written its solver log "
+                   f"(activeWindow/w_<t>/{log}) yet: the driver prepares the segment first (activeWindow/"
+                   f"{aw.LOG}). This view opens by itself when the log appears.", "info")
+        else:
+            banner(f"{case.name} has no solver log ({log}) yet: nothing to monitor. This view opens by itself "
+                   f"when the log appears.", "info")
+    busy = [False]
+
+    async def check() -> None:
+        if busy[0] or ctx.case != case or ctx.view != view:
+            return
+        busy[0] = True
+        try:
+            if await run.io_bound(has_solver_log, case, log):
+                await run.io_bound(ctx.state.refresh_cases)
+                if ctx.case == case and ctx.view == view and ctx.info is not None and ctx.info.has_log:
+                    ctx.go(view)
+        finally:
+            busy[0] = False
+    ctx.on_tick(check)
 
 
 # -- series extraction ------------------------------------------------------------------

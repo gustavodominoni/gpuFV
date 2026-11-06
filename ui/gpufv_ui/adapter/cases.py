@@ -345,11 +345,16 @@ def case_info(case: Path, cfg: Config, procs: dict[Path, SolverProcess], pattern
             act.append(p.stat().st_mtime)
         except OSError:
             pass
-    has_log = log.exists() or (aw.is_active(case) and aw.has_solver_log(case, log.name))
     info = CaseInfo(case, root or root_of(case, cfg), st, end_time, num("writeInterval"), cd.get("startFrom"),
                     times, max(act) if act else None, readonly_reason(case, cfg, st.state == "running"),
-                    has_log)
+                    has_solver_log(case, log.name))
     return info
+
+
+def has_solver_log(case: Path, log_name: str = "log.gpuFVRun") -> bool:
+    """The case has a solver log: <case>/<log_name>, or, for an active-window run, a segment's
+    (activeWindow/w_<t>/<log_name>; the first one appears only once the driver has prepared that segment)."""
+    return (case / log_name).exists() or (aw.is_active(case) and aw.has_solver_log(case, log_name))
 
 
 _SIZE_CACHE: dict[str, tuple[float, int]] = {}

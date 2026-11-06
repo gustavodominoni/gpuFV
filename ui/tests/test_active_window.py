@@ -138,6 +138,24 @@ def test_window_processes_count_for_the_full_case(tmp_path):
     assert aw.console_log(c, "log.run") == c / "activeWindow" / aw.LOG
 
 
+def test_solver_log_of_a_segment_being_prepared(tmp_path):
+    """The driver has started (log.activeWindow, current) but the first segment's gpuFVRun has not written its log
+    yet (the segment is still being converted and meshed): no solver log, until the segment's appears."""
+    from gpufv_ui.adapter.cases import has_solver_log
+    c = _case(tmp_path)
+    w = c / "activeWindow" / "w_0.04"
+    (w / "system").mkdir(parents=True)
+    (c / "activeWindow" / aw.LOG).write_text("11:25:05 segment 1: t 0.04 -> 0.07 s\n")
+    (c / "activeWindow" / "current").write_text(f"{w}\n")
+    assert aw.is_active(c) and not has_solver_log(c)
+    (w / "log.gpuFVRun").write_text("Time = 0.04\n")
+    assert has_solver_log(c) and aw.console_log(c, "log.gpuFVRun") == w / "log.gpuFVRun"
+    plain = _case(tmp_path / "plain")
+    assert not has_solver_log(plain)
+    (plain / "log.gpuFVRun").write_text("")
+    assert has_solver_log(plain)
+
+
 def test_stop_tick_order(tmp_path, monkeypatch):
     """A segment runs: the stop goes to its command file; once its write is grown back the driver is stopped."""
     c = _case(tmp_path)

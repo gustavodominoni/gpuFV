@@ -140,6 +140,8 @@ class AppState:
             sig.append(procs.get(path.resolve()).pid if procs.get(path.resolve()) else None)
         except OSError:
             sig.append(None)
+        # active-window runs: a segment's log (activeWindow/w_<t>/) changes none of the stats above
+        sig.append((path / aw.WORK_DIR).is_dir() and cs.has_solver_log(path, str(self.cfg.get("files.log"))))
         return tuple(sig)
 
     def _detect_transitions(self, infos: list[cs.CaseInfo]) -> None:
