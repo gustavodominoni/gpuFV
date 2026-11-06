@@ -43,6 +43,11 @@ scripts/prepare_cases.sh     # copies of LasSim_1 / EB_3D_coarse into cases/
 tests/run_all.sh             # full regression suite
 ```
 
+The GPU architecture defaults to 89 (Ada). For another GPU, export `GPUFV_CUDA_ARCHS` (e.g. `75` for
+Turing/RTX 20xx, `86` for Ampere/RTX 30xx) before `build_amgx.sh` and `build_all.sh`; both scripts read it.
+The NVIDIA driver should support CUDA 12.4 (Windows driver 551.61 or newer); an older driver cannot translate
+PTX, so it only works when the build has native code for its GPU.
+
 ## Running
 
 ```bash

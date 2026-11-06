@@ -1,11 +1,15 @@
 cmake_minimum_required(VERSION 3.26)
 
+# GPU architectures to compile for (native code, plus PTX for newer GPUs). This has to come before project():
+# enabling CUDA in project() caches CMake's own default (52) when the variable is unset, and a later
+# set(... CACHE) then has no effect. scripts/build_core.sh passes GPUFV_CUDA_ARCHS (default 89) explicitly.
+set(CMAKE_CUDA_ARCHITECTURES 89 CACHE STRING "CUDA architectures (89 = Ada, 86 = Ampere, 75 = Turing)")
+
 project(gpuFV VERSION 0.1.0 LANGUAGES C CXX CUDA)
 
 # ---------------------------------------------------------------------------
 # Options
 # ---------------------------------------------------------------------------
-set(CMAKE_CUDA_ARCHITECTURES 89 CACHE STRING "CUDA architectures (89 = Ada)")
 option(GPUFV_ORACLE "Bitwise-oracle build: no FMA contraction" OFF)
 option(GPUFV_BUILD_TESTS "Build the unit tests" ON)
 
