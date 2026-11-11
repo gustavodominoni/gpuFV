@@ -531,6 +531,12 @@ public:
 
     void prePredictor() override;
 
+    //- First access after the time increment: the old-time values and the
+    //  engine's Δt (fvm/fvc::ddt). prePredictor calls it; a derived solver
+    //  that skips prePredictor in a step (beamWeldFoam's solid mode) must
+    //  call it itself, or the engine keeps the previous step's Δt
+    void startStep();
+
     void momentumPredictor() override;
 
     void updateDeferredFields() override;
@@ -1110,28 +1116,33 @@ void incompressibleVoFSolver::printVolumeFraction()
 }
 
 
+void incompressibleVoFSolver::startStep()
+{
+    // First access after the time increment: old-time values and Δt
+    if (runTime_.timeIndex() == oldTimeIndex_)
+    {
+        return;
+    }
+    oldTimeIndex_ = runTime_.timeIndex();
+    engine_.assignField(U0_, U_);
+    engine_.assignField(phi0_, phi_);
+    engine_.assignField(alpha10_, alpha1_);
+    engine_.setDeltaT(runTime_.deltaTValue(), runTime_.deltaT0Value());
+    // rho's old time exists from the second step on (the assignment in
+    // mixture.correct() stores it); in the first step it is created after
+    // the alpha step and mixtureCorrections, as a copy of the current rho
+    if (rho0Set_)
+    {
+        engine_.assignField(rho0_, rho_);
+    }
+}
+
+
 void incompressibleVoFSolver::prePredictor()
 {
     using gpufv::FieldOp;
 
-    // First access after the time increment: old-time values and Δt
-    const bool newStep = runTime_.timeIndex() != oldTimeIndex_;
-    if (newStep)
-    {
-        oldTimeIndex_ = runTime_.timeIndex();
-        engine_.assignField(U0_, U_);
-        engine_.assignField(phi0_, phi_);
-        engine_.assignField(alpha10_, alpha1_);
-        engine_.setDeltaT(runTime_.deltaTValue(), runTime_.deltaT0Value());
-        // rho's old time exists from the second step on (the assignment
-        // in mixture.correct() stores it); in the first step it is created
-        // after the alpha step and mixtureCorrections, as a copy of the
-        // current rho
-        if (rho0Set_)
-        {
-            engine_.assignField(rho0_, rho_);
-        }
-    }
+    startStep();
 
     mark(stepMark_);
     alphaPredictor();

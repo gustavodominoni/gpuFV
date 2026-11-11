@@ -1243,7 +1243,11 @@ public:
         if (solid_)
         {
             // Solid mode: no alpha step; the properties (cp, kappa, ...) and
-            // the heat source as usual
+            // the heat source as usual. The step's old-time values and the
+            // engine's Δt come from startStep (prePredictor does that in a
+            // full step): without it fvm::ddt kept the last full step's Δt,
+            // ~1e-6 s against solidModeMaxDeltaT 1e-4, and T barely changed
+            incompressibleVoFSolver::startStep();
             updateProperties();
             updateHeatSource(session_.writingThisStep());
             mark("beam: properties, heat source (solid mode)");
