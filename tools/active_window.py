@@ -44,6 +44,19 @@ def set_entries(path, **kv):
     open(path, "w").write(txt)
 
 
+def begin_time(case, t):
+    """The time OpenFOAM counts write times from: they are beginTime + n*writeInterval (Time.C). beginTime of
+    controlDict, else of <t>/uniform/time, else the case's first time (OpenFOAM's order)."""
+    for p in (f"{case}/system/controlDict", f"{case}/{t}/uniform/time"):
+        if os.path.isfile(p):
+            b = entry(open(p).read(), "beginTime")
+            try:
+                return float(b)
+            except (TypeError, ValueError):
+                pass
+    return float(times(case)[0])
+
+
 def laser_off(fvs, end):
     prof = re.search(r"HS_Q_profile\s+table\s*\((.*?)\)\s*;", fvs, re.S)
     if prof:
@@ -104,7 +117,9 @@ def main():
     ap.add_argument("--env", default=os.path.expanduser("~/gpuFV/etc/env.sh"))
     ap.add_argument("--cool-write", type=float, default=0.0,
                     help="writeInterval once the full plate runs past laser off + --cool-after (0: unchanged)")
-    ap.add_argument("--cool-after", type=float, default=0.05)
+    ap.add_argument("--cool-after", type=float, default=0.05,
+                    help="the cooling writeInterval starts at the case's first write time at or after laser off + "
+                         "this; the interval itself is --cool-write adjusted so that endTime is a write time")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--stop", action="store_true",
                     help="ask the running driver to stop: the running segment (or the full case) stops at the next "
@@ -177,6 +192,15 @@ def main():
         if why:
             say0(why)
 
+    def run_solver(cmd, cwd):
+        """gpuFVRun in cwd. If it fails, the failure is logged and the driver's files (driver.pid, current, stop)
+        are removed before the driver exits: nothing is left that says a driver still runs."""
+        try:
+            sh(cmd, cwd)
+        except SystemExit as e:
+            done(f"solver failed: {e}")
+            raise
+
     # writes of an interrupted segment (driver killed) not yet grown back: grow them first; of the last such
     # segment only the latest now (the next segment starts from it), the others in the background, as at a segment end
     if not a.dry_run:
@@ -216,23 +240,55 @@ def main():
         zb = lg + v * min(tt, t_off)
         nw = min(nz, math.ceil((zb + a.margin + a.chunk) / dz - 1e-9))
         if nw >= nz:
-            t_cool = t_off + a.cool_after if a.cool_write else end
-            stop = end if tt >= t_cool * (1 - 1e-12) else min(end, t_cool)
+            cdp = f"{F}/system/controlDict"
+            # the case's own writeInterval: activeWindow/writeInterval.orig keeps it while the cooling one is in
+            # controlDict (a driver killed while cooling leaves the file: the value is put back here)
+            origf = f"{W}/writeInterval.orig"
+            wi0 = open(origf).read().strip() if os.path.isfile(origf) else entry(open(cdp).read(), "writeInterval")
+            if os.path.isfile(origf) and not a.dry_run:
+                set_entries(cdp, writeInterval=wi0)
+                os.remove(origf)
+                say(f"writeInterval {wi0} s put back (left at the cooling value by an interrupted driver)")
+            # write times are beginTime + n*writeInterval (OpenFOAM's Time): the switch to the cooling interval is
+            # moved to the case's next write time, so the run up to it ends on a write, and the cooling interval
+            # divides endTime - beginTime, so endTime is a write time too. A run that ends off a write time loses
+            # everything after its last write.
+            t0g = begin_time(F, times(F)[-1])
+            t_cool = end
+            if a.cool_write:
+                if wi0 is None:
+                    raise SystemExit(f"{cdp}: no writeInterval (needed for --cool-write)")
+                wi = float(wi0)
+                t_cool = min(end, t0g + math.ceil((t_off + a.cool_after - t0g) / wi - 1e-9) * wi)
+            cooling = bool(a.cool_write) and tt >= t_cool * (1 - 1e-12)
+            stop = end if cooling else min(end, t_cool)
             say(f"t = {t}: the window would reach the plate's end: the full case runs to {stop:.10g} s")
             if a.dry_run:
                 if stop >= end:
                     return
                 sim = stop; continue
-            if tt >= t_cool * (1 - 1e-12) and a.cool_write:
-                k = max(1, round((end - tt) / a.cool_write))
-                set_entries(f"{F}/system/controlDict", writeInterval=f"{(end - tt) / k:.10g}")
-                say(f"cooling: writeInterval {(end - tt) / k:.10g} s")
-            set_entries(f"{F}/system/controlDict", startFrom="latestTime", endTime=f"{stop:.10g}")
+            if cooling:
+                k = max(1, round((end - t0g) / a.cool_write))
+                wic = f"{(end - t0g) / k:.10g}"
+                open(origf, "w").write(wi0 + "\n")
+                set_entries(cdp, writeInterval=wic)
+                say(f"cooling: writeInterval {wic} s")
+            set_entries(cdp, startFrom="latestTime", endTime=f"{stop:.10g}")
             open(f"{W}/current", "w").write(F + "\n")
-            sh(f"{RUN} >> log.gpuFVRun 2>&1", F)
-            set_entries(f"{F}/system/controlDict", endTime=f"{end:.10g}")
-            if stop_request() or float(times(F)[-1]) < stop * (1 - 1e-9):
-                done(f"stopped on request at t = {times(F)[-1]}")
+            try:
+                run_solver(f"{RUN} >> log.gpuFVRun 2>&1", F)
+            finally:
+                # the case's own endTime and writeInterval back, also when the solver failed
+                set_entries(cdp, endTime=f"{end:.10g}", **({"writeInterval": wi0} if cooling else {}))
+                if os.path.isfile(origf):
+                    os.remove(origf)
+            last = times(F)[-1]
+            if stop_request():
+                done(f"stopped on request at t = {last}")
+                return
+            if float(last) < stop * (1 - 1e-9):
+                done(f"ended early at t = {last}: the run to {stop:.10g} s kept no later write and no stop was "
+                     f"requested through the driver ({stop:.10g} s is not a write time, or see {F}/log.gpuFVRun)")
                 return
             continue
         zw = nw * dz
@@ -275,7 +331,7 @@ def main():
             shutil.move(c, f"{wc}/{os.path.basename(c)}")
         open(f"{W}/current", "w").write(wc + "\n")
         t0 = time.time()
-        sh(f"{RUN} > log.gpuFVRun 2>&1", wc)
+        run_solver(f"{RUN} > log.gpuFVRun 2>&1", wc)
         steps = sum(1 for l in open(f"{wc}/log.gpuFVRun") if l.startswith("Time = "))
         say(f"segment {seg}: {steps} steps in {time.time()-t0:.0f} s")
         wts = [wt for wt in times(wc) if float(wt) > tt]
@@ -285,7 +341,9 @@ def main():
         mode = stop_request()
         if early or mode:
             grow_back(wc, src, t, wts, sync=True)
-            done(f"stopped on request at t = {wts[-1]}" if mode or early else "")
+            done(f"stopped on request at t = {wts[-1]}" if mode else
+                 f"ended early at t = {wts[-1]}: segment {seg} did not reach {t_seg:.10g} s and no stop was "
+                 f"requested through the driver (see {wc}/log.gpuFVRun)")
             return
         # the last segment (to endTime): all writes before the driver exits
         grow_back(wc, src, t, wts, sync=t_seg >= end * (1 - 1e-12))
