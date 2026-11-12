@@ -153,8 +153,10 @@ def main():
         sh(f'mkdir -p {snap}/bin {snap}/lib && cp -a "$GPUFV_APPBIN/gpuFVRun" {snap}/bin/ && cp -a "$GPUFV_LIBBIN/." '
            f'{snap}/lib/ && git -C "$GPUFV_ROOT" log -1 --format="%h %s" > {snap}/commit.txt', F)
         say0(f"binaries snapshot {snap}: {open(f'{snap}/commit.txt').read().strip()}")
+    # -writeAtEnd: a run whose endTime is off the write times writes its last step (gpuFV from 2026-11-12;
+    # older snapshots accept the flag and write only at a step limit)
     RUN = (f'LD_LIBRARY_PATH="{snap}/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}" {snap}/bin/gpuFVRun '
-           f'-case . -solver beamWeldFoam')
+           f'-case . -solver beamWeldFoam -writeAtEnd')
     nzF = int(re.search(r"\(\s*\d+\s+\d+\s+(\d+)\s*\)\s*simpleGrading", open(f"{F}/system/blockMeshDict").read()).group(1))
     fmt = entry(open(f"{F}/system/controlDict").read(), "writeFormat") or "binary"
 

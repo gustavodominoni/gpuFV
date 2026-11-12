@@ -47,6 +47,10 @@ void recordStep(const std::string& key, const nlohmann::json& value);
 //- The record of the current step ({"solves": {...}, ...}), cleared
 nlohmann::json takeStepRecord();
 
+//- The current step's first solve with a NaN or Inf residual, described
+//  ("" if none); cleared by takeStepRecord
+std::string stepNonFinite();
+
 } // namespace gpuFV
 } // namespace Foam
 

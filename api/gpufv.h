@@ -107,7 +107,9 @@ const char* gpufv_last_error(const gpufv_session* session);
  *   "device"            CUDA device index (default "0")
  *   "solver"            solver name; default: the controlDict "solver" entry
  *   "max_steps"         stop after this many steps (default unlimited)
- *   "write_at_end"      "yes": write fields when the run stops early
+ *   "write_at_end"      "yes": write fields at the end of the run (max_steps,
+ *                       or endTime off the write times) unless the last
+ *                       step wrote
  *   "events_file"       "yes"/"no": write events.jsonl (default "yes")
  *   "command_file"      "yes"/"no": poll gpuFV/commands.jsonl (default "yes")
  *   "log"               "yes"/"no": OpenFOAM-style log on stdout (default "yes")

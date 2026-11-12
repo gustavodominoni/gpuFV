@@ -111,6 +111,21 @@ class beamWeldFoamSolver
     label fullSteps_ = 0;
     scalar solidStart_ = vGreat, solidMargin_ = 50, solidMaxDeltaT_ = 1e-4;
     label solidCheckInterval_ = 100;
+    //- Solid mode is left when the beam power rises above its value at
+    //  entry (a pulse or a second pass in HS_Q_profile): the flow is solved
+    //  again from rest, from the last full step's deltaT. After that only
+    //  the automatic entry (beam off, metal below TSolidus - margin)
+    //  applies, not solidModeStart.
+    scalar solidEntryQ_ = 0, fullDeltaT_ = 0;
+    bool leftSolid_ = false;
+    //- GPUFV_SPEEDUP bit 32: after the first solid-mode step, the steps
+    //  that do not write skip the flow-only work (momentum sources, gh,
+    //  the convection and viscous terms of zero flux), and heat sources of
+    //  zero power (also before solid mode) are not recomputed: the same
+    //  results bit for bit
+    bool leanSolid_ = false, solidLeanReady_ = false;
+    //- The heat source's last computation was for zero power
+    bool heatSourceZero_ = false;
 
     // Engine fields
     int T_ = -1, eps_ = -1, T0_ = -1, eps0_ = -1;
@@ -227,6 +242,16 @@ class beamWeldFoamSolver
         op(FieldOp::multiply, (n + ".1").c_str(), a1, (n + ".M").c_str());
         op(FieldOp::scale, (n + ".2").c_str(), a2, nullptr, nullptr, v2);
         op(FieldOp::add, r, (n + ".1").c_str(), (n + ".2").c_str());
+    }
+
+    //- GPUFV_SPEEDUP bit 32: a solid-mode step after the first one that
+    //  does not write: the flow-only work is skipped (its results are
+    //  those of the previous step or unused)
+    bool leanSolidStep() const
+    {
+        return
+            leanSolid_ && solid_ && solidLeanReady_
+         && !session_.writingThisStep();
     }
 
     //- updateProperties.C: properties from alpha^{n+1}, epsilon1^n and
@@ -399,6 +424,15 @@ class beamWeldFoamSolver
             updateNneps1();
         }
 
+        // GPUFV_SPEEDUP bit 32: in solid mode the rest feeds only the
+        // momentum and pressure equations, which are not solved. The energy
+        // equation's magGradAlpha depends on gradAlpha1 alone, which solid
+        // mode does not change. Computed at writes (the written fields).
+        if (leanSolidStep())
+        {
+            return;
+        }
+
         // The mask, DC, magGradAlpha, Marangoni, pVap
         {
             gpufv::FvcCall c;
@@ -519,6 +553,9 @@ class beamWeldFoamSolver
     {
         using gpufv::FieldOp;
         solid_ = true;
+        solidLeanReady_ = false;
+        solidEntryQ_ = beamPower(runTime_.value());
+        fullDeltaT_ = runTime_.deltaTValue();
         for (const char* f : {"U", "phi", "rhoPhi"})
         {
             const std::string z = std::string("solidMode:") + f;
@@ -533,6 +570,23 @@ class beamWeldFoamSolver
             << endl;
     }
 
+    //- Back to full steps (the beam is on again): the flow from rest (U,
+    //  phi and rhoPhi are still 0), deltaT from the last full step's
+    void leaveSolidMode(const scalar tNext)
+    {
+        solid_ = false;
+        solidLeanReady_ = false;
+        leftSolid_ = true;
+        if (fullDeltaT_ > 0 && fullDeltaT_ < runTime_.deltaTValue())
+        {
+            runTime_.setDeltaT(fullDeltaT_);
+        }
+        Info<< "gpuFV: solid mode left at t = " << runTime_.value()
+            << " s: the beam power rises to " << beamPower(tNext)
+            << " W (it was " << solidEntryQ_ << " W at entry); full steps"
+            << " again from deltaT " << runTime_.deltaTValue() << endl;
+    }
+
     //- heatSource.C's updateHeatSource at the current (new) time; the
     //  BeamProfile diagnostic too when writing
     void updateHeatSource(const bool profile)
@@ -542,6 +596,20 @@ class beamWeldFoamSolver
         const scalar focnow =
             t > tshift_ ? focY_ - focShiftVel_*(t - tshift_) : focY_;
         const scalar Qnow = beamPower(t);
+
+        // GPUFV_SPEEDUP bit 32: zero power again gives the same (zero)
+        // sourceTerm; computed anyway when it writes the BeamProfile or
+        // logs the rays' powers
+        const bool rayReport =
+            rays_
+         && rayReportInterval_ > 0
+         && runTime_.timeIndex() % rayReportInterval_ == 0;
+        if (leanSolid_ && Qnow == 0 && heatSourceZero_ && !profile && !rayReport)
+        {
+            return;
+        }
+        heatSourceZero_ = (Qnow == 0);
+
         gpufv::BeamHeatSourceCall c;
         c.result = "sourceTerm";
         c.alpha = alpha1Name_.c_str();
@@ -576,12 +644,7 @@ class beamWeldFoamSolver
             r.absorptivity = rayAbsorptivity_;
             r.minPower = rayMinPower_;
             r.profile = c.profile;
-            r.diagnostics =
-                profile
-             || (
-                    rayReportInterval_ > 0
-                 && runTime_.timeIndex() % rayReportInterval_ == 0
-                );
+            r.diagnostics = profile || rayReport;
             // The ray paths at write times only: other steps are unchanged
             r.pathEvery = profile ? rayPathEvery() : 0;
             const gpufv::BeamRayTraceResult res = engine_.beamRayTrace(r);
@@ -1052,6 +1115,7 @@ public:
             melting.lookupOrDefault<scalar>("solidModeMaxDeltaT", 1e-4);
         solidCheckInterval_ =
             max(melting.lookupOrDefault<label>("solidModeCheckInterval", 100), 1);
+        leanSolid_ = gpufv::speedup(gpufv::speedupSolid);
         if (!solidMarangoni_ || !solidSurfaceTension_)
         {
             Info<< "gpuFV: on solid surfaces (T < " << surfaceTs_ << " K, "
@@ -1271,12 +1335,25 @@ public:
     void preSolve() override
     {
         incompressibleVoFSolver::preSolve();
-        if (!solidModeOn_ || solid_ || fullSteps_ == 0)
+        if (!solidModeOn_ || fullSteps_ == 0)
         {
             return;
         }
         const scalar t = runTime_.value();
-        if (t >= solidStart_)
+        if (solid_)
+        {
+            // The coming step's end (adjustDeltaT grows deltaT by at most
+            // 1.2, up to solidModeMaxDeltaT): leave before a pulse or a
+            // second pass heats metal that cannot flow
+            const scalar tNext =
+                t + min(1.2*runTime_.deltaTValue(), solidMaxDeltaT_);
+            if (beamPower(tNext) > solidEntryQ_)
+            {
+                leaveSolidMode(tNext);
+            }
+            return;
+        }
+        if (t >= solidStart_ && !leftSolid_)
         {
             enterSolidMode(metalPeakT());
         }
@@ -1367,20 +1444,30 @@ void beamWeldFoamSolver::thermophysicalPredictor()
     using gpufv::FieldOp;
     using constant::mathematical::pi;
 
+    // GPUFV_SPEEDUP bit 32: in solid mode rhoPhi, phi and grad(U) are 0,
+    // so rhophicp, div(rhophicp) and the viscous dissipation keep the zeros
+    // of the first solid-mode step: not recomputed (at writes they are).
+    // The convection matrix of zero flux is still built: it makes TEqn
+    // asymmetric, and the solver's path stays the same.
+    const bool lean = leanSolidStep();
+
     // rhoCp (a temporary: its old time is itself), rhophicp
     op(FieldOp::multiply, "rhoCp", "rho", "cp");
-    fvc(Fvc::interpolate, "interpolate(cp)", "cp");
-    op(FieldOp::multiply, "rhophicp", "interpolate(cp)", "rhoPhi");
+    if (!lean)
+    {
+        fvc(Fvc::interpolate, "interpolate(cp)", "cp");
+        op(FieldOp::multiply, "rhophicp", "interpolate(cp)", "rhoPhi");
 
-    // mu = ((la*rho1)*nu1) + (((1 - la)*rho2)*nu2): the same operations in
-    // the same order as nu.num of correctMixture, from the same alpha1 (the
-    // alpha step is over), so nu.num is mu bit for bit
-    const char* mu = "nu.num";
+        // mu = ((la*rho1)*nu1) + (((1 - la)*rho2)*nu2): the same operations
+        // in the same order as nu.num of correctMixture, from the same
+        // alpha1 (the alpha step is over), so nu.num is mu bit for bit
+        const char* mu = "nu.num";
 
-    // Viscous dissipation from U^n and phi^n. grad(U) is the momentum
-    // predictor's: U is not solved before the pressure corrector
-    fvc(Fvc::div, "div(phi)", "phi");
-    engine_.beamViscousDissipation("ViscousDissipation", mu, "grad(U)", "div(phi)");
+        // Viscous dissipation from U^n and phi^n. grad(U) is the momentum
+        // predictor's: U is not solved before the pressure corrector
+        fvc(Fvc::div, "div(phi)", "phi");
+        engine_.beamViscousDissipation("ViscousDissipation", mu, "grad(U)", "div(phi)");
+    }
 
     // TEqnConst
     TEqnConst_ = fvm(Fvm::ddt, "Temperature", "rhoCp");
@@ -1393,7 +1480,10 @@ void beamWeldFoamSolver::thermophysicalPredictor()
         engine_.matrixAdd(TEqnConst_, m);
         engine_.destroyMatrix(m);
     }
-    fvc(Fvc::div, "div(rhophicp)", "rhophicp");
+    if (!lean)
+    {
+        fvc(Fvc::div, "div(rhophicp)", "rhophicp");
+    }
     {
         const int m = fvm(Fvm::Sp, "Temperature", "div(rhophicp)");
         engine_.matrixSubtract(TEqnConst_, m);
@@ -1560,6 +1650,12 @@ void beamWeldFoamSolver::thermophysicalPredictor()
 
     fvc(Fvc::grad, "gradT", "Temperature");
     mark("thermal: mean residual, maxima, ddte1, gradT");
+
+    // The first solid-mode step computed the zeros the next ones keep
+    if (solid_)
+    {
+        solidLeanReady_ = true;
+    }
 }
 
 

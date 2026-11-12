@@ -149,6 +149,11 @@ private:
     bool writingThisStep_ = false;
     // Time index whose write-time-only diagnostics are on the GPU
     label diagnosticsTimeIndex_ = -1;
+    // Time index of the last write (the start time counts as written): a
+    // write at the end of the run is skipped when the last step wrote
+    label lastWriteIndex_ = -1;
+    // Engine fields when <case>/gpuFV/engine_fields.json was last written
+    int fieldsReported_ = 0;
     // Last write of <case>/gpuFV/status.json
     std::chrono::steady_clock::time_point lastStatusWrite_{};
 
@@ -180,6 +185,18 @@ private:
 
         void syncFieldsToHost();
         void writeNow();
+
+        //- writeNow unless the current time index was written already
+        void writeIfNotWritten();
+
+        //- Throw (the run fails, the last write is kept) when the step
+        //  went non-finite: a NaN/Inf residual in its solves or a
+        //  non-finite or non-positive deltaT
+        void checkFinite();
+
+        //- <case>/gpuFV/engine_fields.json: the engine's fields with their
+        //  estimated device bytes, when their number changed
+        void reportEngineFields();
         void finishRun(const std::string& reason);
         void failRun(int code, const std::string& message);
         void updateSnapshot();

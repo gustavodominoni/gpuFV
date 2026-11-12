@@ -2,6 +2,8 @@
 
 #include "word.H"
 
+#include <cmath>
+
 namespace Foam
 {
 namespace gpuFV
@@ -14,8 +16,24 @@ namespace
 //  caller's, or the asynchronous run's worker), which prints and takes it.
 thread_local nlohmann::json stepRecord_ = nlohmann::json::object();
 
+//- The current step's first solve with a non-finite residual ("" if none)
+thread_local std::string nonFinite_;
+
 void recordSolve(const gpufv::SolverPerformance& p)
 {
+    if
+    (
+        nonFinite_.empty()
+     && !p.singular
+     && !(std::isfinite(p.initialResidual) && std::isfinite(p.finalResidual))
+    )
+    {
+        nonFinite_ =
+            "non-finite residual solving for " + std::string(p.fieldName)
+          + " (initial " + std::to_string(p.initialResidual)
+          + ", final " + std::to_string(p.finalResidual) + ")";
+    }
+
     nlohmann::json one =
     {
         {"initial", p.initialResidual},
@@ -93,7 +111,14 @@ nlohmann::json takeStepRecord()
 {
     nlohmann::json r = nlohmann::json::object();
     r.swap(stepRecord_);
+    nonFinite_.clear();
     return r;
+}
+
+
+std::string stepNonFinite()
+{
+    return nonFinite_;
 }
 
 } // namespace gpuFV

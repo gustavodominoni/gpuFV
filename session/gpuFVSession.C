@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -1469,6 +1470,8 @@ void Session::runLoop(const long long nSteps)
         {
             setInitialDeltaT();
             loopStarted_ = true;
+            // The start time is on disk already
+            lastWriteIndex_ = runTime_->timeIndex();
 
             manifest_.doc()["status"] = "running";
             manifest_.doc()["timing"]["started"] = isoTime();
@@ -1522,7 +1525,7 @@ void Session::runLoop(const long long nSteps)
             {
                 if (options_.writeAtEnd)
                 {
-                    writeNow();
+                    writeIfNotWritten();
                 }
                 finishRun("max_steps");
                 return;
@@ -1537,6 +1540,12 @@ void Session::runLoop(const long long nSteps)
 
             if (!runTime_->run())
             {
+                // endTime off the write grid: without this the steps after
+                // the last write time are lost
+                if (options_.writeAtEnd)
+                {
+                    writeIfNotWritten();
+                }
                 finishRun("end_time");
                 return;
             }
@@ -1577,6 +1586,19 @@ void Session::timeStep()
 
     solver_->preSolve();
     adjustDeltaT();
+    {
+        const scalar dt = runTime.deltaTValue();
+        if (!std::isfinite(dt) || dt <= 0)
+        {
+            throw gpufv::Error
+            (
+                gpufv::ErrorCode::invalidState,
+                "diverged at t = " + std::to_string(runTime.value())
+              + ": deltaT is " + std::to_string(dt)
+              + " (the last write is the latest good state)"
+            );
+        }
+    }
     runTime++;
 
     // Whether this step writes is known before the solver runs, as with
@@ -1609,6 +1631,11 @@ void Session::timeStep()
 
     const bool writing = writingThisStep_;
     writingThisStep_ = false;
+
+    // Before anything is written: a diverged step fails the run and the
+    // last good write stays the latest time
+    checkFinite();
+
     if (writing)
     {
         solver_->updateDeferredFields();
@@ -1621,6 +1648,10 @@ void Session::timeStep()
     else
     {
         runTime.write();
+    }
+    if (writing)
+    {
+        lastWriteIndex_ = runTime.timeIndex();
     }
 
     const double wall =
@@ -1656,6 +1687,8 @@ void Session::timeStep()
         stepEvent["solver"] = info;
     }
     events_.emit("step", stepEvent);
+
+    reportEngineFields();
 
     if (writing)
     {
@@ -1723,6 +1756,7 @@ void Session::writeNow()
     }
     syncFieldsToHost();
     runTime_->writeNow();
+    lastWriteIndex_ = runTime_->timeIndex();
     events_.emit
     (
         "write",
@@ -1733,6 +1767,99 @@ void Session::writeNow()
             {"forced", true}
         }
     );
+}
+
+
+void Session::writeIfNotWritten()
+{
+    if (runTime_->timeIndex() != lastWriteIndex_)
+    {
+        writeNow();
+    }
+}
+
+
+void Session::checkFinite()
+{
+    const std::string bad = stepNonFinite();
+    if (bad.empty())
+    {
+        return;
+    }
+    throw gpufv::Error
+    (
+        gpufv::ErrorCode::invalidState,
+        "diverged at t = " + std::to_string(runTime_->value())
+      + " (time index " + std::to_string(runTime_->timeIndex()) + "): "
+      + bad + " (this step is not written; the last write is the latest"
+        " good state)"
+    );
+}
+
+
+void Session::reportEngineFields()
+{
+    const int n = engine_->nFields();
+    if (n == fieldsReported_)
+    {
+        return;
+    }
+    fieldsReported_ = n;
+
+    // Estimated from the mesh sizes: vol fields hold the cells and the
+    // boundary faces, surface fields all faces; the boundary-condition
+    // data of vol fields (BoundarySet), matrices and solver work arrays are
+    // not counted, the difference to the allocated bytes shows them
+    const gpufv::MeshSummary ms = engine_->meshSummary();
+    json list = json::array();
+    std::size_t total = 0;
+    for (int id = 0; id < n; id++)
+    {
+        const gpufv::FieldKind k = engine_->fieldKind(id);
+        const bool surf =
+            k == gpufv::FieldKind::surfaceScalar
+         || k == gpufv::FieldKind::surfaceVector;
+        const std::size_t values =
+            std::size_t(gpufv::nComponents(k))
+           *std::size_t(surf ? ms.nFaces : ms.nCells + ms.nBoundaryFaces);
+        const std::size_t bytes = values*sizeof(gpufv::scalar);
+        total += bytes;
+        list.push_back
+        (
+            {
+                {"name", std::string(engine_->fieldName(id))},
+                {"kind", int(k)},
+                {"bytes", bytes}
+            }
+        );
+    }
+    const gpufv::MemoryInfo mi = engine_->memoryInfo();
+    json doc =
+    {
+        {"time", runTime_->value()},
+        {"time_index", runTime_->timeIndex()},
+        {"n_cells", ms.nCells},
+        {"n_faces", ms.nFaces},
+        {"n_fields", n},
+        {"field_bytes_estimate", total},
+        {"device_bytes_allocated", mi.allocatedBytes},
+        {"fields", list}
+    };
+    try
+    {
+        const std::string dir = caseDir_ + "/gpuFV";
+        const std::string tmp = dir + "/engine_fields.json.tmp";
+        {
+            std::ofstream os(tmp);
+            os << doc.dump(1) << '\n';
+        }
+        std::rename(tmp.c_str(), (dir + "/engine_fields.json").c_str());
+    }
+    catch (...)
+    {
+        // A report only: never fails the run (and not logged: the solver
+        // log stays OpenFOAM's)
+    }
 }
 
 

@@ -14,7 +14,9 @@ Usage
       -case <dir>         case directory (default: current directory)
       -solver <name>      GPU solver (default: controlDict 'solver' entry)
       -steps <n>          stop after n time steps
-      -writeAtEnd         write the fields when stopping early
+      -writeAtEnd         write the fields at the end of the run (step limit,
+                          or endTime off the write times) unless the last
+                          step wrote
       -device <n>         CUDA device (default 0)
       -check <list>       run self-checks and exit: roundtrip,boundaries
       -functionObjects    run the controlDict functions (off by default:

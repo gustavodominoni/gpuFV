@@ -11,7 +11,9 @@
 #   5. solver comparisons against foamRun: PISO cavity, VoF damBreak,
 #      beamWeldFoam (EB_3D_coarse), metal B (EB_3D_dissimilar, against the
 #      CPU reference tools/metalB_reference builds); solid mode's cooling
-#      at two time steps; the ray-traced laser heat source (no CPU
+#      at two time steps; solid mode's lean steps (bitwise), leaving it,
+#      the write at end and the active-window driver; the ray-traced laser
+#      heat source (no CPU
 #      counterpart: energy balance, the column model and the Fresnel
 #      formula)
 #   6. isolation check (user work areas untouched, OpenFOAM unaffected)
@@ -55,6 +57,8 @@ step "1-D Stefan problem, foamRun and GPU vs the exact solution (Phase 6)" \
     bash "$GPUFV_ROOT/tests/run_stefan.sh"
 step "Solid mode: cooling independent of solidModeMaxDeltaT (engine Δt in energy-only steps)" \
     bash "$GPUFV_ROOT/tests/run_solid_dt.sh"
+step "Solid mode lean steps bitwise, leaving solid mode, write at end, active-window driver (2026-11-12)" \
+    bash "$GPUFV_ROOT/tests/run_solid_fixes.sh"
 step "Ray-traced laser heat source: energy balance, column and Fresnel checks, determinism" \
     bash "$GPUFV_ROOT/tests/run_rays.sh"
 step "Metal B: GPU from t = 0, 60 steps vs the CPU reference; speed-ups off vs on (Phase 9)" \

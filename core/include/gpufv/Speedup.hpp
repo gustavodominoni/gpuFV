@@ -16,6 +16,10 @@
 //  16  P7 properties: updateProperties, correctMixture and the running
 //      maxima in one pass each, ddte1 only when read; metal B's chains
 //      (transport, fractions, density, surface tension) likewise
+//  32  beamWeldFoam solid mode and zero beam power (2026-11-12): the
+//      solid-mode steps that do not write skip the flow-only work
+//      (momentum sources, gh, convection and viscous terms of zero flux);
+//      a heat source of zero power is not recomputed
 //
 // Read once per process.
 
@@ -32,16 +36,17 @@ enum SpeedupBit : unsigned
     speedupPressure = 2u,
     speedupSolverScalars = 4u,
     speedupBeamShortcuts = 8u,
-    speedupProperties = 16u
+    speedupProperties = 16u,
+    speedupSolid = 32u
 };
 
-//- The GPUFV_SPEEDUP bits (default 31: all)
+//- The GPUFV_SPEEDUP bits (default 63: all)
 inline unsigned speedupBits()
 {
     static const unsigned bits = []
     {
         const char* e = std::getenv("GPUFV_SPEEDUP");
-        return e ? unsigned(std::strtoul(e, nullptr, 0)) : 31u;
+        return e ? unsigned(std::strtoul(e, nullptr, 0)) : 63u;
     }();
     return bits;
 }
