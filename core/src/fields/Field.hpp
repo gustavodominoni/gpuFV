@@ -29,14 +29,19 @@ struct Field
     DeviceBuffer<scalar> internal;  //!< [nCmpt*nInternal]
     DeviceBuffer<scalar> boundary;  //!< [nCmpt*nBoundary]
 
-    //- Boundary conditions (vol fields only)
-    std::unique_ptr<BoundarySet> bcs;
+    //- Boundary conditions (vol fields only). Operator results share one
+    //  read-only set per component count (all patches calculated)
+    std::shared_ptr<BoundarySet> bcs;
 
     //- Id of the field holding the old-time values (oldTime()), or -1
     int oldTime = -1;
 
     //- True for fields created as operator results
     bool computed = false;
+
+    //- True while the internal values are given back (Engine::releaseField):
+    //  the field must be the result of an operator before it is read again
+    bool released = false;
 
     bool isVol() const
     {

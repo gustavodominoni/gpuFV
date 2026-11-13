@@ -248,7 +248,67 @@ Field& EngineImpl::field(const int id)
             "invalid field id " + std::to_string(id)
         );
     }
+    requireNotReleased(*fields_[id]);
     return *fields_[id];
+}
+
+
+Field& EngineImpl::anyField(const int id)
+{
+    if (id < 0 || id >= int(fields_.size()))
+    {
+        throw Error
+        (
+            ErrorCode::notFound,
+            "invalid field id " + std::to_string(id)
+        );
+    }
+    return *fields_[id];
+}
+
+
+void EngineImpl::requireNotReleased(const Field& f) const
+{
+    if (f.released)
+    {
+        throw Error
+        (
+            ErrorCode::invalidState,
+            "field '" + f.name + "' is used while released (releaseField):"
+            " it must be an operator's result first"
+        );
+    }
+}
+
+
+void EngineImpl::releaseField(const int id)
+{
+    Field& f = anyField(id);
+    if (f.released || f.internal.empty())
+    {
+        return;
+    }
+    if (!f.computed || f.oldTime >= 0)
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "releaseField: " + f.name + " is not a plain operator result"
+        );
+    }
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    if (f.internal.owned())
+    {
+        // Its own allocation (made before its first release): queued work
+        // may still use it
+        GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream_));
+    }
+    else
+    {
+        fieldArena_.release(f.internal.data(), f.internal.size());
+    }
+    f.internal.release();
+    f.released = true;
 }
 
 
@@ -261,7 +321,12 @@ const Field& EngineImpl::field(const int id) const
 const Field* EngineImpl::lookup(const std::string& name) const
 {
     const auto iter = fieldIndex_.find(name);
-    return iter == fieldIndex_.end() ? nullptr : fields_[iter->second].get();
+    if (iter == fieldIndex_.end())
+    {
+        return nullptr;
+    }
+    requireNotReleased(*fields_[iter->second]);
+    return fields_[iter->second].get();
 }
 
 
@@ -277,6 +342,7 @@ Field& EngineImpl::namedField(const char* name, const char* what)
             std::string(what) + ": field '" + n + "' does not exist"
         );
     }
+    requireNotReleased(*fields_[iter->second]);
     return *fields_[iter->second];
 }
 
@@ -405,6 +471,8 @@ EngineImpl::~EngineImpl()
     reconstructInv_.release();
     reconstructSfHat_.release();
     fields_.clear();
+    defaultBcs_.clear();
+    fieldArena_.clear();
     mesh_.reset();
     if (stream_)
     {
@@ -775,13 +843,13 @@ int EngineImpl::nFields() const
 
 const char* EngineImpl::fieldName(const int id) const
 {
-    return field(id).name.c_str();
+    return const_cast<EngineImpl*>(this)->anyField(id).name.c_str();
 }
 
 
 FieldKind EngineImpl::fieldKind(const int id) const
 {
-    return field(id).kind;
+    return const_cast<EngineImpl*>(this)->anyField(id).kind;
 }
 
 

@@ -97,6 +97,7 @@ class DeviceBuffer
     T* ptr_ = nullptr;
     std::size_t size_ = 0;
     int bucket_ = 0;
+    bool owned_ = true;
 
 public:
 
@@ -114,7 +115,8 @@ public:
     :
         ptr_(std::exchange(other.ptr_, nullptr)),
         size_(std::exchange(other.size_, 0)),
-        bucket_(other.bucket_)
+        bucket_(other.bucket_),
+        owned_(std::exchange(other.owned_, true))
     {}
 
     DeviceBuffer& operator=(DeviceBuffer&& other) noexcept
@@ -125,6 +127,7 @@ public:
             ptr_ = std::exchange(other.ptr_, nullptr);
             size_ = std::exchange(other.size_, 0);
             bucket_ = other.bucket_;
+            owned_ = std::exchange(other.owned_, true);
         }
         return *this;
     }
@@ -157,12 +160,31 @@ public:
     {
         if (ptr_)
         {
-            cudaFree(ptr_);
-            DeviceAllocationStats::bytes() -= bytes();
-            DeviceAllocationStats::bucketBytes(bucket_) -= bytes();
+            if (owned_)
+            {
+                cudaFree(ptr_);
+                DeviceAllocationStats::bytes() -= bytes();
+                DeviceAllocationStats::bucketBytes(bucket_) -= bytes();
+            }
             ptr_ = nullptr;
             size_ = 0;
+            owned_ = true;
         }
+    }
+
+    //- Become a view of n elements at p, memory owned elsewhere (an arena):
+    //  release() and the destructor then only forget it
+    void view(T* p, const std::size_t n) noexcept
+    {
+        release();
+        ptr_ = p;
+        size_ = n;
+        owned_ = false;
+    }
+
+    bool owned() const noexcept
+    {
+        return owned_;
     }
 
     //- Resize to n and copy n elements from the host
