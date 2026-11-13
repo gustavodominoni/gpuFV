@@ -96,6 +96,13 @@ class beamWeldFoamSolver
     //  to a multiple of HS_raySpacing; 0: none) go to <time>/rayPaths.vtk
     bool rays_ = false, rayFresnel_ = true;
     scalar rayEps_ = 0.25, rayAbsorptivity_ = 1, raySpacing_ = 0.02;
+    //- MELTING HS_fresnelEpsilonB: metal B's Fresnel epsilon (default
+    //  HS_fresnelEpsilon: one epsilon, the trace unchanged)
+    scalar rayEpsB_ = 0.25;
+    //- MELTING HS_rayReportBand: full width [m] of a band about x = HS_bg
+    //  (the joint's gap, say); the report then also gives the far-side
+    //  direct power that left within it (default 0: not reported)
+    scalar rayReportBand_ = 0;
     scalar rayExtent_ = 2, rayMinPower_ = 1e-4, rayPathSpacing_ = 0.25;
     label rayMaxRefl_ = 20, rayReportInterval_ = 1000;
 
@@ -643,6 +650,13 @@ class beamWeldFoamSolver
             r.fresnelEpsilon = rayEps_;
             r.absorptivity = rayAbsorptivity_;
             r.minPower = rayMinPower_;
+            if (metalB_)
+            {
+                r.metalBFraction = "metalBFraction";
+                r.fresnelEpsilonB = rayEpsB_;
+            }
+            r.reportBandX = HS_bg_;
+            r.reportBandHalfWidth = 0.5*rayReportBand_;
             r.profile = c.profile;
             r.diagnostics = profile || rayReport;
             // The ray paths at write times only: other steps are unchanged
@@ -654,6 +668,22 @@ class beamWeldFoamSolver
                     << " W in " << res.nRays << " rays: absorbed "
                     << res.absorbed << " W, escaped " << res.escaped
                     << " W, lost " << res.lost << " W" << endl;
+                Info<< "gpuFV: beam rays escaped: launch side "
+                    << res.escapedLaunchSide << " W, far side direct "
+                    << res.escapedFarDirect << " W, far side reflected "
+                    << res.escapedFarReflected << " W, sides "
+                    << res.escapedSides << " W";
+                if (rayReportBand_ > 0)
+                {
+                    Info<< "; far side direct within " << rayReportBand_
+                        << " m about x = " << HS_bg_ << " "
+                        << res.escapedFarDirectBand << " W";
+                }
+                if (metalB_)
+                {
+                    Info<< "; absorbed in metal B " << res.absorbedB << " W";
+                }
+                Info<< endl;
             }
             if (r.pathEvery > 0)
             {
@@ -753,6 +783,21 @@ class beamWeldFoamSolver
                 << " w at writes (rayPaths.vtk)";
         }
         Info<< endl;
+        if (rayEpsB_ != rayEps_)
+        {
+            if (metalB_ && rayFresnel_)
+            {
+                Info<< "gpuFV: ray absorptivity epsilon A " << rayEps_
+                    << ", epsilon B " << rayEpsB_ << " (metal B blend)" << endl;
+            }
+            else
+            {
+                Info<< "gpuFV: HS_fresnelEpsilonB " << rayEpsB_
+                    << " is not used ("
+                    << (metalB_ ? "HS_rayAbsorption constant" : "no metal B")
+                    << ")" << endl;
+            }
+        }
     }
 
     //- The launch-grid step of the recorded ray paths (HS_rayPathSpacing in
@@ -1061,6 +1106,16 @@ public:
             }
             rayFresnel_ = absorption == "fresnel";
             rayEps_ = melting.lookupOrDefault<scalar>("HS_fresnelEpsilon", 0.25);
+            rayEpsB_ =
+                melting.lookupOrDefault<scalar>("HS_fresnelEpsilonB", rayEps_);
+            rayReportBand_ =
+                melting.lookupOrDefault<scalar>("HS_rayReportBand", 0);
+            if (rayEpsB_ < 0)
+            {
+                FatalIOErrorInFunction(melting)
+                    << "HS_fresnelEpsilonB " << rayEpsB_ << ": must be >= 0"
+                    << exit(FatalIOError);
+            }
             rayAbsorptivity_ =
                 melting.lookupOrDefault<scalar>("HS_absorptivity", 1);
             rayMaxRefl_ =

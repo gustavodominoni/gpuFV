@@ -437,6 +437,10 @@ private:
         DeviceBuffer<label> rayKeys_, rayKeysSorted_;
         DeviceBuffer<scalar> rayPower_, rayPowerSorted_;
         DeviceBuffer<scalar> rayEscaped_, rayLost_;
+        //- With diagnostics: per ray, where it left the lattice and its
+        //  deposits in metal B
+        DeviceBuffer<int> rayExit_;
+        DeviceBuffer<scalar> rayAbsB_;
         DeviceBuffer<unsigned char> rayCubTemp_;
         DeviceBuffer<scalar> raySums_;
 

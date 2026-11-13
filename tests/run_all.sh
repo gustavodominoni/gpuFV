@@ -61,6 +61,8 @@ step "Solid mode lean steps bitwise, leaving solid mode, write at end, active-wi
     bash "$GPUFV_ROOT/tests/run_solid_fixes.sh"
 step "Ray-traced laser heat source: energy balance, column and Fresnel checks, determinism" \
     bash "$GPUFV_ROOT/tests/run_rays.sh"
+step "Ray report: escaped-power split; metal B's Fresnel epsilon (default bit-identical)" \
+    bash "$GPUFV_ROOT/tests/run_rays_split.sh"
 step "Metal B: GPU from t = 0, 60 steps vs the CPU reference; speed-ups off vs on (Phase 9)" \
     bash "$GPUFV_ROOT/tools/metalB_reference/check_from0.sh" 60
 step "Metal B: GPU step vs the CPU reference from a 1 ms melting state, tight solvers (Phase 9)" \
