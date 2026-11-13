@@ -17,6 +17,7 @@ from pathlib import Path
 from nicegui import ui
 
 from ..adapter import heat_model as hm
+from ..adapter import metalb
 from ..adapter import power_curve as pc
 from ..adapter import speed_options as so
 from ..adapter.cases import controldict_summary, disk_usage, readonly_reason
@@ -756,12 +757,13 @@ def heat_model_form(ctx: Ctx) -> None:
 
     def row(k: str, spec: tuple) -> None:
         default, unit, label, help_, _ = spec
+        dflt = f"{default:g}" if default is not None else "= Fresnel ε"     # HS_fresnelEpsilonB: metal A's ε
         cells = []
         with ui.element("div").classes("lbl") as lbl:
             ui.label(label)
-            ui.icon("help_outline").tooltip(f"{help_}\n{hm.FILE}: MELTING/{k} (default {default:g})")
+            ui.icon("help_outline").tooltip(f"{help_}\n{hm.FILE}: MELTING/{k} (default {dflt})")
         cells.append(lbl)
-        inputs[k] = text_input(m.params.get(k) or "", placeholder=f"default {default:g}")
+        inputs[k] = text_input(m.params.get(k) or "", placeholder=f"default {dflt}")
         cells.append(inputs[k])
         cells.append(ui.label(unit).classes("unit"))
         cells.append(ui.label((fv.get(f"MELTING/{k}") if fv else None) or "not set").classes("orig"))
@@ -826,8 +828,11 @@ def heat_model_form(ctx: Ctx) -> None:
         rays = model_tg.value == "rayTracing"
         desc.text = hm.MODELS.get(model_tg.value, "")
         rays_box.set_visibility(rays)
+        metal_b = metalb.is_on(ctx.case, ctx.pending)
         for k, show_k in (("HS_fresnelEpsilon", abs_tg.value == "fresnel"),
-                          ("HS_absorptivity", abs_tg.value == "constant")):
+                          ("HS_absorptivity", abs_tg.value == "constant"),
+                          # metal B's own ε: Fresnel with metal B only (a value already written stays visible)
+                          (hm.EPS_B, abs_tg.value == "fresnel" and (metal_b or bool(m.params.get(hm.EPS_B))))):
             for w in rows[k]:
                 w.set_visibility(show_k)
         mesh_lbl.text = f"gpuFV would stop at start-up: {mesh_why}" if rays and mesh_why else ""

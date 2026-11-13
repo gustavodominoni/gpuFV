@@ -160,3 +160,60 @@ def test_case_reports_merge_segments_and_read_on(tmp_path):
     assert [(r.t, r.absorbed) for r in hm.case_reports(c).reports][-2:] == [(0.0031, 500), (0.004, 550)]
     (w2 / "log.gpuFVRun").write_text(LINE.format(t="0.0032", q=1000, a=1, e=999))     # a new run's log
     assert hm.case_reports(c).reports[-1].t == 0.0032 and len(hm.case_reports(c).reports) == 5
+
+
+SPLIT = "gpuFV: beam rays escaped: launch side {a} W, far side direct {b} W, far side reflected 100 W, sides 50 W{x}\n"
+BAND = "; far side direct within 5e-05 m about x = 0.0015 120 W"
+METAL_B = "; absorbed in metal B 90.5 W"
+EPS = "gpuFV: ray absorptivity epsilon A 0.3, epsilon B 0.2 (metal B blend)\n"
+
+
+def test_parse_the_escaped_split_from_e2fc2d2():
+    """The split line goes with the report line before it; the band and the metal B parts are optional."""
+    data = (LINE.format(t="0.001", q=1000, a=300, e=700) + SPLIT.format(a=50, b=500, x="")
+            + LINE.format(t="0.002", q=1000, a=400, e=600) + "Time = 0.002\n"
+            + SPLIT.format(a=40, b=410, x=BAND + METAL_B)
+            + LINE.format(t="0.003", q=1000, a=400, e=600)).encode()      # an older gpuFV / not yet written
+    r = hm.parse(data)
+    assert [x.t for x in r] == [0.001, 0.002, 0.003]
+    s = r[0].split
+    assert (s.launch_side, s.far_direct, s.far_reflected, s.sides) == (50, 500, 100, 50)
+    assert s.far_direct_band is None and s.absorbed_b is None
+    s = r[1].split
+    assert (s.band_width, s.band_x, s.far_direct_band, s.absorbed_b) == (5e-5, 0.0015, 120, 90.5)
+    assert r[2].split is None
+    assert hm.parse(SPLIT.format(a=1, b=2, x="").encode()) == []                       # no report to go with
+    assert hm.parse(b"gpuFV: beam rays escaped: launch side 1 W, far side") == []
+
+
+def test_split_read_after_its_report_and_the_eps_line(tmp_path):
+    """The UI can read the log between the report line and its split line: the split still goes with the report."""
+    c = _case(tmp_path)
+    log = c / "log.gpuFVRun"
+    log.write_text(START + EPS + LINE.format(t="0.001", q=1000, a=300, e=700))
+    got = hm.case_reports(c)
+    assert got.reports[0].split is None and not got.has_split
+    assert got.eps == "ray absorptivity epsilon A 0.3, epsilon B 0.2 (metal B blend)"
+    with open(log, "a") as f:
+        f.write(SPLIT.format(a=50, b=500, x=METAL_B))
+    got = hm.case_reports(c)
+    assert got.has_split and got.reports[0].split.absorbed_b == 90.5 and len(got.reports) == 1
+    assert hm.eps_line(b"gpuFV: HS_fresnelEpsilonB 0.2 is not used (no metal B)\n") == \
+        "HS_fresnelEpsilonB 0.2 is not used (no metal B)"
+
+
+def test_metal_b_epsilon_and_report_band_keys(tmp_path):
+    c = _case(tmp_path, "    HS_model rayTracing;\n    HS_fresnelEpsilon 0.3;\n")
+    m = hm.read(_fv(c))
+    assert m.value(hm.EPS_B) == 0.3 and hm.summary(m) == "rays, Fresnel ε 0.3"       # default: metal A's ε
+    m = hm.read(_fv(c), {(hm.FILE, f"MELTING/{hm.EPS_B}"): "0.2"})
+    assert m.value(hm.EPS_B) == 0.2 and hm.summary(m) == "rays, Fresnel ε 0.3, ε B 0.2"
+    assert m.value("HS_rayReportBand") == 0.0
+    assert hm.validate("fresnel", {hm.EPS_B: "-0.1", "HS_rayReportBand": "-1"}) == \
+        [f"{hm.EPS_B}: must be >= 0", "HS_rayReportBand: must be >= 0 (0: not reported)"]
+    assert hm.validate("fresnel", {hm.EPS_B: "0", "HS_rayReportBand": "5e-5"}) == []
+    assert hm.validate("constant", {hm.EPS_B: "-1"}) == []                               # Fresnel only
+    params = {hm.EPS_B: "0.2", "HS_rayReportBand": "5e-5"}
+    e = hm.edits("rayTracing", "fresnel", params, _fv(c))
+    assert e[f"MELTING/{hm.EPS_B}"] == "0.2" and e["MELTING/HS_rayReportBand"] == "5e-5"
+    assert f"MELTING/{hm.EPS_B}" not in hm.edits("rayTracing", "constant", params, _fv(c))   # left as it is

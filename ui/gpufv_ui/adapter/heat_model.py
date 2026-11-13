@@ -4,15 +4,20 @@
   column). rayTracing traces rays through the keyhole with reflections; it needs a single-block structured mesh (a
   rectilinear cell lattice), else gpuFV stops ("MELTING HS_model rayTracing needs a single-block structured mesh").
 - HS_rayAbsorption fresnel | constant; HS_fresnelEpsilon (fresnel, default 0.25; the 11-03 calibration of the CR3 +
-  metal B butt joint points to ~0.3); HS_absorptivity (constant, default 1).
+  metal B butt joint points to ~0.3); HS_absorptivity (constant, default 1); HS_fresnelEpsilonB (e2fc2d2: metal B's
+  own ε, default HS_fresnelEpsilon, blended by the metal B fraction at each hit; Fresnel with metal B only).
 - Advanced: HS_rayMaxReflections, HS_raySpacing, HS_rayExtent, HS_rayMinPower, HS_rayReportInterval,
-  HS_rayPathSpacing (ray paths at writes, fc14ed8).
+  HS_rayPathSpacing (ray paths at writes, fc14ed8), HS_rayReportBand (e2fc2d2, report only).
 - pVapFactor (fc14ed8, any model): the recoil pressure's factor, default 0.54 as in beamWeldFoam.
 An unknown HS_model or HS_rayAbsorption word is fatal in gpuFV. Builds before a01a838 (and beamWeldFoam on the CPU)
 ignore all of these and run the column model. Values are written as text (foamDictionary -set rounds numbers).
 
 gpuFV logs the absorbed power every HS_rayReportInterval steps and at writes, in the text log only (not the events):
   gpuFV: beam rays at t = <t>: <Q> W in <n> rays: absorbed <A> W, escaped <E> W, lost <L> W
+and from e2fc2d2, right after it, where the escaped power left (far side direct: through without touching metal):
+  gpuFV: beam rays escaped: launch side <a> W, far side direct <b> W, far side reflected <c> W, sides <d> W
+         [; far side direct within <w> m about x = <x0> <e> W]     (HS_rayReportBand > 0)
+         [; absorbed in metal B <f> W]                              (a case with metal B)
 In active-window runs each window w_<t> has its own log, gzipped (log.gpuFVRun.gz) once a calibration run is done."""
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ import gzip
 import math
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .foamdict import FoamDict
@@ -40,7 +45,13 @@ PARAMS = {
                           False),
     "HS_absorptivity": (1.0, "-", "Absorptivity", "Share of a ray's power absorbed at each hit (constant absorption "
                         "only), 0 < A <= 1.", False),
+    # default None: the value of HS_fresnelEpsilon
+    "HS_fresnelEpsilonB": (None, "-", "Fresnel ε, metal B", "Metal B's own Fresnel ε (Fresnel absorption, cases with "
+                           "metal B): each ray hit uses ε blended by the cell's metal B fraction. Empty: the same as "
+                           "metal A's ε. gpuFV from e2fc2d2; older builds use metal A's ε for both.", False),
 }
+EPS_B = "HS_fresnelEpsilonB"
+SPLIT_COMMIT = "e2fc2d2"             # gpuFV commit with HS_fresnelEpsilonB, HS_rayReportBand and the escaped split
 ADVANCED = {
     "HS_rayMaxReflections": (20, "-", "Max reflections", "A ray stops after this many reflections.", True),
     "HS_raySpacing": (0.02, "w", "Ray spacing", "Distance between launched rays, in beam radii w.", False),
@@ -53,6 +64,10 @@ ADVANCED = {
                           "this many beam radii w apart (rounded to a multiple of the ray spacing) in "
                           "<time>/rayPaths.vtk, shown in 3-D view › Streamlines › Show rays; 0: none. gpuFV from "
                           "fc14ed8.", False),
+    "HS_rayReportBand": (0.0, "m", "Report band", "Report only: full width of a band about x = HS_bg (the joint's "
+                         "gap; 5e-5 suits a 0.05 mm gap). The ray report then also gives the far-side direct power "
+                         "that left within it (Monitors › Beam absorption). 0: not reported. gpuFV from e2fc2d2.",
+                         False),
 }
 RAY_KEYS = [ABSORPTION] + [f"MELTING/{k}" for k in (*PARAMS, *ADVANCED)]
 RAYS_COMMIT = "a01a838"              # gpuFV commit (branch laser-rays) that reads HS_model
@@ -90,7 +105,7 @@ class Model:
         v = self.params.get(key)
         d = {**PARAMS, **ADVANCED}[key][0]
         if v in (None, ""):
-            return float(d)
+            return self.value("HS_fresnelEpsilon") if d is None else float(d)
         try:
             return float(v)
         except ValueError:
@@ -122,6 +137,8 @@ def summary(m: Model) -> str:
         s = f"{m.model} (unknown)"
     elif m.absorption == "fresnel":
         s = f"rays, Fresnel ε {m.value('HS_fresnelEpsilon'):g}"
+        if m.params.get(EPS_B) not in (None, "") and m.value(EPS_B) != m.value("HS_fresnelEpsilon"):
+            s += f", ε B {m.value(EPS_B):g}"
     elif m.absorption == "constant":
         s = f"rays, constant A {m.value('HS_absorptivity'):g}"
     else:
@@ -160,9 +177,9 @@ def edits(model: str, absorption: str, params: dict[str, str | None], fv: FoamDi
     if model != "rayTracing":
         return {p: None for p in [MODEL] + RAY_KEYS if has(p)}
     out: dict[str, str | None] = {MODEL: "rayTracing", ABSORPTION: absorption}
-    skip = "HS_absorptivity" if absorption == "fresnel" else "HS_fresnelEpsilon"
+    skip = _not_used(absorption)
     for k, v in params.items():
-        if k == skip:
+        if k in skip:
             continue
         p = f"MELTING/{k}"
         v = (v or "").strip()
@@ -173,13 +190,18 @@ def edits(model: str, absorption: str, params: dict[str, str | None], fv: FoamDi
     return out
 
 
+def _not_used(absorption: str) -> tuple[str, ...]:
+    """The absorption keys the other absorption uses (left as they are in the file)."""
+    return ("HS_absorptivity",) if absorption == "fresnel" else ("HS_fresnelEpsilon", EPS_B)
+
+
 def validate(absorption: str, params: dict[str, str | None]) -> list[str]:
     errs = []
     if absorption not in ABSORPTIONS:
         errs.append(f"HS_rayAbsorption: '{absorption}' is not fresnel or constant")
     for k, v in params.items():
         v = (v or "").strip()
-        if not v or k == ("HS_absorptivity" if absorption == "fresnel" else "HS_fresnelEpsilon"):
+        if not v or k in _not_used(absorption):
             continue
         try:
             x = float(v)
@@ -197,6 +219,10 @@ def validate(absorption: str, params: dict[str, str | None]) -> list[str]:
             errs.append(f"{k}: must be > 0")
         elif k == "HS_rayPathSpacing" and x < 0:
             errs.append(f"{k}: must be >= 0 (0: no ray paths)")
+        elif k == EPS_B and x < 0:
+            errs.append(f"{k}: must be >= 0")                 # gpuFV's own check
+        elif k == "HS_rayReportBand" and x < 0:
+            errs.append(f"{k}: must be >= 0 (0: not reported)")
     return errs
 
 
@@ -265,6 +291,11 @@ def support(case: Path, repo: Path, snapshot_dir: str = "gpufv-binaries", commit
 _N = rb"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 REPORT_RX = re.compile(rb"gpuFV: beam rays at t = (" + _N + rb"): (" + _N + rb") W in (\d+) rays: absorbed (" + _N
                        + rb") W, escaped (" + _N + rb") W, lost (" + _N + rb") W")
+SPLIT_RX = re.compile(rb"gpuFV: beam rays escaped: launch side (" + _N + rb") W, far side direct (" + _N
+                      + rb") W, far side reflected (" + _N + rb") W, sides (" + _N + rb") W"
+                      + rb"(?:; far side direct within (" + _N + rb") m about x = (" + _N + rb") (" + _N + rb") W)?"
+                      + rb"(?:; absorbed in metal B (" + _N + rb") W)?")
+EPS_RX = re.compile(rb"gpuFV: (ray absorptivity epsilon A [^\r\n]*|HS_fresnelEpsilonB [^\r\n]* is not used [^\r\n]*)")
 START_RX = re.compile(rb"gpuFV: laser heat source by ray tracing ([^\r\n]*)")
 LOG = "log.gpuFVRun"
 
@@ -277,6 +308,7 @@ class Report:
     absorbed: float
     escaped: float
     lost: float
+    split: Split | None = None   # where the escaped power left (gpuFV from e2fc2d2), from the next line
 
     @property
     def absorbed_share(self) -> float | None:
@@ -287,15 +319,64 @@ class Report:
         return self.escaped / self.q if self.q > 0 else None
 
 
-def parse(data: bytes) -> list[Report]:
-    out = []
-    for m in REPORT_RX.finditer(data):
+@dataclass(frozen=True)
+class Split:
+    """'gpuFV: beam rays escaped: ...' [W]: the escaped power by exit; far side direct = rays through without touching
+    metal."""
+    launch_side: float
+    far_direct: float
+    far_reflected: float
+    sides: float
+    band_width: float | None = None     # HS_rayReportBand [m] about x = band_x [m]
+    band_x: float | None = None
+    far_direct_band: float | None = None
+    absorbed_b: float | None = None     # absorbed in metal B (a case with metal B)
+
+
+def _f(b: bytes | None) -> float | None:
+    return float(b) if b is not None else None
+
+
+def _parse(data: bytes) -> tuple[list[Report], Split | None]:
+    """(reports, a split line before the first report in data: it belongs to the report of an earlier read)."""
+    out: list[Report] = []
+    lead = None
+    events = sorted([(m.start(), 0, m) for m in REPORT_RX.finditer(data)]
+                    + [(m.start(), 1, m) for m in SPLIT_RX.finditer(data)], key=lambda e: e[0])
+    for _, kind, m in events:
         try:
-            out.append(Report(float(m.group(1)), float(m.group(2)), int(m.group(3)), float(m.group(4)),
-                              float(m.group(5)), float(m.group(6))))
+            if kind == 0:
+                out.append(Report(float(m.group(1)), float(m.group(2)), int(m.group(3)), float(m.group(4)),
+                                  float(m.group(5)), float(m.group(6))))
+                continue
+            sp = Split(float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4)),
+                       _f(m.group(5)), _f(m.group(6)), _f(m.group(7)), _f(m.group(8)))
         except ValueError:
             continue
-    return out
+        if not out:
+            lead = sp if lead is None else lead
+        elif out[-1].split is None:
+            out[-1] = replace(out[-1], split=sp)
+    return out, lead
+
+
+def parse(data: bytes) -> list[Report]:
+    return _parse(data)[0]
+
+
+def _attach(reports: list[Report], data: bytes) -> None:
+    """Append data's reports; a split line at its head goes to the last report already read (the log was read
+    between the two lines)."""
+    reps, lead = _parse(data)
+    if lead is not None and reports and reports[-1].split is None:
+        reports[-1] = replace(reports[-1], split=lead)
+    reports.extend(reps)
+
+
+def eps_line(data: bytes) -> str | None:
+    """The start-up line about metal B's Fresnel ε (gpuFV from e2fc2d2), else None."""
+    m = EPS_RX.search(data)
+    return m.group(1).decode("utf-8", "replace").strip() if m else None
 
 
 def start_line(data: bytes) -> str | None:
@@ -310,6 +391,15 @@ class _Scan:
     offset: int                 # plain logs: bytes scanned (whole lines)
     reports: list[Report]
     start: str | None
+    eps: str | None = None      # the metal B ε start-up line (gpuFV from e2fc2d2)
+
+    def head(self, data: bytes) -> None:
+        """The start-up lines, looked for in the first 4 MB."""
+        if self.offset < (4 << 20):
+            if self.start is None:
+                self.start = start_line(data)
+            if self.eps is None:
+                self.eps = eps_line(data)
 
 
 _SCANS: dict[str, _Scan] = {}
@@ -334,9 +424,8 @@ def _scan_plain(p: Path, st: os.stat_result) -> _Scan:
                 break
             data = rest + chunk
             cut = data.rfind(b"\n") + 1          # whole lines only; the rest waits for the next read
-            if s.start is None and s.offset < (4 << 20):
-                s.start = start_line(data[:cut])
-            s.reports.extend(parse(data[:cut]))
+            s.head(data[:cut])
+            _attach(s.reports, data[:cut])
             s.offset += cut
             rest = data[cut:]
     _SCANS[str(p)] = s
@@ -358,26 +447,26 @@ def _scan_gz(p: Path, st: os.stat_result) -> _Scan:
                     break
                 data = rest + chunk
                 cut = data.rfind(b"\n") + 1
-                if s.start is None and s.offset < (4 << 20):
-                    s.start = start_line(data[:cut])
-                s.reports.extend(parse(data[:cut]))
+                s.head(data[:cut])
+                _attach(s.reports, data[:cut])
                 s.offset += cut
                 rest = data[cut:]
-            s.reports.extend(parse(rest))
+            _attach(s.reports, rest)
     except (OSError, EOFError, gzip.BadGzipFile):
         pass                                    # a log being gzipped: what was read
     _SCANS[str(p)] = s
     return s
 
 
-def scan_log(p: Path) -> tuple[list[Report], str | None]:
-    """(reports, start-up text) of one log, plain or .gz; plain logs are read on from where the last call stopped."""
+def scan_log(p: Path) -> tuple[list[Report], str | None, str | None]:
+    """(reports, start-up text, metal B ε line) of one log, plain or .gz; plain logs are read on from where the last
+    call stopped."""
     try:
         st = p.stat()
     except OSError:
-        return [], None
+        return [], None, None
     s = _scan_gz(p, st) if p.suffix == ".gz" else _scan_plain(p, st)
-    return s.reports, s.start
+    return s.reports, s.start, s.eps
 
 
 def _log_of(d: Path, name: str) -> Path | None:
@@ -406,19 +495,26 @@ class CaseReports:
     reports: list[Report]
     start: str | None           # the latest start-up line's text
     logs: int                   # logs with ray reports
+    eps: str | None = None      # the latest metal B ε start-up line
+
+    @property
+    def has_split(self) -> bool:
+        return any(r.split is not None for r in self.reports)
 
 
 def case_reports(case: Path, log_name: str = LOG) -> CaseReports:
     """All ray reports of a case by time. A segment that starts at t0 replaces what earlier logs reported after t0
     (a restart from an earlier write)."""
     out: list[Report] = []
-    start, n = None, 0
+    start, eps, n = None, None, 0
     for t0, p in sources(case, log_name):
-        reps, st = scan_log(p)
+        reps, st, ep = scan_log(p)
         if st:
             start = st
+        if ep:
+            eps = ep
         if reps:
             n += 1
         out = [r for r in out if r.t <= t0] + reps
     out.sort(key=lambda r: r.t)
-    return CaseReports(out, start, n)
+    return CaseReports(out, start, n, eps)

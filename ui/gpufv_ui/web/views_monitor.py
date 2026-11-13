@@ -456,7 +456,21 @@ def absorption(ctx: Ctx) -> None:
             banner("No case selected. Pick one in the title bar or in Workspace › Runs & cases.")
         return
     case = ctx.case
-    data: dict[str, Any] = {"reps": [], "start": None, "logs": 0, "scanned": False}
+    data: dict[str, Any] = {"reps": [], "start": None, "eps": None, "logs": 0, "scanned": False, "sig": None}
+
+    def split_reps() -> list:
+        return charts.decimate([r for r in data["reps"] if r.split is not None], 2000)
+
+    def exits() -> Series:
+        """The escaped power by exit (gpuFV from e2fc2d2)."""
+        reps = split_reps()
+        out: Series = [("Launch side", [[r.t * 1e3, r.split.launch_side] for r in reps]),
+                       ("Far direct", [[r.t * 1e3, r.split.far_direct] for r in reps]),
+                       ("Far reflected", [[r.t * 1e3, r.split.far_reflected] for r in reps]),
+                       ("Sides", [[r.t * 1e3, r.split.sides] for r in reps])]
+        if any(r.split.far_direct_band is not None for r in reps):
+            out.append(("Far direct, band", [[r.t * 1e3, r.split.far_direct_band] for r in reps]))
+        return out
 
     def share() -> Series:
         reps = charts.decimate(data["reps"], 2000)
@@ -467,10 +481,13 @@ def absorption(ctx: Ctx) -> None:
 
     def watts() -> Series:
         reps = charts.decimate(data["reps"], 2000)
-        return [("Launched Q", [[r.t * 1e3, r.q] for r in reps]),
-                ("Absorbed", [[r.t * 1e3, r.absorbed] for r in reps]),
-                ("Escaped", [[r.t * 1e3, r.escaped] for r in reps]),
-                ("Lost", [[r.t * 1e3, r.lost] for r in reps])]
+        out: Series = [("Launched Q", [[r.t * 1e3, r.q] for r in reps]),
+                       ("Absorbed", [[r.t * 1e3, r.absorbed] for r in reps]),
+                       ("Escaped", [[r.t * 1e3, r.escaped] for r in reps]),
+                       ("Lost", [[r.t * 1e3, r.lost] for r in reps])]
+        if any(r.split is not None and r.split.absorbed_b is not None for r in reps):
+            out.append(("Absorbed in metal B", [[r.t * 1e3, r.split.absorbed_b if r.split else None] for r in reps]))
+        return out
 
     with ui.element("div").classes("gf-ws-fill"):
         head = ui.html("", sanitize=False)
@@ -479,8 +496,14 @@ def absorption(ctx: Ctx) -> None:
                 c_share = LiveChart(ctx, share, x_name="Simulated time [ms]", y_name="% of Q", zoom=True, y_min=0)
             with chart_box("Beam power [W]"):
                 c_watts = LiveChart(ctx, watts, x_name="Simulated time [ms]", y_name="W", zoom=True, y_min=0)
+            with chart_box("Escaped power by exit [W]: launch side, far side (direct = through without touching "
+                           "metal; band = within HS_rayReportBand of x = HS_bg), sides") as box_exits:
+                c_exits = LiveChart(ctx, exits, x_name="Simulated time [ms]", y_name="W", zoom=True, y_min=0)
+        box_exits.set_visibility(False)
         ui.label("From gpuFV's log lines 'gpuFV: beam rays at t = …: Q W in n rays: absorbed A W, escaped E W, lost "
-                 "L W' (every HS_rayReportInterval steps and at writes; ray tracing only, gpuFV from a01a838). "
+                 "L W' (every HS_rayReportInterval steps and at writes; ray tracing only, gpuFV from a01a838) and, "
+                 "from e2fc2d2, 'gpuFV: beam rays escaped: …' (where the escaped power left; the band with "
+                 "HS_rayReportBand, metal B's share in cases with metal B). "
                  "Active-window runs: all segments' logs, a later segment replacing what an earlier one reported "
                  "after its start. The absorbed share grows as the keyhole deepens and drops once a through-hole "
                  "lets power escape.").classes("gf-muted")
@@ -492,17 +515,37 @@ def absorption(ctx: Ctx) -> None:
                  f'{esc(case.name)}</span><span class="gf-muted">heat source: {esc(model)}</span></div>']
         if data["start"]:
             parts.append(f'<div class="gf-note">Ray tracing {esc(data["start"])}</div>')
+        if data["eps"]:
+            parts.append(f'<div class="gf-note">{esc(data["eps"])}</div>')
         if reps:
             r = reps[-1]
             a, e = r.absorbed_share, r.escaped_share
-            parts.append('<div class="gf-kpis">'
-                         + kpi("Latest report", f"{r.t * 1e3:.3f} ms", f"{len(reps)} reports in {data['logs']} "
-                                                                       f"log{'s' if data['logs'] != 1 else ''}")
-                         + kpi("Absorbed", fpct(a, 1), f"{r.absorbed:.0f} of {r.q:.0f} W")
-                         + kpi("Escaped", fpct(e, 1), f"{r.escaped:.0f} W")
-                         + kpi("Lost", f"{r.lost:.3g} W", f"{r.rays} rays",
-                               tip="Power of rays stopped by the reflection or minimum-power limits")
-                         + "</div>")
+            sp = r.split
+            kp = [kpi("Latest report", f"{r.t * 1e3:.3f} ms", f"{len(reps)} reports in {data['logs']} "
+                                                              f"log{'s' if data['logs'] != 1 else ''}"),
+                  kpi("Absorbed", fpct(a, 1), f"{r.absorbed:.0f} of {r.q:.0f} W")]
+            if sp is not None and sp.absorbed_b is not None:
+                kp.append(kpi("Absorbed in metal B", fpct(sp.absorbed_b / r.absorbed if r.absorbed > 0 else None, 1),
+                              f"{sp.absorbed_b:.0f} W of the absorbed"))
+            kp.append(kpi("Escaped", fpct(e, 1), f"{r.escaped:.0f} W",
+                          tip="" if sp is None else
+                          f"launch side {sp.launch_side:.0f} W, far side direct {sp.far_direct:.0f} W, far side "
+                          f"reflected {sp.far_reflected:.0f} W, sides {sp.sides:.0f} W"))
+            if sp is not None:
+                q = r.q if r.q > 0 else None
+                kp.append(kpi("Through the far side", fpct((sp.far_direct + sp.far_reflected) / q if q else None, 1),
+                              f"direct {sp.far_direct:.0f} W, reflected {sp.far_reflected:.0f} W",
+                              tip="Escaped through the far side (the bottom): direct = rays that went through "
+                                  "without touching metal; reflected = after at least one hit"))
+                if sp.far_direct_band is not None:
+                    kp.append(kpi("Far side direct, in the band", f"{sp.far_direct_band:.0f} W",
+                                  f"within {sp.band_width * 1e3:g} mm about x = {sp.band_x * 1e3:g} mm"
+                                  if sp.band_width is not None and sp.band_x is not None else "",
+                                  tip="Far-side direct power that left within HS_rayReportBand about x = HS_bg "
+                                      "(the joint's gap)"))
+            kp.append(kpi("Lost", f"{r.lost:.3g} W", f"{r.rays} rays",
+                          tip="Power of rays stopped by the reflection or minimum-power limits"))
+            parts.append('<div class="gf-kpis">' + "".join(kp) + "</div>")
         elif data["scanned"]:
             parts.append('<div class="gf-banner">No ray reports in this case\'s logs: the case runs the column '
                          'model (HS_model column), its gpuFV predates ray tracing (a01a838), or no report was '
@@ -514,12 +557,17 @@ def absorption(ctx: Ctx) -> None:
     async def scan() -> None:
         from nicegui import run
         got = await run.io_bound(hm.case_reports, case)
-        n_old = len(data["reps"])
-        data.update(reps=got.reports, start=got.start, logs=got.logs, scanned=True)
+        reps = got.reports
+        sig = (len(reps), reps[-1].split is not None if reps else False)   # a split line can arrive a read later
+        changed = sig != data["sig"]
+        data.update(reps=reps, start=got.start, eps=got.eps, logs=got.logs, scanned=True, sig=sig)
         draw_head()
-        if len(got.reports) != n_old or not n_old:
+        if changed:
             c_share.refresh()
             c_watts.refresh()
+            box_exits.set_visibility(got.has_split)
+            if got.has_split:
+                c_exits.refresh()
 
     async def poll() -> None:
         if ctx.info and ctx.info.status.state == "running":
