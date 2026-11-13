@@ -326,6 +326,19 @@ struct BeamRayTraceCall
     scalar absorptivity = 1;  //!< the constant absorptivity
     scalar minPower = 1e-4;   //!< a ray ends below this share of its start
 
+    //- Two metals: metal B's share of the metal per cell (vol scalar, 0..1;
+    //  null: one metal). With diagnostics it gives absorbedB. If
+    //  fresnelEpsilonB is >= 0 and differs from fresnelEpsilon (Fresnel
+    //  absorption only), a hit in cell c uses the epsilon
+    //  fresnelEpsilon + metalBFraction[c]*(fresnelEpsilonB - fresnelEpsilon);
+    //  otherwise the trace is the one-metal trace, bit for bit
+    const char* metalBFraction = nullptr;
+    scalar fresnelEpsilonB = -1;
+
+    //- With diagnostics: escapedFarDirectBand is the far-side direct power
+    //  that left within reportBandHalfWidth of x = reportBandX (0: none)
+    scalar reportBandX = 0, reportBandHalfWidth = 0;
+
     //- If set: BeamProfile as BeamHeatSourceCall's
     const char* profile = nullptr;
 
@@ -346,6 +359,19 @@ struct BeamRayTraceResult
     //- With diagnostics [W]: deposited, left the lattice, ended by
     //  maxReflections or minPower; else -1
     scalar absorbed = -1, escaped = -1, lost = -1;
+
+    //- With diagnostics [W]: escaped by where the ray left the lattice (they
+    //  sum to escaped): back through the launch side (lowest y, reflected);
+    //  through the far side (highest y) without having hit metal (a gap or
+    //  an open keyhole); through the far side after at least one hit;
+    //  through an x or z side
+    scalar escapedLaunchSide = -1, escapedFarDirect = -1;
+    scalar escapedFarReflected = -1, escapedSides = -1;
+    //- The part of escapedFarDirect within the report band (see the call)
+    scalar escapedFarDirectBand = -1;
+    //- With diagnostics and metalBFraction [W]: the part of absorbed in
+    //  metal B (each deposit times the cell's metalBFraction); else -1
+    scalar absorbedB = -1;
 
     //- With pathEvery: the recorded rays' vertices, ray after ray, as
     //  (x, y, z, P): the launch point, each hit (P the power the ray carries

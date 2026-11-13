@@ -97,11 +97,22 @@ struct RayTrace
     scalar eps, absorb, minFrac;
     int nRec;
     label maxSteps;
+    //- Metal B's share of the metal per cell (null: one metal), its Fresnel
+    //  epsilon, and whether the epsilon of a hit is blended by that share
+    const scalar* fB;
+    scalar epsB;
+    bool blend;
+    //- The report band: a far-side direct exit within bandHalf of bandX is
+    //  exit 5 (bandHalf 0: none)
+    scalar bandX, bandHalf;
 };
 
 //- What a ray's trace gives: its deposit count, the power that left the
 //  lattice or was lost, and (paths) its vertex count and how it ended (0
-//  left the lattice, 1 maxReflections, minPower or the step limit)
+//  left the lattice, 1 maxReflections, minPower or the step limit). For the
+//  report: where it left the lattice (0 it did not, 1 the launch side, 2 the
+//  far side without a hit, 3 the far side after hits, 4 an x or z side, 5
+//  as 2 and within the report band) and the part of its deposits in metal B
 struct RayOut
 {
     int nb = 0;
@@ -109,6 +120,8 @@ struct RayOut
     scalar lost = 0;
     int nv = 0;
     int end = 1;
+    int exit = 0;
+    scalar absB = 0;
 };
 
 __device__ inline void putVertex
@@ -186,6 +199,7 @@ __device__ inline RayOut traceRay
     {
         o.escaped = P;
         o.end = 0;
+        o.exit = 4;
         done = true;
     }
 
@@ -218,8 +232,18 @@ __device__ inline RayOut traceRay
             cosi = rmn(cosi, 1.0);
 
             const scalar A =
-                T.fresnel ? fresnelAbsorptivity(cosi, T.eps) : T.absorb;
+                T.fresnel
+              ? fresnelAbsorptivity
+                (
+                    cosi,
+                    T.blend ? T.eps + T.fB[c]*(T.epsB - T.eps) : T.eps
+                )
+              : T.absorb;
             const scalar dep = A*P;
+            if (T.fB)
+            {
+                o.absB += dep*T.fB[c];
+            }
             if constexpr (!Record)
             {
                 key[o.nb] = c;
@@ -265,6 +289,7 @@ __device__ inline RayOut traceRay
                 // Metal in the first cell: reflected off the lattice
                 o.escaped = P;
                 o.end = 0;
+                o.exit = 1;
                 done = true;
                 break;
             }
@@ -333,6 +358,11 @@ __device__ inline RayOut traceRay
         {
             o.escaped = P;
             o.end = 0;
+            o.exit = j < 0 ? 1 : (j >= L.ny ? (o.nb == 0 ? 2 : 3) : 4);
+            if (o.exit == 2 && T.bandHalf > 0 && fabs(px - T.bandX) <= T.bandHalf)
+            {
+                o.exit = 5;
+            }
             done = true;
             if constexpr (Record)
             {
@@ -441,8 +471,30 @@ BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
         );
     }
 
+    // Metal B's share of the metal: for the report, and for the blended
+    // epsilon if fresnelEpsilonB differs
+    const Field* fracB =
+        call.metalBFraction ? &namedField(call.metalBFraction, what) : nullptr;
+    if (fracB && fracB->kind != FieldKind::volScalar)
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "beamRayTrace: metalBFraction must be a vol scalar"
+        );
+    }
+    const bool blend =
+        fracB && call.fresnel && call.fresnelEpsilonB >= 0
+     && call.fresnelEpsilonB != call.fresnelEpsilon;
+
     const int r = resultField(call.result, FieldKind::volScalar, {&alpha, &gradAlpha});
     Field& R = field(r);
+    // (after resultField: it may move the fields' storage)
+    const scalar* fB = nullptr;
+    if (fracB && (blend || call.diagnostics))
+    {
+        fB = namedField(call.metalBFraction, what).internal.data();
+    }
     const MeshPtrs m = mesh_->ptrs();
     const label n = m.nCells;
     scalar* s = R.internal.data();
@@ -493,7 +545,13 @@ BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
     rayPowerSorted_.resize(N);
     rayEscaped_.resize(nR);
     rayLost_.resize(nR);
-    raySums_.resize(3);
+    raySums_.resize(9);
+    const bool diag = call.diagnostics;
+    if (diag)
+    {
+        rayExit_.resize(nR);
+        rayAbsB_.resize(nR);
+    }
 
     // The beam at the launch plane y0: radius and its slope (the caustic
     // w(y) = a*sqrt(1 + q^2), q = (y - focY)/YR)
@@ -518,12 +576,16 @@ BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
         call.fresnel,
         call.fresnelEpsilon, call.absorptivity, call.minPower,
         nRec,
-        4*(L.nx + L.ny + L.nz)*(nRec + 1)
+        4*(L.nx + L.ny + L.nz)*(nRec + 1),
+        fB, call.fresnelEpsilonB, blend,
+        call.reportBandX, call.reportBandHalfWidth
     };
     label* key = rayKeys_.data();
     scalar* pw = rayPower_.data();
     scalar* esc = rayEscaped_.data();
     scalar* lst = rayLost_.data();
+    int* ext = diag ? rayExit_.data() : nullptr;
+    scalar* abB = diag ? rayAbsB_.data() : nullptr;
     const label sentinel = n;
 
     parallelFor
@@ -541,6 +603,11 @@ BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
             }
             esc[ray] = o.escaped;
             lst[ray] = o.lost;
+            if (diag)
+            {
+                ext[ray] = o.exit;
+                abB[ray] = o.absB;
+            }
         },
         stream_
     );
@@ -672,12 +739,46 @@ BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
                 raySums_.data() + 2, nR, stream_
             )
         );
-        scalar h[3];
+        // The escaped power by exit (1..5, in rayLost_'s place: its sum is
+        // taken), and the power absorbed in metal B
+        scalar* scr = rayLost_.data();
+        for (int kind = 1; kind <= 5; kind++)
+        {
+            const int slot = kind == 5 ? 8 : 2 + kind;
+            parallelFor
+            (
+                nR,
+                [=] __device__ (const label ray)
+                {
+                    scr[ray] = ext[ray] == kind ? esc[ray] : scalar(0);
+                },
+                stream_
+            );
+            tempBytes = rayCubTemp_.size();
+            GPUFV_CUDA_CHECK
+            (
+                cub::DeviceReduce::Sum
+                (
+                    rayCubTemp_.data(), tempBytes, rayLost_.data(),
+                    raySums_.data() + slot, nR, stream_
+                )
+            );
+        }
+        tempBytes = rayCubTemp_.size();
+        GPUFV_CUDA_CHECK
+        (
+            cub::DeviceReduce::Sum
+            (
+                rayCubTemp_.data(), tempBytes, rayAbsB_.data(),
+                raySums_.data() + 7, nR, stream_
+            )
+        );
+        scalar h[9];
         GPUFV_CUDA_CHECK
         (
             cudaMemcpyAsync
             (
-                h, raySums_.data(), 3*sizeof(scalar), cudaMemcpyDeviceToHost,
+                h, raySums_.data(), 9*sizeof(scalar), cudaMemcpyDeviceToHost,
                 stream_
             )
         );
@@ -685,6 +786,12 @@ BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
         res.absorbed = h[0];
         res.escaped = h[1];
         res.lost = h[2];
+        res.escapedLaunchSide = h[3];
+        res.escapedFarDirect = h[4] + h[8];
+        res.escapedFarDirectBand = call.reportBandHalfWidth > 0 ? h[8] : scalar(-1);
+        res.escapedFarReflected = h[5];
+        res.escapedSides = h[6];
+        res.absorbedB = fB ? h[7] : scalar(-1);
     }
 
     // Ray paths: the rays at launch-grid positions (ix, iz) that are both
