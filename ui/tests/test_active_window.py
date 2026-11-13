@@ -201,6 +201,63 @@ def test_parse_the_newer_driver_lines():
     assert aw.parse(LOG + "14:00:20 w_0.045: all 15 writes grown to /r/c\n").last_kind == "segment"
 
 
+EARLY = ("14:00:21 ended early at t = 0.06: segment 2 did not reach 0.09 s and no stop was requested through the "
+         "driver (see /r/c/activeWindow/w_0.045/log.gpuFVRun)\n")
+FAILED = ("14:00:21 solver failed: failed (5): /r/c/gpufv-binaries/run.sh > log.gpuFVRun 2>&1 in "
+          "/r/c/activeWindow/w_0.045\n")
+
+
+def test_parse_the_driver_end_lines_from_b87864f():
+    """The driver's other ends: a part that ended before its planned end without a stop, and a solver failure
+    (both end states: the background grow line after them changes nothing)."""
+    p = aw.parse(LOG + EARLY + "14:00:30 w_0.045: all 3 writes grown to /r/c\n")
+    assert p.last_kind == "early" and p.early_at == 0.06 and "did not reach 0.09 s" in p.why
+    assert not p.end_reached and p.stopped_at is None and p.failed is None
+    p = aw.parse(LOG + FAILED)
+    assert p.last_kind == "failed" and p.failed.startswith("failed (5)") and p.why == p.failed
+    assert aw.parse(LOG + FAILED + LOG).last_kind == "segment"          # Resume: a new run
+    assert aw.stop_step(driver_alive=False, solver=None, solver_dir=None, sent_to=None, last_kind="failed") == "done"
+
+
+def test_case_status_of_the_driver_ends(tmp_path, cfg):
+    import os
+    from gpufv_ui.adapter import cases as cs
+    from gpufv_ui.adapter.logparse import LogPatterns
+    from conftest import make_case
+    p = LogPatterns(cfg.get("log.patterns"), cfg.get("log.header"))
+    c = make_case(tmp_path / "runs", "c")
+    W, w = c / aw.WORK_DIR, c / aw.WORK_DIR / "w_0.045"
+    w.mkdir(parents=True)
+    (w / "log.gpuFVRun").write_text("Time = 0.06s\nExecutionTime = 1 s  ClockTime = 1 s\n")
+    (W / aw.LOG).write_text(LOG + EARLY)
+    st = cs.case_status(c, cfg, {}, p, end_time=0.8)
+    assert st.state == "stopped" and "ended early at t = 0.06 s" in st.detail and st.log_time == 0.06
+    (W / aw.LOG).write_text(LOG + FAILED)
+    st = cs.case_status(c, cfg, {}, p, end_time=0.8)
+    assert st.state == "failed" and "solver failed: failed (5)" in st.detail
+    with open(w / "log.gpuFVRun", "a") as f:                              # the solver's own reason is shown
+        f.write("gpuFVRun: step failed (code 5): diverged at t = 0.060100: non-finite residual solving for T\n")
+    st = cs.case_status(c, cfg, {}, p, end_time=0.8)
+    assert st.state == "failed" and "diverged at t = 0.060100" in st.detail
+    # a failure the driver writes only to its stdout (the UI's start script records the exit code)
+    (W / aw.LOG).write_text(LOG)
+    (w / "log.gpuFVRun").write_text("Time = 0.06s\n")
+    (c / aw.OUT).write_text("start 2026-11-13 10:00:00, latest time 0.045\nsegment 2 wrote nothing (see x)\n"
+                            "exit 1 2026-11-13 10:05:00\n")
+    assert aw.out_exit(c) == (1, "segment 2 wrote nothing (see x)")
+    st = cs.case_status(c, cfg, {}, p, end_time=0.8)
+    assert st.state == "failed" and "exit 1: segment 2 wrote nothing" in st.detail
+    with open(c / aw.OUT, "a") as f:
+        f.write("start 2026-11-13 11:00:00, latest time 0.045\n")              # started again: runs
+    assert aw.out_exit(c) == (None, "")
+    (c / aw.OUT).write_text("start x\nexit 143 2026-11-13 10:05:00\n")       # killed (a stop): not a failure
+    assert cs.case_status(c, cfg, {}, p, end_time=0.8).state == "stopped"
+    (c / aw.OUT).write_text("start x\nexit 1 2026-11-13 10:05:00\n")
+    old = (W / aw.LOG).stat().st_mtime - 60                                 # a later terminal run logged after it
+    os.utime(c / aw.OUT, (old, old))
+    assert aw.out_exit(c) == (None, "")
+
+
 class _Cfg:
     gpufv_root = DRIVER.parent.parent
 

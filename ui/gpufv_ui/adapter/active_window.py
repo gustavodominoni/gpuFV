@@ -12,6 +12,7 @@ to <case>/activeWindow/log.activeWindow (each line with a HH:MM:SS prefix; --dry
     w_0: latest write 0.045 grown to <case>; 44 more in the background           (from da1d1b7)
     t = 0.3: the window would reach the plate's end: the full case runs to 0.425 s
     endTime reached (0.8)            or: stopped on request at t = 0.12
+    ended early at t = 0.06: ...     or: solver failed: failed (5): ...          (from b87864f, the driver's end)
 
 From da1d1b7 the driver also keeps activeWindow/driver.pid, current (the folder gpuFVRun runs in) and stop (a stop
 request) while it runs, runs the case's binaries snapshot (gpufv-binaries/, as run.sh) and stops cleanly by itself
@@ -60,6 +61,9 @@ _GROWN = re.compile(r"^(?:segment (\d+)|w_(\S+)): latest write (\S+) grown")
 _ALL = re.compile(r"^(?:segment (\d+)|w_(\S+)): all (\d+) writes grown")
 _END = re.compile(r"^endTime reached")
 _STOPPED = re.compile(rf"^stopped on request at t = ({_T})")
+_EARLY = re.compile(rf"^ended early at t = ({_T}): (.*)")
+_FAILED = re.compile(r"^solver failed: (.*)")
+_EXIT = re.compile(r"^exit (\d+)")
 
 
 @dataclass
@@ -138,7 +142,12 @@ class Plan:
     segments: list[Segment] = field(default_factory=list)
     end_reached: bool = False
     stopped_at: float | None = None   # "stopped on request at t = ..." (the driver exited on a stop)
-    last_kind: str = ""          # the last line kind: head | segment | full | steps | grown | end | stopped
+    early_at: float | None = None     # "ended early at t = ...: why" (a part ended before its planned end, no stop)
+    failed: str | None = None         # "solver failed: why" (gpuFVRun exited non-zero; the driver exited)
+    why: str = ""                     # the reason of an early end or a failure
+    last_kind: str = ""          # the last line kind: head | segment | full | steps | grown | end | stopped | early
+    #                              | failed
+
     lines: int = 0               # lines of the current run (after its header)
 
     def current(self) -> Segment | None:
@@ -187,7 +196,43 @@ def parse(lines: list[str] | str) -> Plan:
         elif m := _STOPPED.match(s):
             plan.stopped_at = float(m.group(1))
             plan.last_kind = "stopped"
+        elif m := _EARLY.match(s):
+            plan.early_at, plan.why = float(m.group(1)), m.group(2).strip()
+            plan.last_kind = "early"
+        elif m := _FAILED.match(s):
+            plan.failed = plan.why = m.group(1).strip()
+            plan.last_kind = "failed"
     return plan
+
+
+def out_exit(case: Path, max_bytes: int = 16 << 10) -> tuple[int | None, str]:
+    """The exit code of the UI's start script's last run (activeWindow.out: "start ..." ... "exit <rc> <date>")
+    and the driver's last line before it; (None, '') while it runs or without the file. The driver writes some
+    failures (a segment that wrote nothing, a failed blockMesh) only there, not to log.activeWindow."""
+    p = case / OUT
+    try:
+        if p.stat().st_mtime < (case / WORK_DIR / LOG).stat().st_mtime - 5:
+            return None, ""              # a later driver run (started from a terminal) logged after it
+        with open(p, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - max_bytes))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None, ""
+    for k in range(len(lines) - 1, -1, -1):
+        if lines[k].startswith("start "):
+            return None, ""
+        m = _EXIT.match(lines[k])
+        if m:
+            last = ""
+            for s in reversed(lines[:k]):
+                if s.startswith("start "):
+                    break
+                if s.strip():
+                    last = s.strip()
+                    break
+            return int(m.group(1)), last
+    return None, ""
 
 
 def _find(plan: Plan, n: int) -> Segment | None:

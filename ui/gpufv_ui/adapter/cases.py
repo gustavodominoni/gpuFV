@@ -270,6 +270,21 @@ def case_status(case: Path, cfg: Config, procs: dict[Path, SolverProcess], patte
         plan = aw.parse(aw.read_log(case))
         if plan.end_reached:
             return CaseStatus("finished", "end time reached (active window)", None, log_time)
+        if plan.last_kind == "failed":
+            # the solver's own error line (its log was parsed above: the segment's, or the case's) says more than
+            # the driver's "failed (5): <command>"
+            errs = [f.line for f in parser.flagged if f.kind == "error"]
+            return CaseStatus("failed", (errs[-1] if errs else f"active-window driver: solver failed: {plan.why}")
+                              [:160], None, log_time)
+        rc, last = aw.out_exit(case)
+        if rc is not None and 0 < rc < 128 and plan.last_kind not in ("stopped", "early"):
+            # a driver failure it logs only to its stdout (a segment that wrote nothing, a failed blockMesh)
+            return CaseStatus("failed", f"active-window driver: exit {rc}" + (f": {last}" if last else "")[:140],
+                              None, log_time)
+        if plan.last_kind == "early" and plan.early_at is not None:
+            return CaseStatus("stopped", f"active-window run ended early at t = {plan.early_at:.6g} s (no stop "
+                              "requested; see the segment's log.gpuFVRun); Resume continues from the latest written "
+                              "time", None, log_time)
         if not log.exists():
             return CaseStatus("stopped", "active-window run stopped (no driver running); Resume continues from the "
                               "latest written time", None, log_time)

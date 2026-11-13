@@ -157,6 +157,14 @@ def run_group(case: Path, cfg: Config, running: bool, on_stop_after=None) -> Non
                               "segment": ": stops after the running segment"}.get(asked or "", ""))
     elif plan.last_kind == "stopped" and plan.stopped_at is not None:
         state = f"stopped on request at t = {plan.stopped_at:.6g} s: Resume continues from the latest written time"
+    elif plan.last_kind == "failed":
+        state = f"failed: solver failed: {plan.why} (see the part's log.gpuFVRun); Resume runs it again"
+    elif plan.last_kind == "early" and plan.early_at is not None:
+        state = (f"ended early at t = {plan.early_at:.6g} s, no stop requested ({plan.why}); Resume continues from "
+                 "the latest written time")
+    elif (rc := aw.out_exit(case))[0] and rc[0] < 128:
+        state = f"failed: the driver exited with {rc[0]}" + (f": {rc[1]}" if rc[1] else "") + \
+            f" (see {case / aw.OUT})"
     else:
         state = "stopped: Resume continues from the latest written time"
     rows = [("Driver log", str(case / aw.WORK_DIR / aw.LOG)),
