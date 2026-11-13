@@ -95,6 +95,7 @@ void UnstructuredMesh::validate(const MeshView& v)
 
 UnstructuredMesh::UnstructuredMesh(const MeshView& v)
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::mesh);
     validate(v);
 
     const label nCells = v.nCells;
@@ -363,6 +364,7 @@ std::vector<label> UnstructuredMesh::hostNeighbour() const
 
 UnstructuredMesh::DeviceLduCsr UnstructuredMesh::lduCsr()
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::mesh);
     if (!lduCsrBuilt_)
     {
         const std::vector<label> neighbour = hostNeighbour();
@@ -497,6 +499,7 @@ bool UnstructuredMesh::findStructuredBlock
 
 void UnstructuredMesh::enableStructured()
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::mesh);
     const label nC = summary_.nCells;
     const label nI = summary_.nInternalFaces;
     const label nF = summary_.nFaces;

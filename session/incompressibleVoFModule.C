@@ -171,6 +171,16 @@ protected:
         bool emulatePackageTranspose_ = false;
         scalar maxCo_ = vGreat;
         scalar maxAlphaCo_ = vGreat;
+
+        //- gpuFV addition (controlDict metalBudgetReport n, default 0 = off):
+        //  every n steps the log gives phase 1's volume, its change since
+        //  this run's start, the volume that left through each patch (the
+        //  sum of every step's alphaPhi1*deltaT there) and the difference,
+        //  which is the part that is not conserved. A report only
+        label budgetEvery_ = 0;
+        scalar budgetV0_ = -1, budgetT0_ = 0;
+        void budgetStart();
+        void budgetStep();
         scalar maxDeltaT_ = vGreat;
 
         label nAlphaSubCycles_ = 1;
@@ -605,6 +615,7 @@ incompressibleVoFSolver::incompressibleVoFSolver(Session& session)
     const dictionary& cd = runTime_.controlDict();
     maxCo_ = cd.lookupOrDefault<scalar>("maxCo", vGreat);
     maxAlphaCo_ = cd.lookupOrDefault<scalar>("maxAlphaCo", vGreat);
+    budgetEvery_ = cd.lookupOrDefault<label>("metalBudgetReport", 0);
     maxDeltaT_ =
         cd.found("maxDeltaT") ? cd.lookup<scalar>("maxDeltaT") : vGreat;
 
@@ -1118,6 +1129,7 @@ void incompressibleVoFSolver::printVolumeFraction()
 
 void incompressibleVoFSolver::startStep()
 {
+    budgetStart();
     // First access after the time increment: old-time values and Δt
     if (runTime_.timeIndex() == oldTimeIndex_)
     {
@@ -1194,6 +1206,51 @@ void incompressibleVoFSolver::alphaPredictorEnd(const char* flux)
         phase2_.rho)
      .op(FieldOp::add, "rhoPhi", "alphaPhi1*rho1", "alphaPhi2*rho2").store()
      .run(engine_);
+    budgetStep();
+}
+
+
+void incompressibleVoFSolver::budgetStart()
+{
+    if (budgetEvery_ <= 0 || budgetV0_ >= 0)
+    {
+        return;
+    }
+    // Before the run's first alpha step: the start volume
+    budgetV0_ = engine_.volumeFractionStats(alpha1_).volume;
+    budgetT0_ = runTime_.value() - runTime_.deltaTValue();
+}
+
+
+void incompressibleVoFSolver::budgetStep()
+{
+    if (budgetEvery_ <= 0 || budgetV0_ < 0)
+    {
+        return;
+    }
+    // The step's phase-1 flux (the sub-cycles' weighted sum) times its deltaT
+    // (GPUFV_BUDGET_FLUX=<surface scalar>: the patch sums of that flux
+    // instead, for tests/run_metal_budget.sh's check of the sums against a
+    // written phi; the volume figures then mean nothing)
+    const char* fluxEnv = std::getenv("GPUFV_BUDGET_FLUX");
+    const char* fluxName = (fluxEnv && *fluxEnv) ? fluxEnv : "alphaPhi1";
+    engine_.accumulatePatchSums(id(fluxName), runTime_.deltaTValue());
+    if (runTime_.timeIndex() % budgetEvery_ != 0)
+    {
+        return;
+    }
+    const scalar V = engine_.volumeFractionStats(alpha1_).volume;
+    const gpufv::PatchSums out = engine_.patchSums();
+    scalar sumOut = 0;
+    Info<< "gpuFV: metal budget at t = " << runTime_.value() << ": volume "
+        << V << " m3, change " << V - budgetV0_ << " m3 since t = "
+        << budgetT0_ << "; out through";
+    for (std::size_t p = 0; p < out.names.size(); p++)
+    {
+        Info<< (p ? ", " : " ") << out.names[p].c_str() << " " << out.sums[p];
+        sumOut += out.sums[p];
+    }
+    Info<< " m3; not conserved " << (V - budgetV0_) + sumOut << " m3" << endl;
 }
 
 

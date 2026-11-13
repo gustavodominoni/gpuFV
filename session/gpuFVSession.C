@@ -1834,6 +1834,11 @@ void Session::reportEngineFields()
         );
     }
     const gpufv::MemoryInfo mi = engine_->memoryInfo();
+    json buckets = json::object();
+    for (const auto& b : mi.buckets)
+    {
+        buckets[b.first] = b.second;
+    }
     json doc =
     {
         {"time", runTime_->value()},
@@ -1843,6 +1848,7 @@ void Session::reportEngineFields()
         {"n_fields", n},
         {"field_bytes_estimate", total},
         {"device_bytes_allocated", mi.allocatedBytes},
+        {"device_bytes_by_bucket", buckets},
         {"fields", list}
     };
     try

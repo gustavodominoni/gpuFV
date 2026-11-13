@@ -428,6 +428,13 @@ MemoryInfo EngineImpl::memoryInfo() const
     GPUFV_CUDA_CHECK(cudaMemGetInfo(&m.deviceFree, &m.deviceTotal));
     m.allocatedBytes = DeviceAllocationStats::bytes();
     m.allocationCount = DeviceAllocationStats::count();
+    for (int b = 0; b < int(DeviceBucket::count); b++)
+    {
+        m.buckets.emplace_back
+        (
+            deviceBucketName(b), DeviceAllocationStats::bucketBytes(b).load()
+        );
+    }
     return m;
 }
 
@@ -637,6 +644,7 @@ void EngineImpl::columns
 
 int EngineImpl::addField(const FieldView& view)
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::fields);
     requireMesh("addField");
 
     const std::string name = view.name ? view.name : "";

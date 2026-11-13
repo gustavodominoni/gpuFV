@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <utility>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -64,6 +65,11 @@ struct MemoryInfo
     //- Number of device allocations made so far (monotonic). A time loop
     //  that does not allocate leaves this unchanged between steps.
     std::size_t allocationCount = 0;
+
+    //- allocatedBytes by what the buffers are for (name, bytes): mesh,
+    //  fields, boundaryConditions, matrices, multigrid, rays and other (the
+    //  rest: solver and scratch arrays, reductions, sorting)
+    std::vector<std::pair<std::string, std::size_t>> buckets;
 };
 
 class Engine
@@ -309,6 +315,15 @@ public:
 
         //- Continuity errors of a volumetric flux
         virtual ContinuityErrors continuityErrors(int phi, scalar deltaT) = 0;
+
+        //- Add weight*sum(the surface scalar's boundary values on the
+        //  patch) to each patch's running sum (zero at the first call). With
+        //  a phase flux and weight deltaT: the phase volume that has left
+        //  through each patch. Stays on the device (no synchronisation)
+        virtual void accumulatePatchSums(int surfaceScalar, scalar weight) = 0;
+
+        //- The running sums (a readback that synchronises)
+        virtual PatchSums patchSums() = 0;
 
 
     // Matrices, with OpenFOAM fvMatrix semantics

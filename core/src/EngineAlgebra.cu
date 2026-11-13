@@ -2065,6 +2065,78 @@ CourantNumber EngineImpl::interfaceCourantNumber
 }
 
 
+void EngineImpl::accumulatePatchSums(const int fluxId, const scalar weight)
+{
+    const Field& flux = field(fluxId);
+    if (flux.kind != FieldKind::surfaceScalar)
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "accumulatePatchSums: " + flux.name + " is not a surface scalar"
+        );
+    }
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+
+    const std::vector<PatchInfo>& patches = mesh_->patches();
+    const label nP = label(patches.size());
+    if (nP == 0)
+    {
+        return;
+    }
+    if (label(patchSums_.size()) != nP)
+    {
+        patchSums_.resize(nP);
+        patchSums_.setZero(stream_);
+        patchStepSums_.resize(nP);
+    }
+    patchStepSums_.setZero(stream_);
+    const scalar* b = flux.boundary.data();
+    for (label p = 0; p < nP; p++)
+    {
+        const PatchInfo& pi = patches[p];
+        if (pi.empty || pi.size <= 0)
+        {
+            continue;
+        }
+        reductions_.sumTo
+        (
+            b + pi.boundaryStart, pi.size, patchStepSums_.data() + p, stream_
+        );
+    }
+    scalar* acc = patchSums_.data();
+    const scalar* step = patchStepSums_.data();
+    parallelFor
+    (
+        nP,
+        [=] __device__ (const label p)
+        {
+            acc[p] += weight*step[p];
+        },
+        stream_
+    );
+}
+
+
+PatchSums EngineImpl::patchSums()
+{
+    GPUFV_CUDA_CHECK(cudaSetDevice(device_));
+    PatchSums r;
+    const std::vector<PatchInfo>& patches = mesh_->patches();
+    for (const PatchInfo& pi : patches)
+    {
+        r.names.push_back(pi.name);
+    }
+    r.sums.assign(patches.size(), 0);
+    if (!patchSums_.empty() && patchSums_.size() == patches.size())
+    {
+        GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream_));
+        patchSums_.download(r.sums.data());
+    }
+    return r;
+}
+
+
 VolumeFractionStats EngineImpl::volumeFractionStats(const int alphaId)
 {
     const Field& alpha = field(alphaId);
@@ -2103,6 +2175,8 @@ VolumeFractionStats EngineImpl::volumeFractionStats(const int alphaId)
     const scalar* hs = reductions_.fetch(4, stream_);
 
     VolumeFractionStats s;
+    s.volume = hs[0];
+    s.meshVolume = hs[1];
     s.weightedAverage = hs[0]/hs[1];
     s.min = hs[2];
     s.max = hs[3];

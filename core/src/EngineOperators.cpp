@@ -189,6 +189,7 @@ int EngineImpl::resultField
     std::initializer_list<const Field*> inputs
 )
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::fields);
     const std::string n = str(name);
     if (n.empty())
     {
@@ -1154,6 +1155,7 @@ int EngineImpl::fvm(const FvmCall& call)
 
 int EngineImpl::uploadMatrix(const int fieldId, const MatrixInView& in)
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::matrices);
     requireMesh("uploadMatrix");
     Field& psi = field(fieldId);
     requireKind
