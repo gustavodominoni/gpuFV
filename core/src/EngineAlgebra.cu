@@ -979,6 +979,15 @@ void EngineImpl::constrainPressure
     const MeshPtrs m = mesh_->ptrs();
     const label nI = m.nInternalFaces;
     const label nB = m.nBoundaryFaces;
+    if (p.computed)
+    {
+        // (operator results share their boundary set: it is not written)
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            "constrainPressure: " + p.name + " is an operator result"
+        );
+    }
     scalar* grad = p.bcs->refGradDevice();
     const scalar* Ub = U.boundary.data();
     const scalar* phb = phiHbyA.boundary.data();

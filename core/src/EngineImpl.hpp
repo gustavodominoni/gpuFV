@@ -13,6 +13,7 @@
 #include "device/Cuda.hpp"
 #include "device/DeviceBuffer.hpp"
 #include "fields/Field.hpp"
+#include "fields/FieldArena.hpp"
 #include "fv/FvMatrix.hpp"
 #include "fv/Schemes.hpp"
 #include "gpufv/Engine.hpp"
@@ -53,6 +54,13 @@ class EngineImpl
 
     std::unique_ptr<UnstructuredMesh> mesh_;
     std::vector<std::unique_ptr<Field>> fields_;
+
+    //- The operator results' shared boundary sets, by component count
+    //  (GPUFV_SHARED_BCS=0: one set per field, as before 2026-11-13)
+    std::map<int, std::shared_ptr<BoundarySet>> defaultBcs_;
+
+    //- Memory of the released and re-made operator results (releaseField)
+    FieldArena fieldArena_;
     std::unordered_map<std::string, int> fieldIndex_;
 
 
@@ -140,6 +148,13 @@ class EngineImpl
         void requireMesh(const char* what) const;
 
         Field& field(int id);
+
+        //- field(id) without the check that it is not released
+        Field& anyField(int id);
+
+        void requireNotReleased(const Field& f) const;
+
+        void releaseField(int id) override;
 
         const Field& field(int id) const;
 

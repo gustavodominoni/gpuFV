@@ -57,6 +57,7 @@ Description
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <deque>
 #include <string>
 #include <vector>
@@ -177,6 +178,26 @@ protected:
         //  this run's start, the volume that left through each patch (the
         //  sum of every step's alphaPhi1*deltaT there) and the difference,
         //  which is the part that is not conserved. A report only
+        //- GPUFV_FIELD_POOL=1 (default 0; 2: with NaN in re-made fields):
+        //  one-use operator results give their memory back after their
+        //  last use (Engine::releaseField), so the parts of a step share it
+        int fieldPool_ = 0;
+        void release(std::initializer_list<const char*> names)
+        {
+            if (fieldPool_ <= 0)
+            {
+                return;
+            }
+            for (const char* n : names)
+            {
+                const int i = engine_.findField(n);
+                if (i >= 0)
+                {
+                    engine_.releaseField(i);
+                }
+            }
+        }
+
         label budgetEvery_ = 0;
         scalar budgetV0_ = -1, budgetT0_ = 0;
         void budgetStart();
@@ -616,6 +637,15 @@ incompressibleVoFSolver::incompressibleVoFSolver(Session& session)
     maxCo_ = cd.lookupOrDefault<scalar>("maxCo", vGreat);
     maxAlphaCo_ = cd.lookupOrDefault<scalar>("maxAlphaCo", vGreat);
     budgetEvery_ = cd.lookupOrDefault<label>("metalBudgetReport", 0);
+    if (const char* fp = std::getenv("GPUFV_FIELD_POOL"))
+    {
+        fieldPool_ = std::atoi(fp);
+        if (fieldPool_ > 0)
+        {
+            Info<< "gpuFV: GPUFV_FIELD_POOL " << fieldPool_
+                << ": one-use operator results share their memory" << endl;
+        }
+    }
     maxDeltaT_ =
         cd.found("maxDeltaT") ? cd.lookup<scalar>("maxDeltaT") : vGreat;
 
@@ -1536,6 +1566,13 @@ void incompressibleVoFSolver::momentumPredictor()
         fvc(Fvc::div, "div(devTauCorrFlux)", "devTauCorrFlux");
 
         const int tau = fvm(Fvm::Su, "U", "div(devTauCorrFlux)");
+        release
+        (
+            {
+                "dev2(T(grad(U)))", "dotInterpolate(Sf,dev2(T(grad(U))))",
+                "devTauCorrFlux", "div(devTauCorrFlux)"
+            }
+        );
         gpufv::FvmCall lc;
         lc.op = Fvm::laplacian;
         lc.field = "U";
@@ -1732,6 +1769,20 @@ void incompressibleVoFSolver::correctPressure(const bool finalPiso)
         engine_.assignValues(U_, id("U.new"), true, UAssignable_.data());
     }
     engine_.evaluateBoundaries(U_);
+    // Made by every corrector
+    release
+    (
+        {
+            "flux(HbyA)", "phiHbyA.0", "div(phiHbyA)", "p_rghEqn.flux()",
+            "phi.new", "phig+flux", "(phig+flux)/rAUf", "reconstruct",
+            "rAU*reconstruct", "U.new", "H(U)"
+        }
+    );
+    if (finalPiso)
+    {
+        // Made once per step, read by every corrector
+        release({"ddtCorr(U,phi)", "rhorAUf*ddtCorr", "phig.1", "phig.2"});
+    }
     mark("p_rgh: phi, U");
 
     // Continuity errors

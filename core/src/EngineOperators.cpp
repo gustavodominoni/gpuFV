@@ -203,7 +203,27 @@ int EngineImpl::resultField
     const int existing = findField(n.c_str());
     if (existing >= 0)
     {
-        const Field& f = field(existing);
+        Field& f = anyField(existing);
+        if (f.released && f.kind == kind)
+        {
+            // Made again: memory from the arena, zero as a new field's (or
+            // NaN, GPUFV_FIELD_POOL=2)
+            static const bool nan =
+                std::getenv("GPUFV_FIELD_POOL")
+             && std::string(std::getenv("GPUFV_FIELD_POOL")) == "2";
+            const std::size_t count = std::size_t(f.nCmpt)*f.nInternal;
+            fieldArena_.setChunkSize(std::size_t(12)*mesh_->summary().nCells);
+            f.internal.view(fieldArena_.acquire(count), count);
+            GPUFV_CUDA_CHECK
+            (
+                cudaMemsetAsync
+                (
+                    f.internal.data(), nan ? 0xFF : 0, f.internal.bytes(),
+                    stream_
+                )
+            );
+            f.released = false;
+        }
         if (f.kind != kind)
         {
             throw Error
@@ -242,7 +262,22 @@ int EngineImpl::resultField
     f->boundary.setZero(stream_);
     if (f->isVol())
     {
-        f->bcs = std::make_unique<BoundarySet>(*mesh_, f->nCmpt);
+        static const bool share =
+            !(std::getenv("GPUFV_SHARED_BCS")
+           && std::string(std::getenv("GPUFV_SHARED_BCS")) == "0");
+        if (share)
+        {
+            std::shared_ptr<BoundarySet>& d = defaultBcs_[f->nCmpt];
+            if (!d)
+            {
+                d = std::make_shared<BoundarySet>(*mesh_, f->nCmpt);
+            }
+            f->bcs = d;
+        }
+        else
+        {
+            f->bcs = std::make_shared<BoundarySet>(*mesh_, f->nCmpt);
+        }
     }
 
     const int id = int(fields_.size());

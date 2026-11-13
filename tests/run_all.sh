@@ -65,6 +65,8 @@ step "Ray report: escaped-power split; metal B's Fresnel epsilon (default bit-id
     bash "$GPUFV_ROOT/tests/run_rays_split.sh"
 step "Metal budget report (bit-identical, conserved, patch sums vs phi); device memory by bucket" \
     bash "$GPUFV_ROOT/tests/run_metal_budget.sh"
+step "Memory cuts bit-identical: shared boundary sets of operator results; GPUFV_FIELD_POOL" \
+    bash "$GPUFV_ROOT/tests/run_field_pool.sh"
 step "Metal B: GPU from t = 0, 60 steps vs the CPU reference; speed-ups off vs on (Phase 9)" \
     bash "$GPUFV_ROOT/tools/metalB_reference/check_from0.sh" 60
 step "Metal B: GPU step vs the CPU reference from a 1 ms melting state, tight solvers (Phase 9)" \

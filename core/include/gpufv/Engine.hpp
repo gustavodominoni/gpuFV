@@ -142,6 +142,14 @@ public:
 
         virtual const char* fieldName(int id) const = 0;
 
+        //- Give back the internal values' memory of an operator result
+        //  that is not read again before an operator makes it anew (its
+        //  boundary values stay). The memory serves other released results
+        //  when they are made again; the field's values are then zero until
+        //  the operator writes them (GPUFV_FIELD_POOL=2: NaN, to catch a
+        //  read before that). Reading a released field is an error
+        virtual void releaseField(int id) = 0;
+
         virtual FieldKind fieldKind(int id) const = 0;
 
         //- Copy a field back into OpenFOAM's layout
