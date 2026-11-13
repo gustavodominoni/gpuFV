@@ -66,6 +66,10 @@ class EngineImpl
         fv::ScratchPool scratch_;
         linsolve::Reductions reductions_;
 
+        //- accumulatePatchSums: the running sums and one step's sums
+        //  [nPatches]
+        DeviceBuffer<scalar> patchSums_, patchStepSums_;
+
         //- AmgX hierarchies of the GAMG solves, by field
         linsolve::AmgxCache amgx_;
 
@@ -372,6 +376,10 @@ public:
         ) override;
 
         CourantNumber courantNumber(int phi, scalar deltaT) override;
+
+        void accumulatePatchSums(int surfaceScalar, scalar weight) override;
+
+        PatchSums patchSums() override;
 
         CourantNumber interfaceCourantNumber
         (

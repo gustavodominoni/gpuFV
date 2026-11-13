@@ -45,6 +45,7 @@ void copyDevice
 //- Resize to n and zero
 void zeroBuffer(DeviceBuffer<scalar>& b, const std::size_t n, cudaStream_t stream)
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::matrices);
     b.resize(n);
     b.setZero(stream);
 }
@@ -58,6 +59,7 @@ void copyBuffer
     cudaStream_t stream
 )
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::matrices);
     dst.resize(src.size());
     copyDevice(dst.data(), src.data(), src.size(), stream);
 }

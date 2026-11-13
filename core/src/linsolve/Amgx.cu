@@ -216,6 +216,7 @@ AmgxPreconditioner::~AmgxPreconditioner()
 
 void AmgxPreconditioner::update(const LduSystem& A, cudaStream_t stream)
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::multigrid);
     GPUFV_CUDA_CHECK(cudaStreamSynchronize(stream));
     const ScopeTimer timer{updateMs_};
 

@@ -60,6 +60,7 @@ BoundarySet::BoundarySet
     nCmpt_(nCmpt),
     dimensions_(view.dimensions)
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::boundaryConditions);
     const label nBoundary = mesh.summary().nBoundaryFaces;
     const std::vector<PatchInfo>& meshPatches = mesh.patches();
     const std::vector<scalar>& Sf = mesh.hostSf();
@@ -469,6 +470,7 @@ BoundarySet::BoundarySet(const UnstructuredMesh& mesh, const int nCmpt)
 :
     nCmpt_(nCmpt)
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::boundaryConditions);
     const label nBoundary = mesh.summary().nBoundaryFaces;
     const std::vector<PatchInfo>& meshPatches = mesh.patches();
 

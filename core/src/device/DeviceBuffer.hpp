@@ -11,9 +11,48 @@
 namespace gpufv
 {
 
+//- What a device buffer is for, for the memory report: the bucket current
+//  when it was allocated (DeviceBucketScope; the innermost scope counts)
+enum class DeviceBucket : int
+{
+    other = 0,
+    mesh,
+    fields,
+    boundaryConditions,
+    matrices,
+    multigrid,
+    rays,
+    scratch,
+    count
+};
+
+inline const char* deviceBucketName(const int b)
+{
+    static const char* const names[] =
+    {
+        "other", "mesh", "fields", "boundaryConditions", "matrices",
+        "multigrid", "rays", "scratch"
+    };
+    return (b >= 0 && b < int(DeviceBucket::count)) ? names[b] : "?";
+}
+
 //- Process-wide device allocation statistics
 struct DeviceAllocationStats
 {
+    //- Bytes held, by DeviceBucket
+    static std::atomic<std::size_t>& bucketBytes(const int b)
+    {
+        static std::atomic<std::size_t> a[int(DeviceBucket::count)];
+        return a[b];
+    }
+
+    //- The bucket of this thread's next allocations
+    static int& currentBucket()
+    {
+        static thread_local int c = 0;
+        return c;
+    }
+
     static std::atomic<std::size_t>& bytes()
     {
         static std::atomic<std::size_t> b{0};
@@ -28,11 +67,36 @@ struct DeviceAllocationStats
 };
 
 
+//- Allocations in this scope count for bucket b (accounting only)
+class DeviceBucketScope
+{
+    int previous_;
+
+public:
+
+    explicit DeviceBucketScope(const DeviceBucket b)
+    :
+        previous_(DeviceAllocationStats::currentBucket())
+    {
+        DeviceAllocationStats::currentBucket() = int(b);
+    }
+
+    DeviceBucketScope(const DeviceBucketScope&) = delete;
+    DeviceBucketScope& operator=(const DeviceBucketScope&) = delete;
+
+    ~DeviceBucketScope()
+    {
+        DeviceAllocationStats::currentBucket() = previous_;
+    }
+};
+
+
 template<class T>
 class DeviceBuffer
 {
     T* ptr_ = nullptr;
     std::size_t size_ = 0;
+    int bucket_ = 0;
 
 public:
 
@@ -49,7 +113,8 @@ public:
     DeviceBuffer(DeviceBuffer&& other) noexcept
     :
         ptr_(std::exchange(other.ptr_, nullptr)),
-        size_(std::exchange(other.size_, 0))
+        size_(std::exchange(other.size_, 0)),
+        bucket_(other.bucket_)
     {}
 
     DeviceBuffer& operator=(DeviceBuffer&& other) noexcept
@@ -59,6 +124,7 @@ public:
             release();
             ptr_ = std::exchange(other.ptr_, nullptr);
             size_ = std::exchange(other.size_, 0);
+            bucket_ = other.bucket_;
         }
         return *this;
     }
@@ -80,7 +146,9 @@ public:
         {
             GPUFV_CUDA_CHECK(cudaMalloc(&ptr_, n*sizeof(T)));
             size_ = n;
+            bucket_ = DeviceAllocationStats::currentBucket();
             DeviceAllocationStats::bytes() += bytes();
+            DeviceAllocationStats::bucketBytes(bucket_) += bytes();
             DeviceAllocationStats::count()++;
         }
     }
@@ -91,6 +159,7 @@ public:
         {
             cudaFree(ptr_);
             DeviceAllocationStats::bytes() -= bytes();
+            DeviceAllocationStats::bucketBytes(bucket_) -= bytes();
             ptr_ = nullptr;
             size_ = 0;
         }

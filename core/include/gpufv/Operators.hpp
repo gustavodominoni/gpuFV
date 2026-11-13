@@ -622,6 +622,16 @@ struct VolumeFractionStats
     scalar weightedAverage = 0;
     scalar min = 0;
     scalar max = 0;
+    //- sum(alpha*V) and sum(V), the terms of weightedAverage
+    scalar volume = 0;
+    scalar meshVolume = 0;
+};
+
+//- Engine::patchSums: the running sums per patch, in the mesh's patch order
+struct PatchSums
+{
+    std::vector<std::string> names;
+    std::vector<scalar> sums;
 };
 
 //- fluidSolver::continuityErrors (without the cumulative sum)

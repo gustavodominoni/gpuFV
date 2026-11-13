@@ -715,6 +715,7 @@ void structuredCoefficients
 
 StructuredMg::StructuredMg(const label n[3])
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::multigrid);
     label nx = n[0], ny = n[1], nz = n[2];
     for (;;)
     {
@@ -801,6 +802,7 @@ StructuredMg::~StructuredMg()
 
 void StructuredMg::update(const LduSystem& A, cudaStream_t stream)
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::multigrid);
     symmetric_ = A.lower == A.upper;
 
     Level& F = levels_[0];

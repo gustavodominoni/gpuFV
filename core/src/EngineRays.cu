@@ -386,6 +386,7 @@ __device__ inline RayOut traceRay
 
 void EngineImpl::setRayGrid(const RayGridView& g)
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::rays);
     requireMesh("setRayGrid");
     GPUFV_CUDA_CHECK(cudaSetDevice(device_));
 
@@ -431,6 +432,7 @@ void EngineImpl::setRayGrid(const RayGridView& g)
 
 BeamRayTraceResult EngineImpl::beamRayTrace(const BeamRayTraceCall& call)
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::rays);
     requireMesh("beamRayTrace");
     GPUFV_CUDA_CHECK(cudaSetDevice(device_));
     const char* what = "beamRayTrace";
