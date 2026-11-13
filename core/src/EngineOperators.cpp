@@ -754,6 +754,8 @@ int EngineImpl::fvc(const FvcCall& call)
 
             if (!reconstructInvValid_)
             {
+                // (derived geometry: counted with the mesh)
+                const DeviceBucketScope bucketScope(DeviceBucket::mesh);
                 reconstructInv_.resize(std::size_t(9)*m.nCells);
                 reconstructSfHat_.resize
                 (

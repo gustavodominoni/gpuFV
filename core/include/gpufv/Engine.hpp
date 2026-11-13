@@ -67,8 +67,8 @@ struct MemoryInfo
     std::size_t allocationCount = 0;
 
     //- allocatedBytes by what the buffers are for (name, bytes): mesh,
-    //  fields, boundaryConditions, matrices, multigrid, rays and other (the
-    //  rest: solver and scratch arrays, reductions, sorting)
+    //  fields, boundaryConditions, matrices, multigrid, rays, scratch (the
+    //  operators' reusable work arrays) and other (the rest)
     std::vector<std::pair<std::string, std::size_t>> buckets;
 };
 

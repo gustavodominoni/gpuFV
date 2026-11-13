@@ -13,7 +13,10 @@
 #   - phi: each patch's sum = deltaT * sum of the start time's phi on that
 #     patch (the written file) within 1e-6: the patch ranges and the sign
 #     (positive = out of the domain). A patch whose phi is zero in the
-#     engine's first step is reported only;
+#     engine's first step is reported only (seen 2026-11-13: atmosphere
+#     sums to exactly 0 in the run's first step although the written start
+#     phi there is 4e-23 m3 per step and alphaPhi1 there is not zero; the
+#     other patches match to 7 digits. Open question for the solver owner);
 #   - engine_fields.json: device_bytes_by_bucket sums to
 #     device_bytes_allocated, with mesh, fields and matrices > 0.
 # About 1-2 min.

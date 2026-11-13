@@ -134,6 +134,7 @@ public:
     //- A buffer of at least n scalars
     Handle acquire(const std::size_t n)
     {
+        const DeviceBucketScope bucketScope(DeviceBucket::scratch);
         Slot* best = nullptr;
         for (const std::unique_ptr<Slot>& s : slots_)
         {

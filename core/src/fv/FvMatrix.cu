@@ -59,6 +59,7 @@ void copyBuffer
     cudaStream_t stream
 )
 {
+    const DeviceBucketScope bucketScope(DeviceBucket::matrices);
     dst.resize(src.size());
     copyDevice(dst.data(), src.data(), src.size(), stream);
 }

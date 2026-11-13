@@ -22,6 +22,7 @@ enum class DeviceBucket : int
     matrices,
     multigrid,
     rays,
+    scratch,
     count
 };
 
@@ -30,7 +31,7 @@ inline const char* deviceBucketName(const int b)
     static const char* const names[] =
     {
         "other", "mesh", "fields", "boundaryConditions", "matrices",
-        "multigrid", "rays"
+        "multigrid", "rays", "scratch"
     };
     return (b >= 0 && b < int(DeviceBucket::count)) ? names[b] : "?";
 }
