@@ -77,8 +77,10 @@ export LD_LIBRARY_PATH="$snap/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"
 cd "$case_dir"
 {{
     echo "start $(date '+%F %T'), latest time $(ls -d [0-9]* 2>/dev/null | sort -g | tail -1), binaries $(cat "$snap/commit.txt")"
-{env_echo}    nvidia-smi --query-gpu=clocks.sm,clocks.mem,power.draw,temperature.gpu,pstate --format=csv,noheader 2>/dev/null
-}} >> {launcher_log}
+{env_echo}}} >> {launcher_log}
+# GPU state at the start, in the background: under WSL nvidia-smi can hang in the driver, and the run must not wait
+( nvidia-smi --query-gpu=clocks.sm,clocks.mem,power.draw,temperature.gpu,pstate --format=csv,noheader \
+    >> {launcher_log} 2>/dev/null & )
 "$snap/bin/{exe}" {run_args} >> {log} 2>&1
 rc=$?
 echo "exit $rc $(date '+%F %T'), latest time $(ls -d [0-9]* 2>/dev/null | sort -g | tail -1)" >> {launcher_log}

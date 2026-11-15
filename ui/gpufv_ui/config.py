@@ -21,7 +21,7 @@ RUNTIME_DIR = UI_DIR / ".runtime"
 # Fallbacks for a missing or partial config.toml. Lists of settings/presets
 # are not duplicated here: without them the editor only shows raw files.
 DEFAULTS: dict[str, Any] = {
-    "server": {"host": "127.0.0.1", "port": 8765, "refresh_seconds": 3.0, "gpu_poll_seconds": 5.0},
+    "server": {"host": "127.0.0.1", "port": 8765, "refresh_seconds": 3.0, "gpu_poll_seconds": 15.0},
     "gpufv": {
         "root": "~/gpuFV",
         "env_script": "~/gpuFV/etc/env.sh",

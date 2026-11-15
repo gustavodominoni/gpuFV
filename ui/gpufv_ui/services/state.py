@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ..adapter import active_window as aw
 from ..adapter import cases as cs
-from ..adapter.gpu import GpuSample, query_gpu
+from ..adapter.gpu import GpuSample, poll_period, query_gpu
 from ..adapter.launcher import ActionResult, aw_stop_tick
 from ..adapter.logparse import LogPatterns
 from ..adapter.processes import SolverProcess, process_from_record, processes_by_case
@@ -207,9 +207,15 @@ class AppState:
                     self.message("info", f"{p.name}: {res.message}")
 
     # -- background loops -----------------------------------------------------------
+    def gpu_period(self) -> float:
+        """Seconds between nvidia-smi samples; <= 0: no polling."""
+        return poll_period(float(self.cfg.get("server.gpu_poll_seconds", 15.0)))
+
     async def run_loops(self) -> None:
         refresh = float(self.cfg.get("server.refresh_seconds", 3.0))
-        gpu_every = float(self.cfg.get("server.gpu_poll_seconds", 5.0))
+        # nvidia-smi: <= 0 = off (GPUFV_UI_GPU_POLL overrides); a call returns within its deadline even when
+        # nvidia-smi hangs in the driver, and none starts while an earlier one has not returned (adapter/gpu.py)
+        gpu_every = self.gpu_period()
         queue_every = float(self.cfg.get("launch.queue_poll_seconds", 15.0))
         cooling_every = float(self.cfg.get("cooling.poll_seconds", 20.0))
         await asyncio.to_thread(self.refresh_git)
@@ -221,7 +227,7 @@ class AppState:
                 if self.clients > 0:
                     await asyncio.to_thread(self.refresh_procs)
                     await asyncio.to_thread(self.monitors.poll_active)
-                    if t0 - last_gpu >= gpu_every:
+                    if gpu_every > 0 and t0 - last_gpu >= gpu_every:
                         last_gpu = t0
                         self.gpu.append(await asyncio.to_thread(query_gpu))
                 if t0 - last_cases >= (30.0 if self.clients > 0 else 120.0):
@@ -261,7 +267,9 @@ class AppState:
         out.append(("gpuFV git commit", "ok" if self.git_commit not in ("", "unknown") else "warn",
                     self.git_commit or "unknown"))
         g = self.gpu[-1] if self.gpu else None
-        if g is None:
+        if self.gpu_period() <= 0:
+            out.append(("GPU", "ok", "nvidia-smi polling is off (GPUFV_UI_GPU_POLL / server.gpu_poll_seconds)"))
+        elif g is None:
             out.append(("GPU", "warn", "no nvidia-smi sample yet"))
         elif g.ok:
             out.append(("GPU", "ok", f"{g.name}, driver {g.driver}"))

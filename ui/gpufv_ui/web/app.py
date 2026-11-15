@@ -79,9 +79,10 @@ async def index(view: str | None = None, case: str | None = None, theme: str | N
         mon = ctx.monitor()
         if mon is not None and mon.last_poll == 0:
             await run.io_bound(mon.poll)
-    if not state.gpu:
-        from ..adapter.gpu import query_gpu
-        state.gpu.append(await run.io_bound(query_gpu))
+    if not state.gpu and state.gpu_period() > 0:
+        from ..adapter.gpu import busy, query_gpu
+        if not busy():                       # never a second nvidia-smi call beside one in flight
+            state.gpu.append(await run.io_bound(query_gpu, 3.0))
     shell = Shell(ctx, dark)
     shell.set_case(ctx.case)
 

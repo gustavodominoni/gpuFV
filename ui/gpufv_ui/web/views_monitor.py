@@ -603,7 +603,10 @@ def gpu(ctx: Ctx) -> None:
 
     def update() -> None:
         g = samples[-1] if samples else None
-        if g is None:
+        if ctx.state.gpu_period() <= 0:
+            head.content = ('<div class="gf-banner">nvidia-smi polling is off (GPUFV_UI_GPU_POLL=0 or '
+                            'server.gpu_poll_seconds = 0).</div>')
+        elif g is None:
             head.content = '<div class="gf-banner">Waiting for the first nvidia-smi sample...</div>'
         elif not g.ok:
             head.content = f'<div class="gf-banner crit">nvidia-smi: {esc(g.error)}</div>'

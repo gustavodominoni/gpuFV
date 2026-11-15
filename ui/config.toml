@@ -13,7 +13,8 @@
 host = "127.0.0.1"          # never change to 0.0.0.0: the UI has no authentication
 port = 8765                 # run_ui.sh picks the next free port if this one is taken
 refresh_seconds = 3.0       # dashboard and console refresh period
-gpu_poll_seconds = 5.0      # nvidia-smi period (only while a browser is connected)
+gpu_poll_seconds = 15.0     # nvidia-smi period (only while a browser is connected); 0: off. GPUFV_UI_GPU_POLL in
+                            # the environment overrides it (e.g. 0 on a WSL machine whose nvidia-smi hangs)
 
 [gpufv]
 root = "~/gpuFV"
