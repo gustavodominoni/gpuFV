@@ -16,10 +16,14 @@ domain-end patch, frontAndBack). Exact for single-block blockMesh cases (cells a
 import os, re, shutil, sys
 
 LIST_RE = re.compile(r"nonuniform\s+List<(\w+)>\s*(\d+)\s*\(")
+# OpenFOAM's ASCII writer puts a list whose values are all equal as 'N{value}' (e.g. Tmax on the side walls before
+# the heat reaches them): expanded on reading into the full form, so it is resized like any other list
+COMPACT_RE = re.compile(r"(nonuniform\s+List<\w+>\s*)(\d+)\s*\{\s*([^{}]*?)\s*\}")
 
 
 def read(path):
-    return open(path).read()
+    return COMPACT_RE.sub(lambda m: f"{m.group(1)}\n{m.group(2)}\n(\n" + "\n".join([m.group(3)] * int(m.group(2)))
+                          + "\n)", open(path).read())
 
 
 def split_list(txt, start):

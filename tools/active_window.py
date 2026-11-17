@@ -13,15 +13,16 @@ Single-block blockMesh cases with the beam moving to +z (HS_velocity > 0) only.
 Work files: <case>/activeWindow/ (src: the full case's start time in ASCII; w<n>: the window cases). Writes go to
 <case>/<time> in the case's own writeFormat.
 """
-import argparse, glob, math, os, re, shutil, subprocess, sys, time
+import argparse, glob, math, os, re, shlex, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENV = os.path.expanduser("~/gpuFV/etc/env.sh")
+Q = shlex.quote  # every path that goes into a bash command: case names may hold ( ) spaces & ; ' ...
 
 
 def sh(cmd, cwd, log=None):
     with open(log, "a") if log else open(os.devnull, "w") as f:
-        r = subprocess.run(["bash", "-c", f"source {ENV} >/dev/null 2>&1; {cmd}"], cwd=cwd, stdout=f, stderr=subprocess.STDOUT)
+        r = subprocess.run(["bash", "-c", f"source {Q(ENV)} >/dev/null 2>&1; {cmd}"], cwd=cwd, stdout=f, stderr=subprocess.STDOUT)
     if r.returncode:
         raise SystemExit(f"failed ({r.returncode}): {cmd} in {cwd}" + (f" (see {log})" if log else ""))
 
@@ -129,6 +130,9 @@ def main():
     a = ap.parse_args()
     ENV = a.env
     F = os.path.abspath(a.case)
+    if re.search(r"""[\s'"]""", F):
+        raise SystemExit(f"case path {F!r} has a space or a quote: OpenFOAM cannot use it (fileName::stripInvalid); "
+                         "rename the folder")
     W = f"{F}/activeWindow"
     os.makedirs(W, exist_ok=True)
     log = f"{W}/log.activeWindow"
@@ -150,12 +154,13 @@ def main():
     global RUN
     snap = f"{F}/gpufv-binaries"
     if not a.dry_run and not os.access(f"{snap}/bin/gpuFVRun", os.X_OK):
-        sh(f'mkdir -p {snap}/bin {snap}/lib && cp -a "$GPUFV_APPBIN/gpuFVRun" {snap}/bin/ && cp -a "$GPUFV_LIBBIN/." '
-           f'{snap}/lib/ && git -C "$GPUFV_ROOT" log -1 --format="%h %s" > {snap}/commit.txt', F)
+        qs = Q(snap)
+        sh(f'mkdir -p {qs}/bin {qs}/lib && cp -a "$GPUFV_APPBIN/gpuFVRun" {qs}/bin/ && cp -a "$GPUFV_LIBBIN/." '
+           f'{qs}/lib/ && git -C "$GPUFV_ROOT" log -1 --format="%h %s" > {qs}/commit.txt', F)
         say0(f"binaries snapshot {snap}: {open(f'{snap}/commit.txt').read().strip()}")
     # -writeAtEnd: a run whose endTime is off the write times writes its last step (gpuFV from 2026-11-12;
     # older snapshots accept the flag and write only at a step limit)
-    RUN = (f'LD_LIBRARY_PATH="{snap}/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}" {snap}/bin/gpuFVRun '
+    RUN = (f'LD_LIBRARY_PATH={Q(snap + "/lib")}"${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}" {Q(snap + "/bin/gpuFVRun")} '
            f'-case . -solver beamWeldFoam -writeAtEnd')
     nzF = int(re.search(r"\(\s*\d+\s+\d+\s+(\d+)\s*\)\s*simpleGrading", open(f"{F}/system/blockMeshDict").read()).group(1))
     fmt = entry(open(f"{F}/system/controlDict").read(), "writeFormat") or "binary"
@@ -165,9 +170,11 @@ def main():
         values): all now (sync), or the latest now (the next segment starts from it) and the others in the
         background while the next segment runs."""
         def back(wt):
-            return (f"python3 -I {HERE}/window_grow.py {wc} {wt} {src} {t} {nzF} {F} {wc}/C >> {log} 2>&1"
-                    + (f" && (cd {F} && foamFormatConvert -time {wt} > {W}/log.convertBack 2>&1)" if fmt != "ascii" else "")
-                    + f" && rm -rf {wc}/{wt}")
+            return (f"python3 -I {Q(HERE + '/window_grow.py')} {Q(wc)} {wt} {Q(src)} {t} {nzF} {Q(F)} {Q(wc + '/C')} "
+                    f">> {Q(log)} 2>&1"
+                    + (f" && (cd {Q(F)} && foamFormatConvert -time {wt} > {Q(W + '/log.convertBack')} 2>&1)"
+                       if fmt != "ascii" else "")
+                    + f" && rm -rf {Q(wc + '/' + wt)}")
         if sync:
             for wt in wts:
                 sh(back(wt), W)
@@ -177,8 +184,9 @@ def main():
         sh(back(wts[-1]), W)
         rest = " && ".join(back(wt) for wt in wts[:-1])
         bg = f"{W}/grow_{t}.sh"
-        open(bg, "w").write(f"source {ENV} >/dev/null 2>&1\n" + (rest + " && " if rest else "")
-                            + f"rm -rf {src} && echo '{os.path.basename(wc)}: all {len(wts)} writes grown' >> {log}\n")
+        msg = f"{os.path.basename(wc)}: all {len(wts)} writes grown"
+        open(bg, "w").write(f"source {Q(ENV)} >/dev/null 2>&1\n" + (rest + " && " if rest else "")
+                            + f"rm -rf {Q(src)} && echo {Q(msg)} >> {Q(log)}\n")
         subprocess.Popen(["nice", "-n", "10", "bash", bg], cwd=W, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
         say0(f"{os.path.basename(wc)}: latest write {wts[-1]} grown to {F}; {len(wts) - 1} more in the background")
@@ -208,7 +216,7 @@ def main():
     if not a.dry_run:
         latest = float(times(F)[-1])
         todo = []
-        for wc in sorted(glob.glob(f"{W}/w_*"), key=lambda p: float(p.rsplit("w_", 1)[1])):
+        for wc in sorted(glob.glob(glob.escape(W) + "/w_*"), key=lambda p: float(p.rsplit("w_", 1)[1])):
             t0w = wc.rsplit("w_", 1)[1]
             left = [wt for wt in times(wc) if float(wt) > max(float(t0w), latest)]
             if left and os.path.isdir(f"{W}/src_{t0w}"):
@@ -320,16 +328,17 @@ def main():
         shutil.copytree(f"{F}/{t}", f"{src}/{t}")
         set_entries(f"{src}/system/controlDict", writeFormat="ascii")
         sh(f"foamFormatConvert -time {t} > log.convert 2>&1 && postProcess -func writeCellCentres -time {t} > log.cc 2>&1", src)
-        for c in glob.glob(f"{src}/{t}/C*"):
+        for c in glob.glob(glob.escape(f"{src}/{t}") + "/C*"):
             shutil.move(c, f"{src}/{os.path.basename(c)}")
         # the window case
         wc = f"{W}/w_{t}"
         shutil.rmtree(wc, ignore_errors=True)
-        sh(f"python3 -I {HERE}/window_grow.py {src} {t} {src} {t} {nw} {wc} {src}/C >> {log} 2>&1", W)
+        sh(f"python3 -I {Q(HERE + '/window_grow.py')} {Q(src)} {t} {Q(src)} {t} {nw} {Q(wc)} {Q(src + '/C')} "
+           f">> {Q(log)} 2>&1", W)
         set_entries(f"{wc}/system/controlDict", startFrom="latestTime", endTime=f"{t_seg:.10g}", writeFormat="ascii")
         sh("blockMesh > log.blockMesh 2>&1", wc)
         sh(f"postProcess -func writeCellCentres -time {t} > log.cc 2>&1", wc)
-        for c in glob.glob(f"{wc}/{t}/C*"):
+        for c in glob.glob(glob.escape(f"{wc}/{t}") + "/C*"):
             shutil.move(c, f"{wc}/{os.path.basename(c)}")
         open(f"{W}/current", "w").write(wc + "\n")
         t0 = time.time()
