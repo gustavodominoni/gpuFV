@@ -347,8 +347,43 @@ void main() {
       this.ov.style.cssText = "position:absolute;inset:0;pointer-events:none;overflow:hidden";
       if (canvas.parentElement) canvas.parentElement.appendChild(this.ov);
       this.mouse();
-      new ResizeObserver(() => this.draw()).observe(canvas);
-      new MutationObserver(() => this.draw()).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+      this.ro = new ResizeObserver(() => this.draw());
+      this.ro.observe(canvas);
+      // (the observer on <body> keeps this viewer reachable: dispose() disconnects it, else every visit to the view
+      // leaked a WebGL context with its volume textures until the page was reloaded)
+      this.mo = new MutationObserver(() => this.draw());
+      this.mo.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+      canvas.addEventListener("webglcontextlost", e => {
+        e.preventDefault();
+        this.lost = true;
+        if (this.player) this.player.pause();
+        const m = document.createElement("div");
+        m.style.cssText = "position:absolute;left:12px;top:12px;right:12px;padding:8px 10px;border-radius:6px;" +
+          "background:rgba(180,40,40,.9);color:#fff;font:12px sans-serif;pointer-events:none";
+        m.textContent = "The browser dropped this 3-D view's GPU context (GPU memory or a GPU reset). " +
+          "Open the 3-D view again to reload the volume.";
+        this.ov.appendChild(m);
+      });
+    }
+    dispose() {
+      // free the GPU side and every reference that keeps this viewer alive (its canvas has left the page)
+      if (this.dead) return;
+      this.dead = true;
+      if (this.player) { this.player.pause(); this.player.buf = null; this.player = null; }
+      if (this.anim) cancelAnimationFrame(this.anim);
+      this.anim = null;
+      if (this.ro) this.ro.disconnect();
+      if (this.mo) this.mo.disconnect();
+      const gl = this.gl;
+      if (gl && !gl.isContextLost()) {
+        for (const t of [...Object.values(this.tex), this.ptex]) if (t) gl.deleteTexture(t);
+        for (const b of [this.sbuf, this.quad, this.lbuf, this.rbuf, this.pbuf, this.slbuf]) if (b) gl.deleteBuffer(b);
+        for (const p of [this.prog, this.lprog, this.sprog]) if (p) gl.deleteProgram(p);
+        const ext = gl.getExtension("WEBGL_lose_context");
+        if (ext) ext.loseContext();
+      }
+      this.tex = {}; this.ptex = null;
+      if (this.ov) this.ov.remove();
     }
     program(vs, fs) {
       const gl = this.gl, p = gl.createProgram();
@@ -590,11 +625,12 @@ void main() {
         this.draw(); }, { passive: false });
     }
     draw() {
-      if (this.dirty) return;
+      if (this.dirty || this.dead || this.lost) return;
       this.dirty = true;
       requestAnimationFrame(() => { this.dirty = false; this.render(); });
     }
     render(animating) {
+      if (this.dead || this.lost) return;
       const gl = this.gl, cv = this.cv, dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const w = Math.max(1, Math.round(cv.clientWidth * dpr)), h = Math.max(1, Math.round(cv.clientHeight * dpr));
       if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
@@ -1105,10 +1141,21 @@ void main() {
   }
 
   const viewers = {};
+  function sweep() {
+    // viewers whose canvas has left the page (the view was closed or drawn again: each drawing has a new canvas id)
+    for (const [id, v] of Object.entries(viewers)) {
+      if (!document.body.contains(v.cv)) { v.dispose(); delete viewers[id]; }
+    }
+  }
+  setInterval(sweep, 5000);           // also when the 3-D view is left for another view (no get() then)
   function get(id) {
     const cv = document.getElementById(id);
     if (!cv) throw new Error("no canvas " + id);
-    if (!viewers[id] || viewers[id].cv !== cv) viewers[id] = new Viewer(cv);
+    if (!viewers[id] || viewers[id].cv !== cv) {
+      sweep();
+      if (viewers[id]) viewers[id].dispose();
+      viewers[id] = new Viewer(cv);
+    }
     return viewers[id];
   }
   window.gfVolume = {
@@ -1161,7 +1208,14 @@ void main() {
     preset(id, name) { get(id).preset(name); return true; },
     png(id, name) { get(id).png(name); return true; },
     ok() {
-      try { return !!document.createElement("canvas").getContext("webgl2"); } catch (e) { return false; }
+      // a throw-away context: released at once (it would count against the browser's limit of live contexts)
+      try {
+        const gl = document.createElement("canvas").getContext("webgl2");
+        const ext = gl && gl.getExtension("WEBGL_lose_context");
+        if (ext) ext.loseContext();
+        return !!gl;
+      } catch (e) { return false; }
     },
+    count() { sweep(); return Object.keys(viewers).length; },     // for checks: the live viewers
   };
 })();
