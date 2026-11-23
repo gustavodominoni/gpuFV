@@ -524,6 +524,32 @@ struct BeamMomentumCall
     scalar TvapLowB = 0;      //!< TvapB - TSmooth/2.0
     scalar TvapB = 0;
     scalar LMB = 0;           //!< LatentHeatVapB*MmB
+
+    //- gpuFV (2026-11-23): a temperature-dependent dsigmadT per metal, the
+    //  Sahoo, DebRoy & McNallan (1988) relation for a surface-active solute
+    //  (Metall. Trans. B 19B 483, eq. [6]), off by default. With it, a
+    //  metal's dsigmadT above (dsigmadT for metal A; dsigmadT +
+    //  dsigmadTDiff for metal B) is replaced in each cell by, with
+    //  Tc = max(T, Tmin) and Ka = k1a*exp(mdHR/Tc),
+    //    s(T) = ((-A) - (RGs*log1p(Ka))) - ((GsdH*Ka)/((1 + Ka)*Tc))
+    //  and the blend is sA + (cS*(sB - sA)). Without either model the
+    //  expressions above are unchanged, bit for bit. When a model is on and
+    //  dsigmadTField is set, the coefficient used is also stored there
+    //  (vol scalar; the blend where blendedMarangoni)
+    struct SahooCoeffs
+    {
+        scalar A = 0;      //!< -dsigmadT of the pure metal [N/m/K]
+        scalar RGs = 0;    //!< R*GammaS [N/m/K]
+        scalar GsdH = 0;   //!< GammaS*dH [N/m]
+        scalar k1a = 0;    //!< k1*activity
+        scalar mdHR = 0;   //!< -dH/R [K]
+        scalar Tmin = 0;   //!< lower clamp of T [K]
+    };
+    bool sahooA = false;
+    bool sahooB = false;  //!< needs blendedMarangoni
+    SahooCoeffs coeffsA;
+    SahooCoeffs coeffsB;
+    const char* dsigmadTField = nullptr;
 };
 
 //- beamWeldFoam's epsilon update at the end of an epsilon-corrector

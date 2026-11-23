@@ -58,6 +58,123 @@ class beamWeldFoamSolver
     const scalar R_ = 8.314;
     const scalar TSmooth_ = 50;
 
+    //- gpuFV (2026-11-23): the temperature-dependent dsigmadT of Sahoo,
+    //  DebRoy & McNallan (1988, Metall. Trans. B 19B 483, eq. [6]) for a
+    //  surface-active solute, off by default. phaseProperties
+    //      dsigmadTModel   constant;   // (default) dsigmadT, unchanged
+    //      dsigmadTModel   sahoo;      // dsigmadT ignored, instead:
+    //      sahooCoeffs
+    //      {
+    //          A        4.3e-4;    // -dsigmadT of the pure metal [N/m/K]
+    //          GammaS   1.3e-5;    // surface excess at saturation [mol/m2]
+    //          k1       3.18e-3;   // entropy factor [-]
+    //          dH       -1.662e5;  // heat of adsorption [J/mol]
+    //          activity 0.010;     // solute activity = wt% (coefficient 1)
+    //          Tmin     1700;      // optional lower clamp of T, default Tsolidus
+    //      }
+    //  (Fe-S values of the paper's Tables II and III.) Metal B's in
+    //  physicalProperties.metalB: dsigmadTModel defaults to metal A's, each
+    //  sahooCoeffs entry to metal A's (Tmin to metal B's Tsolidus).
+    struct sahooInput
+    {
+        scalar A = 0, GammaS = 0, k1 = 0, dH = 0, activity = 0, Tmin = 0;
+    };
+    bool sahooA_ = false, sahooB_ = false;
+    sahooInput sahooInA_, sahooInB_;
+
+    static sahooInput readSahoo
+    (
+        const dictionary& d,
+        const sahooInput* fallback,
+        const scalar Tsolidus
+    )
+    {
+        auto get = [&](const char* key, const scalar fb) -> scalar
+        {
+            if (fallback)
+            {
+                return d.lookupOrDefault<scalar>(key, fb);
+            }
+            return d.lookup<scalar>(key);
+        };
+        sahooInput s;
+        const sahooInput f = fallback ? *fallback : sahooInput();
+        s.A = get("A", f.A);
+        s.GammaS = get("GammaS", f.GammaS);
+        s.k1 = get("k1", f.k1);
+        s.dH = get("dH", f.dH);
+        s.activity = get("activity", f.activity);
+        s.Tmin = d.lookupOrDefault<scalar>("Tmin", Tsolidus);
+        if
+        (
+            !(s.Tmin > 0) || !(s.GammaS >= 0) || !(s.k1 >= 0)
+         || !(s.activity >= 0) || !((-s.dH/8.314)/s.Tmin < 700)
+        )
+        {
+            FatalIOErrorInFunction(d)
+                << "gpuFV: sahooCoeffs needs Tmin > 0, GammaS, k1, activity "
+                << ">= 0 and -dH/(R*Tmin) < 700 (exp overflow)"
+                << exit(FatalIOError);
+        }
+        return s;
+    }
+
+    static gpufv::BeamMomentumCall::SahooCoeffs sahooCoeffs(const sahooInput& s)
+    {
+        const scalar Rg = 8.314;
+        gpufv::BeamMomentumCall::SahooCoeffs c;
+        c.A = s.A;
+        c.RGs = Rg*s.GammaS;
+        c.GsdH = s.GammaS*s.dH;
+        c.k1a = s.k1*s.activity;
+        c.mdHR = -s.dH/Rg;
+        c.Tmin = s.Tmin;
+        return c;
+    }
+
+    //- The kernel's expression on the host (for the startup report)
+    static scalar sahooValue(const gpufv::BeamMomentumCall::SahooCoeffs& c, const scalar T)
+    {
+        const scalar Tc = (T < c.Tmin) ? c.Tmin : T;
+        const scalar Ka = c.k1a*std::exp(c.mdHR/Tc);
+        return ((-c.A) - (c.RGs*std::log1p(Ka))) - ((c.GsdH*Ka)/((1.0 + Ka)*Tc));
+    }
+
+    static void reportSahoo(const word& metal, const sahooInput& s)
+    {
+        const auto c = sahooCoeffs(s);
+        Info<< "gpuFV: Marangoni dsigmadT model sahoo (" << metal << "): A "
+            << s.A << ", GammaS " << s.GammaS << ", k1 " << s.k1 << ", dH "
+            << s.dH << ", activity " << s.activity << ", Tmin " << s.Tmin
+            << nl << "    dsigmadT at 1800/2000/2200/2500/3000 K:";
+        for (const scalar T : {1800.0, 2000.0, 2200.0, 2500.0, 3000.0})
+        {
+            Info<< " " << sahooValue(c, T);
+        }
+        // Where it changes sign, scanning from Tmin up to 4000 K by 1 K
+        scalar Tx = -1;
+        bool positive = sahooValue(c, s.Tmin) > 0;
+        for (scalar T = s.Tmin + 1; T <= 4000; T += 1)
+        {
+            if ((sahooValue(c, T) > 0) != positive)
+            {
+                Tx = T;
+                break;
+            }
+        }
+        Info<< nl << "    sign: " << (positive ? "positive" : "negative")
+            << " at Tmin";
+        if (Tx > 0)
+        {
+            Info<< ", changes sign at " << Tx << " K";
+        }
+        else
+        {
+            Info<< ", no sign change up to 4000 K";
+        }
+        Info<< endl;
+    }
+
     // MELTING
     label minTCorr_ = 1, maxTCorr_ = 100;
     scalar epsilonTol_ = 1e-9, epsilonRel_ = 1;
@@ -475,6 +592,21 @@ class beamWeldFoamSolver
         m.TvapLowB = TvapB_ - (TSmooth_/2.0);
         m.TvapB = TvapB_;
         m.LMB = LHVB_*MmB_;
+        // The temperature-dependent dsigmadT (off by default)
+        m.sahooA = sahooA_;
+        m.sahooB = sahooB_ && m.blendedMarangoni;
+        if (sahooA_)
+        {
+            m.coeffsA = sahooCoeffs(sahooInA_);
+        }
+        if (m.sahooB)
+        {
+            m.coeffsB = sahooCoeffs(sahooInB_);
+        }
+        if (sahooA_ || sahooB_)
+        {
+            m.dsigmadTField = "dsigmadT";
+        }
         engine_.beamMomentumSources(m);
 
         if (!solidMarangoni_ || !solidSurfaceTension_)
@@ -1148,6 +1280,25 @@ public:
             )
         );
         dsigmadT_ = pp.lookup<scalar>("dsigmadT");
+        {
+            const word model =
+                pp.lookupOrDefault<word>("dsigmadTModel", "constant");
+            if (model == "sahoo")
+            {
+                sahooA_ = true;
+                sahooInA_ =
+                    readSahoo(pp.subDict("sahooCoeffs"), nullptr, th1_.Tsolidus);
+                Info<< "gpuFV: dsigmadTModel sahoo: phaseProperties dsigmadT "
+                    << dsigmadT_ << " is not used for metal A" << endl;
+                reportSahoo("metal A", sahooInA_);
+            }
+            else if (model != "constant")
+            {
+                FatalIOErrorInFunction(pp)
+                    << "dsigmadTModel " << model << ": constant or sahoo"
+                    << exit(FatalIOError);
+            }
+        }
         p0_ = pp.lookup<scalar>("p0");
         Tvap_ = pp.lookup<scalar>("Tvap");
         Mm_ = pp.lookup<scalar>("Mm");
@@ -1253,6 +1404,12 @@ public:
         vectorOut("gradT", dimTemperature/dimLength);
         vectorOut("Marangoni", dimPressure/dimLength);
         vectorOut("nneps1", dimless);
+        // The coefficient the Marangoni force used (gpuFV, only with the
+        // Sahoo model): written at writes
+        if (sahooA_ || sahooB_)
+        {
+            scalarOut("dsigmadT", dimMass/sqr(dimTime)/dimTemperature);
+        }
     }
 
     word name() const override
