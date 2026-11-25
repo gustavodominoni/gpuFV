@@ -176,6 +176,28 @@ __device__ inline scalar evaporativeHeatFlux
 }
 
 
+//- Sahoo et al. (1988) dsigmadT of one metal (BeamMomentumCall::SahooCoeffs),
+//  every operation rounded: with Tc = max(T, Tmin), Ka = k1a*exp(mdHR/Tc),
+//    ((-A) - (RGs*log1p(Ka))) - ((GsdH*Ka)/((1 + Ka)*Tc))
+//  With k1a = 0 it is exactly -A (log1p(0) = 0, 0/x = 0)
+__device__ inline scalar sahooDsigmadT
+(
+    const BeamMomentumCall::SahooCoeffs& c,
+    const scalar T
+)
+{
+    const scalar Tc = (T < c.Tmin) ? c.Tmin : T;
+    const scalar Ka = __dmul_rn(c.k1a, ::exp(__ddiv_rn(c.mdHR, Tc)));
+    const scalar ads =
+        __ddiv_rn
+        (
+            __dmul_rn(c.GsdH, Ka),
+            __dmul_rn(__dadd_rn(1.0, Ka), Tc)
+        );
+    return __dsub_rn(__dsub_rn(-c.A, __dmul_rn(c.RGs, ::log1p(Ka))), ads);
+}
+
+
 //- d(evaporative flux)/dT of one metal (thermophysicalPredictor.C:167-170):
 //  (Qv*((LM/(R*(T*T))) - (0.5/T))) + ((((w*pos(r))*pos(1 - r))*QvFull)/TSmooth)
 //  as two terms, w the metal's mole fraction
@@ -870,6 +892,22 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
     const bool coldSkip =
         coldSkippable(0, 1, k.R, k.Tvap, k.TSmooth, k.LM);
 
+    // The temperature-dependent dsigmadT (gpuFV 2026-11-23, off by
+    // default) and the optional field of the coefficient used
+    const bool sahoo = k.sahooA || k.sahooB;
+    if (k.sahooB && !k.blendedMarangoni)
+    {
+        throw Error
+        (
+            ErrorCode::invalidArgument,
+            std::string(what) + ": metal B's Sahoo dsigmadT needs blendedMarangoni"
+        );
+    }
+    Field* dsdT =
+        (sahoo && k.dsigmadTField)
+      ? &field(resultField(k.dsigmadTField, FieldKind::volScalar, in))
+      : nullptr;
+
     // Metal B's inputs (each flag off by default)
     if (k.solutal && !k.blendedMarangoni)
     {
@@ -945,6 +983,7 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
         const scalar* cs = cS ? in1(*cS) : nullptr;
         const scalar* gcs = gcS ? in1(*gcS) : nullptr;
         const scalar* xb = xBf ? in1(*xBf) : nullptr;
+        scalar* ds = dsdT ? out(*dsdT) : nullptr;
         parallelFor
         (
             n,
@@ -1011,8 +1050,27 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
                     // Metal B: gs = (dsigmadT + cS*dsigmadTDiff)*gradT
                     // [+ sigmaDiff*grad(cS)], Marangoni = (gs - nHatM*(nHatM
                     // & gs))*mag
-                    const scalar sm =
-                        __dadd_rn(k.dsigmadT, __dmul_rn(cs[i], k.dsigmadTDiff));
+                    scalar sm;
+                    if (sahoo)
+                    {
+                        // sA + (cS*(sB - sA)), each metal's coefficient
+                        // from its model
+                        const scalar sA =
+                            k.sahooA ? sahooDsigmadT(k.coeffsA, t[i]) : k.dsigmadT;
+                        const scalar sB =
+                            k.sahooB
+                          ? sahooDsigmadT(k.coeffsB, t[i])
+                          : __dadd_rn(k.dsigmadT, k.dsigmadTDiff);
+                        sm = __dadd_rn(sA, __dmul_rn(cs[i], __dsub_rn(sB, sA)));
+                        if (ds)
+                        {
+                            ds[i] = sm;
+                        }
+                    }
+                    else
+                    {
+                        sm = __dadd_rn(k.dsigmadT, __dmul_rn(cs[i], k.dsigmadTDiff));
+                    }
                     scalar gs[3];
                     for (int j = 0; j < 3; j++)
                     {
@@ -1041,7 +1099,14 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
                 }
                 else
                 {
-                    // Marangoni = (dsigmadT*(gradT - nHatM*(nHatM & gradT)))*mag
+                    // Marangoni = (dsigmadT*(gradT - nHatM*(nHatM & gradT)))*mag,
+                    // dsigmadT from metal A's model
+                    const scalar sA =
+                        k.sahooA ? sahooDsigmadT(k.coeffsA, t[i]) : k.dsigmadT;
+                    if (ds)
+                    {
+                        ds[i] = sA;
+                    }
                     const scalar d =
                         __dadd_rn
                         (
@@ -1052,7 +1117,7 @@ void EngineImpl::beamMomentumSources(const BeamMomentumCall& call)
                     {
                         const scalar tang = __dsub_rn(g[j], __dmul_rn(nh[j], d));
                         ma[std::size_t(j)*n + i] =
-                            __dmul_rn(__dmul_rn(k.dsigmadT, tang), mag);
+                            __dmul_rn(__dmul_rn(sA, tang), mag);
                     }
                 }
 

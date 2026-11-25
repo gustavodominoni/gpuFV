@@ -63,6 +63,58 @@ void beamWeldFoamSolver::readMetalB(const IOdictionary& pp)
     dsigmadTB_ = dict.lookupOrDefault<scalar>("dsigmadT", dsigmadT_);
     metalBdSigmadT_ = dsigmadTB_ != dsigmadT_;
 
+    // The temperature-dependent dsigmadT (gpuFV 2026-11-23): the model
+    // defaults to metal A's, each sahooCoeffs entry to metal A's
+    {
+        const word model =
+            dict.lookupOrDefault<word>
+            (
+                "dsigmadTModel", sahooA_ ? word("sahoo") : word("constant")
+            );
+        if (model == "sahoo")
+        {
+            const dictionary none;
+            sahooInB_ =
+                readSahoo
+                (
+                    dict.isDict("sahooCoeffs") ? dict.subDict("sahooCoeffs") : none,
+                    sahooA_ ? &sahooInA_ : nullptr,
+                    thB_.Tsolidus
+                );
+            const bool sameAsA =
+                sahooA_
+             && sahooInB_.A == sahooInA_.A && sahooInB_.GammaS == sahooInA_.GammaS
+             && sahooInB_.k1 == sahooInA_.k1 && sahooInB_.dH == sahooInA_.dH
+             && sahooInB_.activity == sahooInA_.activity
+             && sahooInB_.Tmin == sahooInA_.Tmin;
+            // The same coefficient as metal A's needs no blend of it (the
+            // momentum call uses metal B's model only when it blends, e.g.
+            // for a different sigma: then sB = sA exactly)
+            sahooB_ = true;
+            metalBdSigmadT_ = !sameAsA;
+            if (dict.found("dsigmadT"))
+            {
+                Info<< "gpuFV: metal B's dsigmadT " << dsigmadTB_
+                    << " is not used (dsigmadTModel sahoo"
+                    << (dict.found("dsigmadTModel") ? "" : ", from metal A")
+                    << "); set dsigmadTModel constant in "
+                    << dict.relativeObjectPath() << " to use it" << endl;
+            }
+            reportSahoo(sameAsA ? "metal B, the same as metal A" : "metal B", sahooInB_);
+        }
+        else if (model == "constant")
+        {
+            // Metal A by Sahoo, metal B constant: always a blend
+            metalBdSigmadT_ = metalBdSigmadT_ || sahooA_;
+        }
+        else
+        {
+            FatalIOErrorInFunction(dict)
+                << "dsigmadTModel " << model << ": constant or sahoo"
+                << exit(FatalIOError);
+        }
+    }
+
     Info<< "    Metal B vapourisation properties "
         << (metalBVapour_ ? "differ from" : "are the same as")
         << " those of metal A" << nl

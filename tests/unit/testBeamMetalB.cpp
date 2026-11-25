@@ -216,6 +216,7 @@ struct Setup
     BoxMesh m{4, 3, 2};
     decltype(Engine::create()) e = Engine::create();
     HostField T, eps, Ts, Tl, L, rho, mga, xB, xB0, xB1, epsAvg, gA, gT, cS, gcS;
+    HostField Tw;  //!< weld-pool temperatures for the Sahoo dsigmadT
 
     Setup()
     {
@@ -251,9 +252,18 @@ struct Setup
         fill(gA, -1000, 1000);
         fill(gT, -1e6, 1e6);
         fill(gcS, -1000, 1000);
+        // Below the clamp (1700 K), the published table's temperatures, the rest random
+        Tw = s("Tw");
+        fill(Tw, 1500, 3300);
+        Tw.internal[0] = 1500;
+        Tw.internal[1] = 1800;
+        Tw.internal[2] = 2000;
+        Tw.internal[3] = 2200;
+        Tw.internal[4] = 2500;
+        Tw.internal[5] = 3000;
         for (HostField* f :
             {&T, &eps, &Ts, &Tl, &L, &rho, &mga, &xB, &xB0, &xB1, &epsAvg,
-             &cS, &gA, &gT, &gcS})
+             &cS, &gA, &gT, &gcS, &Tw})
         {
             e->addField(f->view());
         }
@@ -423,4 +433,185 @@ TEST_CASE("metal-B Marangoni and recoil pressure match the PR's expressions")
     bad.solutal = true;
     bad.gradSurfaceFraction = "gcS";
     CHECK_THROWS(s.e->beamMomentumSources(bad));
+}
+
+
+namespace
+{
+
+//- Sahoo et al. (1988) Fe-S coefficients (Table II/III), SI per mole
+BeamMomentumCall::SahooCoeffs sahooFeS(const double A, const double activity)
+{
+    const double Rg = 8.314, GammaS = 1.3e-5, k1 = 3.18e-3, dH = -1.662e5;
+    BeamMomentumCall::SahooCoeffs c;
+    c.A = A;
+    c.RGs = Rg*GammaS;
+    c.GsdH = GammaS*dH;
+    c.k1a = k1*activity;
+    c.mdHR = -dH/Rg;
+    c.Tmin = 1700;
+    return c;
+}
+
+//- The kernel's expression, every operation rounded on its own
+double sahooRef(const BeamMomentumCall::SahooCoeffs& c, const double T)
+{
+    const double Tc = (T < c.Tmin) ? c.Tmin : T;
+    const double Ka = c.k1a*std::exp(c.mdHR/Tc);
+    return ((-c.A) - (c.RGs*std::log1p(Ka))) - ((c.GsdH*Ka)/((1.0 + Ka)*Tc));
+}
+
+//- Single-metal Marangoni of one element with coefficient s
+void marangoniRef(const double* a, const double* g, const double deltaN, const double s, double* Ma)
+{
+    const double mag = std::sqrt(((a[0]*a[0]) + (a[1]*a[1])) + (a[2]*a[2]));
+    const double den = mag + deltaN;
+    double nh[3];
+    for (int j = 0; j < 3; j++)
+    {
+        nh[j] = a[j]/den;
+    }
+    const double d = ((nh[0]*g[0]) + (nh[1]*g[1])) + (nh[2]*g[2]);
+    for (int j = 0; j < 3; j++)
+    {
+        Ma[j] = (s*(g[j] - (nh[j]*d)))*mag;
+    }
+}
+
+//- Blended (non-solutal) Marangoni of one element, the kernel's order:
+//  gs = s*gradT, Ma = (gs - nHatM*(nHatM & gs))*mag
+void marangoniBlendRef(const double* a, const double* g, const double deltaN, const double s, double* Ma)
+{
+    const double mag = std::sqrt(((a[0]*a[0]) + (a[1]*a[1])) + (a[2]*a[2]));
+    const double den = mag + deltaN;
+    double nh[3], gs[3];
+    for (int j = 0; j < 3; j++)
+    {
+        nh[j] = a[j]/den;
+        gs[j] = s*g[j];
+    }
+    const double d = ((nh[0]*gs[0]) + (nh[1]*gs[1])) + (nh[2]*gs[2]);
+    for (int j = 0; j < 3; j++)
+    {
+        Ma[j] = (gs[j] - (nh[j]*d))*mag;
+    }
+}
+
+BeamMomentumCall sahooCall(const std::string& tag, const std::string* names)
+{
+    BeamMomentumCall mc;
+    mc.epsilon = "eps"; mc.epsilonAverage = "epsAvg"; mc.gradAlpha = "gA";
+    mc.gradT = "gT"; mc.T = "Tw";
+    mc.mask = names[0].c_str(); mc.DC = names[1].c_str(); mc.magGradAlpha = names[2].c_str();
+    mc.Marangoni = names[3].c_str(); mc.pVap = names[4].c_str();
+    mc.deltaN = 1e-8;
+    mc.dsigmadT = -2.4e-4;
+    mc.TvapLow = 3134 - (TS/2.0);
+    mc.TSmooth = TS;
+    mc.Tvap = 3134;
+    mc.R = R;
+    mc.LM = 0;
+    mc.p0 = p0;
+    (void)tag;
+    return mc;
+}
+
+} // namespace
+
+
+TEST_CASE("Sahoo dsigmadT: formula, published values, zero activity, metal-B blend")
+{
+    Setup s;
+    const std::vector<double> T = values(s.Tw), cS = values(s.cS);
+    const std::vector<double> gA = values(s.gA), gT = values(s.gT);
+    auto names = [](const std::string& t)
+    {
+        return std::vector<std::string>
+        {"mask" + t, "DC" + t, "mga" + t, "Marangoni" + t, "pVap" + t, "dsT" + t};
+    };
+
+    // 1. Metal A alone, S 0.010 wt%: the kernel's coefficient against the
+    //    host expression (exp, log1p: within 1e-12) and Sahoo's curve
+    //    (dsigmadT x 1e4 at 1800/2000/2200/2500/3000 K, 2 decimals)
+    const auto c = sahooFeS(4.3e-4, 0.010);
+    {
+        const auto n = names(".s1");
+        BeamMomentumCall mc = sahooCall(".s1", n.data());
+        mc.sahooA = true;
+        mc.coeffsA = c;
+        mc.dsigmadTField = n[5].c_str();
+        s.e->beamMomentumSources(mc);
+        const std::vector<double> gds = download(*s.e, n[5], s.Tw);
+        const std::vector<double> gMa = download(*s.e, n[3], s.gT);
+        std::vector<double> rds(T.size()), rMa(gMa.size());
+        for (std::size_t i = 0; i < T.size(); i++)
+        {
+            rds[i] = sahooRef(c, T[i]);
+            marangoniRef(&gA[3*i], &gT[3*i], 1e-8, rds[i], &rMa[3*i]);
+        }
+        CHECK(differ(gds, rds, 1e-12) == 0);
+        CHECK(differ(gMa, rMa, 1e-11) == 0);
+
+        const double pub[] = {2.62, -0.43, -2.41, -3.65, -4.15};
+        for (int k = 0; k < 5; k++)
+        {
+            INFO("T = " << T[k + 1] << " K: " << gds[k + 1]*1e4);
+            CHECK(std::abs(gds[k + 1]*1e4 - pub[k]) <= 0.006);
+        }
+        // Below Tmin the coefficient is that of Tmin
+        CHECK(sameBits(gds[0], sahooRef(c, 1700)));
+    }
+
+    // 2. Zero activity, A = 2.4e-4: bit for bit the constant -2.4e-4
+    {
+        const auto nc = names(".c0"), nz = names(".z0");
+        BeamMomentumCall constant = sahooCall(".c0", nc.data());
+        s.e->beamMomentumSources(constant);
+        BeamMomentumCall zero = sahooCall(".z0", nz.data());
+        zero.sahooA = true;
+        zero.coeffsA = sahooFeS(2.4e-4, 0);
+        s.e->beamMomentumSources(zero);
+        CHECK(differ(download(*s.e, nz[3], s.gT), download(*s.e, nc[3], s.gT), 0) == 0);
+    }
+
+    // 3. Both metals by Sahoo (B: S 0.002 wt%, A 4.9e-4), blended with cS:
+    //    sA + (cS*(sB - sA)); then metal B constant (dsigmadT + dsigmadTDiff)
+    const auto cb = sahooFeS(4.9e-4, 0.002);
+    for (const bool bSahoo : {true, false})
+    {
+        const std::string t = bSahoo ? ".bb" : ".bc";
+        const auto n = names(t);
+        BeamMomentumCall mc = sahooCall(t, n.data());
+        mc.blendedMarangoni = true;
+        mc.surfaceFraction = "cS";
+        mc.dsigmadTDiff = -2.2e-4 - (-2.4e-4);
+        mc.sahooA = true;
+        mc.coeffsA = c;
+        mc.sahooB = bSahoo;
+        mc.coeffsB = cb;
+        mc.dsigmadTField = n[5].c_str();
+        s.e->beamMomentumSources(mc);
+        const std::vector<double> gds = download(*s.e, n[5], s.Tw);
+        const std::vector<double> gMa = download(*s.e, n[3], s.gT);
+        std::vector<double> rds(T.size()), rMa(gMa.size());
+        for (std::size_t i = 0; i < T.size(); i++)
+        {
+            const double sA = sahooRef(c, T[i]);
+            const double sB = bSahoo ? sahooRef(cb, T[i]) : (-2.4e-4 + mc.dsigmadTDiff);
+            rds[i] = sA + (cS[i]*(sB - sA));
+            marangoniBlendRef(&gA[3*i], &gT[3*i], 1e-8, rds[i], &rMa[3*i]);
+        }
+        INFO((bSahoo ? "B by Sahoo" : "B constant"));
+        CHECK(differ(gds, rds, 1e-11) == 0);
+        CHECK(differ(gMa, rMa, 1e-10) == 0);
+    }
+
+    // 4. Metal B's model without blendedMarangoni is refused
+    {
+        const auto n = names(".bad");
+        BeamMomentumCall bad = sahooCall(".bad", n.data());
+        bad.sahooB = true;
+        bad.coeffsB = cb;
+        CHECK_THROWS(s.e->beamMomentumSources(bad));
+    }
 }
