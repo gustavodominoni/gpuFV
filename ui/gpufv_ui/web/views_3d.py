@@ -1250,7 +1250,7 @@ def view3d(ctx: Ctx) -> None:
         raw, hidden, note = read_masked(tname, field, hide, thr)
         vis = raw if hidden is None else raw[~hidden]
         dmin, dmax = charts.data_range(vis)
-        vmin, vmax = (float(rng[0]), float(rng[1])) if rng else (dmin, dmax)
+        vmin, vmax = (float(rng[0]), float(rng[1])) if rng else charts.shown_range(field, dmin, dmax)
         extra = []
         for x in read_extras(tname, xnames or [None, None]):
             r = None if x is None else (shown_range(x, hidden) or (0.0, 1.0))

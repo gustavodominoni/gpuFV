@@ -242,6 +242,19 @@ def data_range(values: Any) -> tuple[float, float]:
     return (lo, hi) if hi > lo else (lo, lo + (abs(lo) * 1e-6 or 1e-12))
 
 
+# Signed fields whose sign matters (dsigmadT: > 0 inward Marangoni flow): the data range is centred on 0, so a
+# diverging colour map puts its middle colour at 0
+ZERO_CENTRED = frozenset({"dsigmadT"})
+
+
+def shown_range(field: str | None, lo: float, hi: float) -> tuple[float, float]:
+    """The colour range of the data range lo..hi: ±max(|lo|, |hi|) for a ZERO_CENTRED field with both signs."""
+    if field in ZERO_CENTRED and lo < 0 < hi:
+        m = max(-lo, hi)
+        return -m, m
+    return lo, hi
+
+
 # hovered cell / selection outline: a white line on a black halo, visible on every colour map and theme
 HILITE, HALO = "#ffffff", "rgba(0,0,0,0.85)"
 RENDER_CELL = ("(params, api) => { if (!isFinite(api.value(5))) return; const a = api.coord([api.value(6), api.value(8)]); "

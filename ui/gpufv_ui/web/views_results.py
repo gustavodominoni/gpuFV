@@ -262,7 +262,7 @@ def compare_ref(ctx: Ctx) -> None:
 # ---------------------------------------------------------------------- field preview
 PLANES = {"xy": "Cross-section x-y at z (beam position)", "zy": "Longitudinal z-y at x", "zx": "Plan view z-x at y"}
 UNITS = {"Temperature": "K", "T": "K", "alpha.phase1": "-", "epsilon1": "-", "p_rgh": "Pa", "p": "Pa",
-         "Tmax": "K", "fusionZone": "-"}
+         "Tmax": "K", "fusionZone": "-", "dsigmadT": "N/(m·K)"}
 MODES = {"pan": "Pan / zoom", "select": "Select box"}
 DEPTHS = {"layer": "Slice layer", "range": "Range"}
 HINTS = {"pan": "Wheel: zoom at the cursor · drag: pan · hover: cell value",
@@ -942,12 +942,13 @@ def preview(ctx: Ctx) -> None:
         dmin, dmax = charts.data_range(sl)
         rng = p.get("pv_range")
         custom = bool(rng)
-        vmin, vmax = (float(rng[0]), float(rng[1])) if custom else (dmin, dmax)
+        vmin, vmax = (float(rng[0]), float(rng[1])) if custom else charts.shown_range(field, dmin, dmax)
         cl = charts.clamp_range(sl, vmin, vmax)
         vmin, vmax = cl.lo, cl.hi
         p["pv_shown"] = [vmin, vmax]
         vmin_in.value, vmax_in.value = fmt_v(vmin), fmt_v(vmax)
-        notes = [("Custom range" + (" (locked)" if p.get("pv_lock") else "")) if custom else "Data range of the slice"]
+        notes = [("Custom range" + (" (locked)" if p.get("pv_lock") else "")) if custom else
+                 "Data range of the slice" + (", centred on 0" if (vmin, vmax) != (dmin, dmax) else "")]
         if cl.above:
             notes.append(f"▲ above max: {cl.above} cell{'s' if cl.above != 1 else ''} (up to {dmax:.5g})")
         if cl.below:

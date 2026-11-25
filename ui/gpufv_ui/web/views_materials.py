@@ -14,19 +14,26 @@ Metal B (beamWeldFoam's second metal, adapter/metalb.py): a column after phase 1
 (and in the interface table for the entries that can differ), "Add metal B"
 (stages the new files, NEW_FILE) and "Remove metal B" (drops staged files or
 stages DELETE_FILE), with metal B's checks in the Checks panel.
+
+Marangoni dσ/dT model (adapter/marangoni.py, gpuFV branch marangoni-sahoo): dsigmadTModel constant | sahoo
+per metal, the sahooCoeffs entries (a missing sahooCoeffs block is created on save), presets, the curve
+dσ/dT(T) as typed, and what the last run's log says the solver read.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from nicegui import ui
 
+from ..adapter import marangoni as ma
 from ..adapter import materials as mat
 from ..adapter import metalb
 from ..adapter.cases import unsupported_files
 from ..adapter.foamdict import NEW_FILE, Entry, FoamDict, entry_comments
 from ..config import MaterialSpec
+from . import charts
 from .common import DASH, banner, button, confirm, dialog_frame, esc, group, set_error, text_input
 from .context import Ctx
 from .shell import register
@@ -42,11 +49,12 @@ class Source:
     comments: dict[str, str] = field(default_factory=dict)
 
     def top(self, key: str) -> Entry | None:
-        """The top-level entry `key` (the last definition wins), or None."""
+        """The top-level entry `key` (the last definition wins), or None; "block/key": that entry of a
+        top-level block (sahooCoeffs/A)."""
         if self.doc is None:
             return None
         e = self.doc.find(key)
-        return e if e is not None and not e.parent else None
+        return e if e is not None and len(e.parent) == key.count("/") else None
 
     def raw(self, key: str) -> str | None:
         e = self.top(key)
@@ -75,6 +83,7 @@ class Cell:
     num: str                 # the number in the file ('' when absent)
     inp: ui.input
     from_a: tuple[str, str] | None = None    # metal B cell: (file, key) of metal A's value when absent
+    ph: Callable[[], str] | None = None      # the placeholder of an absent entry (else from_a / default_from)
 
 
 @register("materials", "Setup", "Materials", "science")
@@ -106,6 +115,8 @@ class MaterialsPage:
         self.cells: dict[tuple[str, str], Cell] = {}
         self.chk_box: ui.element | None = None
         self.errors: dict[tuple[str, str], str] = {}
+        self.ma_box: ui.element | None = None               # the dσ/dT(T) chart and its values
+        self.supported = ma.build_supports(ctx.cfg.path_of("gpufv.env_script"))
 
     # -------------------------------------------------------------- values
     def num_text(self, rel: str, key: str) -> str | None:
@@ -134,6 +145,7 @@ class MaterialsPage:
                     self._metal_b_group()
                     self._phase_group()
                     self._iface_group()
+                    self._marangoni_group()
                     self._other_group()
                 with ui.element("div").style("flex:1 1 0;min-width:250px;display:flex;flex-direction:column;"
                                              "gap:10px"):
@@ -267,12 +279,230 @@ class MaterialsPage:
                     ui.label(spec.unit).classes("u")
                     ui.label(self._desc(spec, [rel])).classes("desc")
 
+    # -------------------------------------------------------------- Marangoni dσ/dT model
+    def _model_of(self, rel: str) -> str | None:
+        """dsigmadTModel of a file, pending edits included (None: absent or removed)."""
+        k = (rel, ma.MODEL)
+        raw = self.ctx.pending[k] if k in self.ctx.pending else self.src[rel].raw(ma.MODEL)
+        return raw.strip() if raw and raw.strip() else None
+
+    def _coef_vals(self, rel: str) -> dict[str, float | None]:
+        return {k: self.value(rel, f"{ma.BLOCK}/{k}") for k in ma.COEFFS}
+
+    def _b_ready(self) -> bool:
+        return self.b_on and self.b_rel in self.src and self.src[self.b_rel].doc is not None
+
+    def _sides(self) -> tuple[ma.Side, ma.Side | None]:
+        a = ma.resolve_a(self._model_of(self.iface_rel), self._coef_vals(self.iface_rel),
+                         self.value(self.phase_rels[0], "Tsolidus") if self.phase_rels else None)
+        b = None
+        if self._b_ready():
+            b = ma.resolve_b(self._model_of(self.b_rel), self._coef_vals(self.b_rel), a,
+                             self.value(self.b_rel, "Tsolidus"))
+        return a, b
+
+    def _marangoni_group(self) -> None:
+        rel = self.iface_rel
+        if not rel or self.src[rel].doc is None:
+            return
+        a, b = self._sides()
+        with group(f"Marangoni dσ/dT model ({ma.MODEL})", "waves"):
+            ui.label("constant: the dsigmadT above, one number per metal. sahoo: dσ/dT(T) of a surface-active "
+                     "solute (Sahoo, DebRoy & McNallan 1988), which for steel is positive near the solidus (surface "
+                     "flow towards the hot spot) and negative near the keyhole. While it is on, every write has "
+                     f"the field {ma.FIELD}: the coefficient each cell used.").classes("gf-note")
+            env = self.ctx.cfg.path_of("gpufv.env_script")
+            if self.supported is False:
+                banner(f"The gpuFV build the UI launches with ({env}) does not read {ma.MODEL}: a run would ignore "
+                       f"these keys and use the constant dsigmadT. It needs gpuFV {ma.SOLVER_COMMIT} (branch "
+                       f"marangoni-sahoo) or later.", "warning", "warn")
+            elif self.supported is None:
+                ui.label(f"Could not tell whether the build of {env} reads {ma.MODEL} (no libgpuFVSession.so "
+                         f"found).").classes("gf-muted").style("font-size:11px")
+            else:
+                ui.label(f"The build the UI launches with reads {ma.MODEL} ({env}).").classes("gf-muted")\
+                    .style("font-size:11px")
+            with ui.row().classes("w-full items-center").style("gap:14px;margin-top:6px"):
+                opts = {"constant": "constant (dsigmadT)", "sahoo": "sahoo: dσ/dT(T)"}
+                cur = self._model_of(rel) or "constant"
+                if cur not in opts:
+                    opts[cur] = f"{cur} (unknown: the solver stops)"
+                ui.label(self.labels[0] if self.b_on and self.labels else "Model").classes("gf-muted")
+                ui.select(opts, value=cur, on_change=lambda ev: self.on_model(rel, ev.value))\
+                    .props("dense outlined options-dense").style("min-width:190px")
+                if b is not None:
+                    bcur = self._model_of(self.b_rel) or ""
+                    bopts = {"": f"= metal A ({a.model})", "constant": "constant (its dsigmadT)",
+                             "sahoo": "sahoo: dσ/dT(T)"}
+                    if bcur not in bopts:
+                        bopts[bcur] = f"{bcur} (unknown: the solver stops)"
+                    ui.label(self.b_label).classes("gf-muted")
+                    ui.select(bopts, value=bcur, on_change=lambda ev: self.on_model(self.b_rel, ev.value))\
+                        .props("dense outlined options-dense").style("min-width:190px")
+            if not (a.sahoo or (b is not None and b.sahoo)):
+                return
+            target = rel if a.sahoo else self.b_rel
+            who = self.labels[0] if target == rel and self.labels else self.b_label
+            with ui.row().classes("w-full items-center").style("gap:6px;margin-top:8px;flex-wrap:wrap"):
+                ui.label(f"Presets for {who}:").classes("gf-muted").style("font-size:11px")
+                for name, vals in ma.PRESETS.items():
+                    button(name, lambda v=vals: self.stage_coeffs(target, v),
+                           tip=", ".join(f"{k} {x}" for k, x in vals.items()) + " (Sahoo 1988)")
+                for v, src in ma.A_VALUES:
+                    button(f"A {v}", lambda v=v: self.stage_coeffs(target, {"A": v}), tip=f"A = {v} ({src})")
+                for v in ma.ACTIVITIES:
+                    button(f"{v} wt%", lambda v=v: self.stage_coeffs(target, {"activity": v}),
+                           tip=f"activity = {v} wt% (S of a cold-rolled low-carbon steel)")
+            cols = "minmax(190px,1.3fr) minmax(110px,170px) " + ("minmax(150px,200px) " if b is not None else "") \
+                + "minmax(64px,auto) minmax(150px,2fr)"           # metal B: room for "= metal A (-1.662e5)"
+            with ui.element("div").classes("gf-grid gf-mat").style(f"grid-template-columns:{cols};margin-top:6px"):
+                heads = ("Coefficient", self.labels[0] if b is not None else "Value",
+                         *((self.b_label,) if b is not None else ()), "Unit", "Description")
+                for h in heads:
+                    ui.label(h).classes("h")
+                for k, (label, unit, desc) in ma.COEFFS.items():
+                    spec = MaterialSpec(key=f"{ma.BLOCK}/{k}", label=label, unit=unit, help=desc)
+                    with ui.element("div").classes("ax"):
+                        ui.label(label)
+                        ui.label(k).classes("k")
+                    if a.sahoo:
+                        self._cell(rel, spec, ph=lambda k=k: self._ph_a(k))
+                    else:
+                        ui.label(DASH).classes("d")
+                    if b is not None:
+                        if b.sahoo:
+                            self._cell(self.b_rel, spec, ph=lambda k=k: self._ph_b(k))
+                        else:
+                            ui.label(DASH).classes("d")
+                    ui.label(unit).classes("u")
+                    ui.label(desc).classes("desc")
+            self.ma_box = ui.element("div").classes("w-full").style("margin-top:8px")
+            self._log_report()
+
+    def _ph_a(self, k: str) -> str:
+        if k == "Tmin":
+            t = self.num_text(self.phase_rels[0], "Tsolidus") if self.phase_rels else None
+            return f"= Ts {t}" if t is not None else "= Tsolidus"
+        return "required"
+
+    def _ph_b(self, k: str) -> str:
+        if k == "Tmin":
+            t = self.num_text(self.b_rel, "Tsolidus")
+            return f"= its Ts {t}" if t is not None else "= its Tsolidus"
+        if self._sides()[0].sahoo:
+            t = self.num_text(self.iface_rel, f"{ma.BLOCK}/{k}")
+            return f"= metal A ({t})" if t is not None else "= metal A"
+        return "required (metal A is constant)"
+
+    def on_model(self, rel: str, v: str | None) -> None:
+        ctx = self.ctx
+        k = (rel, ma.MODEL)
+        filev = (self.src[rel].raw(ma.MODEL) or "").strip() or None
+        v = (v or "").strip() or None
+        if rel == self.iface_rel and v == "constant" and filev is None:
+            v = None                                       # the default: nothing to write
+        if v == filev:
+            ctx.pending.pop(k, None)
+        elif v is None:
+            ctx.pending[k] = None                          # remove the line (metal B: back to metal A's model)
+        else:
+            ctx.pending[k] = v
+        a, b = self._sides()
+        now = a if rel == self.iface_rel else b
+        if v == "sahoo" and (rel == self.iface_rel or not a.sahoo):
+            self.stage_coeffs(rel, ma.START, only_absent=True, rebuild=False)   # nothing to inherit: Fe–S start
+        elif now is not None and not now.sahoo:            # coefficients staged for a file that no longer uses them
+            for key in [x for x in ctx.pending if x[0] == rel and x[1].startswith(ma.BLOCK + "/")]:
+                del ctx.pending[key]
+        self._changed()
+
+    def stage_coeffs(self, rel: str, vals: dict[str, str], *, only_absent: bool = False, rebuild: bool = True) -> None:
+        ctx = self.ctx
+        for k, v in vals.items():
+            key = (rel, f"{ma.BLOCK}/{k}")
+            raw = self.src[rel].raw(key[1])
+            if only_absent and (raw is not None or key in ctx.pending):
+                continue
+            sv = mat.split_value(raw) if raw is not None else None
+            if sv is not None and sv[1] and float(sv[1]) == float(v):
+                ctx.pending.pop(key, None)                 # the file's value: nothing to change
+            else:
+                ctx.pending[key] = v
+        if rebuild:
+            self._changed()
+
+    def _ma_refresh(self) -> None:
+        if self.ma_box is None:
+            return
+        a, b = self._sides()
+        self.ma_box.clear()
+        series: list[tuple[str, list[list[float | None]]]] = []
+        rows: list[tuple[str, ma.Coeffs]] = []
+        for s, name in ((a, self.labels[0] if self.labels else "metal A"), (b, self.b_label)):
+            if s is None:
+                continue
+            if s.sahoo and s.coeffs is not None and not ma.errors(s.coeffs):
+                series.append((f"{name} (sahoo)", ma.curve(s.coeffs)))
+                rows.append((name, s.coeffs))
+            elif s.model == "constant":
+                own = self.value(self.b_rel, "dsigmadT") if s is b else None
+                d = own if own is not None else self.value(self.iface_rel, "dsigmadT")
+                if d is not None:
+                    series.append((f"{name} (constant)", [[1500.0, d * 1e4], [3500.0, d * 1e4]]))
+        with self.ma_box:
+            if not series:
+                ui.label("The curve appears once the coefficients are complete and valid.").classes("gf-muted")
+                return
+            o = charts.line_options(self.ctx.dark, series, x_name="T [K]", y_name="dσ/dT [1e-4 N/(m·K)]",
+                                    zoom=False, legend=True)
+            for s in o["series"]:
+                s["showSymbol"] = False
+                if s["name"].endswith("(constant)"):
+                    s["lineStyle"] = {"width": 1.5, "type": "dashed"}
+            o["series"][0]["markLine"] = {"silent": True, "symbol": "none", "label": {"show": False},
+                                          "lineStyle": {"type": "solid", "width": 1, "color": "#888"},
+                                          "data": [{"yAxis": 0}]}
+            cross = [ma.sign_change(c) for _, c in rows]
+            pts = [[tx, 0.0] for tx in cross if tx is not None]
+            if pts:
+                o["series"].append({"type": "scatter", "name": "sign change", "data": pts, "symbolSize": 8,
+                                    "color": "#e8590c", "tooltip": {"show": True}})
+            ui.label("dσ/dT(T) as typed (pending changes included); > 0: surface flow towards the hot spot. Below "
+                     "Tmin the value at Tmin is used.").classes("cap")
+            ui.echart(o).classes("gf-chart").style("height:240px")
+            if rows:
+                head = "".join(f"<th>{t:.0f} K</th>" for t in ma.REPORT_T)
+                body = ""
+                for (n, c), tx in zip(rows, cross):
+                    cells = "".join(f"<td class='gf-mono'>{ma.value(c, t) * 1e4:+.2f}</td>" for t in ma.REPORT_T)
+                    at = f"{tx:.0f} K" if tx is not None else "none up to 4000 K"
+                    body += f"<tr><td>{esc(n)}</td>{cells}<td class='gf-mono'>{at}</td></tr>"
+                ui.html(f"<table class='gf-plain'><tr><th>dσ/dT ×1e-4</th>{head}<th>sign change</th></tr>{body}"
+                        "</table>", sanitize=False)
+
+    def _log_report(self) -> None:
+        log = self.ctx.case / str(self.ctx.cfg.get("files.log", "log.gpuFVRun"))
+        scan = ma.scan_log(log)
+        if not scan.reports and not scan.unused:
+            return
+        with ui.element("div").style("margin-top:8px"):
+            ui.label(f"What the solver read (the startup of {log.name})").classes("cap")
+            for r in scan.reports:
+                vals = " / ".join(f"{v * 1e4:+.2f}" for v in r.values)
+                ps = ", ".join(f"{k} {v:g}" for k, v in r.params.items())
+                tail = f"; changes sign at {r.change_at:g} K" if r.change_at is not None else \
+                    (f"; {r.sign} at Tmin, no sign change" if r.sign else "")
+                ui.label(f"{r.metal}: {ps}. {vals} ×1e-4 at {'/'.join(f'{t:g}' for t in r.temps)} K{tail}")\
+                    .classes("gf-mono").style("font-size:11px")
+            for u in scan.unused:
+                ui.label(u).classes("gf-muted").style("font-size:11px")
+
     def _other_group(self) -> None:
         known = {r: {s.key for s in self.pspecs} for r in self.phase_rels}
         if self.b_on:                                       # metal B's own copies of the interface entries
-            known[self.b_rel] |= {s.key for s in self.ispecs if s.metal_b}
+            known[self.b_rel] |= {s.key for s in self.ispecs if s.metal_b} | {ma.MODEL, ma.BLOCK}
         if self.iface_rel:
-            known[self.iface_rel] = {s.key for s in self.ispecs}
+            known[self.iface_rel] = {s.key for s in self.ispecs} | {ma.MODEL, ma.BLOCK}
         rels = list(known)
         keys: list[str] = []
         for r in rels:
@@ -309,7 +539,8 @@ class MaterialsPage:
                 ui.icon("help_outline").tooltip(f"Optional: when {spec.key} is not set, the solver uses "
                                                 f"{spec.default_from}.")
 
-    def _cell(self, rel: str, spec: MaterialSpec, from_a: tuple[str, str] | None = None) -> None:
+    def _cell(self, rel: str, spec: MaterialSpec, from_a: tuple[str, str] | None = None,
+              ph: Callable[[], str] | None = None) -> None:
         s = self.src[rel]
         if s.doc is None:
             ui.label(DASH).classes("d")
@@ -340,7 +571,7 @@ class MaterialsPage:
         if prefix:
             tip += f"\nThe dimensions {prefix.strip()} are kept as written; only the number changes."
         inp.tooltip(tip)
-        cell = Cell(s, spec, raw, prefix, num, inp, from_a)
+        cell = Cell(s, spec, raw, prefix, num, inp, from_a, ph)
         self.cells[key] = cell
         inp.on_value_change(lambda ev, c=cell: self.on_cell(ev, c))
 
@@ -378,7 +609,9 @@ class MaterialsPage:
             c.inp.classes(add="changed") if key in self.ctx.pending else c.inp.classes(remove="changed")
             if c.raw is None:
                 ph = "not set"
-                if c.from_a:
+                if c.ph:
+                    ph = c.ph()
+                elif c.from_a:
                     t = self.num_text(*c.from_a)
                     ph = f"= metal A ({t})" if t is not None else "= metal A"
                 elif c.spec.default_from:
@@ -387,6 +620,7 @@ class MaterialsPage:
                 if c.inp.props.get("placeholder") != ph:
                     c.inp.props["placeholder"] = ph
         self._checks()
+        self._ma_refresh()
 
     def _checks(self) -> None:
         metal_rel = self.phase_rels[0] if self.phase_rels else ""
@@ -407,7 +641,11 @@ class MaterialsPage:
                                                props_removed=metalb.PROPS in gone, deleted=gone)
             if extra is not None:
                 out.append(extra)
-        probs = [d for d in out if d.level in ("crit", "warn")]
+        if self.iface_rel and self.src[self.iface_rel].doc is not None:
+            a, b = self._sides()
+            b_dsig = b is not None and self.value(self.b_rel, "dsigmadT") is not None
+            out +=ma.checks(a, b, dsigmadT_a=iface.get("dsigmadT"), b_has_dsigmadT=b_dsig, supported=self.supported)
+        probs =[d for d in out if d.level in ("crit", "warn")]
         info = [d for d in out if d.level not in ("crit", "warn")]
         self.chk_box.clear()
         with self.chk_box:

@@ -183,6 +183,20 @@ tables get a Metal B column; an empty interface value shows the metal A value
 the solver falls back to (`= metal A (1.5)`). Values written with a dimension
 prefix in the metal B file are read-only (gpuFV reads plain numbers there).
 
+**Marangoni dσ/dT model** (`dsigmadTModel constant | sahoo`, gpuFV branch
+marangoni-sahoo, ce6b64e): one model per metal (metal B: `= metal A` by
+default), the `sahooCoeffs` table (A, GammaS, k1, dH, activity, optional Tmin;
+metal B's empty entries show metal A's value, Tmin metal B's own Tsolidus), and
+presets (Fe–S / Fe–O, A of Sahoo or Keene, 0.006 / 0.010 / 0.015 wt% S).
+Switching to sahoo stages Fe–S, A 4.3e-4 and 0.010 wt%; a missing
+`sahooCoeffs` block is created on save. The curve dσ/dT(T) and the values at
+1800–3000 K are recomputed as you type with the solver's formula, next to what
+the last run's log reports. The Checks flag what makes the solver stop
+(missing coefficients, Tmin ≤ 0, negative GammaS/k1/activity, exp overflow),
+an unused metal B dsigmadT, and a build that does not read `dsigmadTModel` (an
+older gpuFV ignores it and runs with the constant dsigmadT). The output field
+`dsigmadT` (N/(m·K)) opens centred on 0; Blue-red shows its sign.
+
 ### Boundary conditions
 
 The patches are listed on the left with their mesh type and side of the

@@ -28,6 +28,9 @@ _WORD_STOP = set(' \t\r\n;{}"')
 NEW_FILE = "<new file>"
 # ... and of a file it deletes (the value is unused; a backup is kept)
 DELETE_FILE = "<delete file>"
+# Top-level sub-dictionaries set() may create when an entry of theirs is
+# added and the block is missing (any other missing block is an error)
+CREATABLE_BLOCKS = frozenset({"sahooCoeffs"})
 
 
 @dataclass
@@ -372,6 +375,13 @@ class FoamDict:
             self.text = self.text[:pos] + line + self.text[pos:]
             return
         block = self.find(parts[:-1])
+        if block is None and len(parts) == 2 and parts[0] in CREATABLE_BLOCKS:
+            # a top-level sub-dictionary the UI may create (sahooCoeffs): after the last top-level entry
+            kids = [e for e in self._children(()) if e.keyword != "FoamFile"]
+            pos = self._line_end(max((self._entry_end(e) for e in kids), default=len(self.text)))
+            line = f"\n{parts[0]}\n{{\n    {key:<15} {value};\n}}\n"
+            self.text = self.text[:pos] + line + self.text[pos:]
+            return
         if block is None or not block.is_block or block.block_close < 0:
             raise DictEditError(f"block {'/'.join(parts[:-1])} not found: cannot add {key}")
         kids = self._children(block.path)

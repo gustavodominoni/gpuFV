@@ -1,0 +1,12 @@
+Starting time loop
+
+gpuFV: dsigmadTModel sahoo: phaseProperties dsigmadT -0.00045 is not used for metal A
+gpuFV: Marangoni dsigmadT model sahoo (metal A): A 0.00043, GammaS 1.3e-05, k1 0.00318, dH -166200, activity 0.01, Tmin 1878
+    dsigmadT at 1800/2000/2200/2500/3000 K: 0.0001360100157 -4.342960903e-05 -0.0002413498504 -0.0003651837805 -0.0004151566149
+    sign: positive at Tmin, changes sign at 1968 K
+    Metal B vapourisation properties are the same as metal A's
+gpuFV: metal B's dsigmadT -0.00035 is not used (dsigmadTModel sahoo, from metal A); set dsigmadTModel constant in "constant/physicalProperties.metalB" to use it
+gpuFV: Marangoni dsigmadT model sahoo (metal B): A 0.00049, GammaS 1.3e-05, k1 0.00318, dH -166200, activity 0.002, Tmin 1768
+    dsigmadT at 1800/2000/2200/2500/3000 K: -0.0001711718566 -0.0003719237295 -0.0004436577141 -0.0004760026633 -0.0004869671772
+    sign: negative at Tmin, no sign change up to 4000 K
+Courant Number mean: 0 max: 0
