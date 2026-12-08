@@ -35,6 +35,9 @@ beamWeldFoam normally. To remove gpuFV completely, delete this folder.
 
 ## Setup and build
 
+Step-by-step installation on a new machine (WSL, OpenFOAM 13, GPU architecture,
+UI, troubleshooting): [INSTALL.md](INSTALL.md). Short version:
+
 ```bash
 scripts/setup_toolchain.sh   # once: project-local CUDA toolchain (no sudo)
 scripts/build_amgx.sh        # once: AmgX into third_party/install
