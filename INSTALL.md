@@ -12,13 +12,17 @@ Tested on Ubuntu 26.04 under WSL 2 with an RTX 40xx laptop GPU (Ada, compute
 
 | Item | Requirement |
 |---|---|
-| GPU | NVIDIA, compute capability 7.5 or newer (RTX 20xx and later) |
+| GPU | NVIDIA, compute capability 7.5 or newer is tested (RTX 20xx and later). Older cards from 5.2 (Maxwell, e.g. Quadro M4000) should work with the matching build, but are untested and much slower |
 | NVIDIA driver | Windows driver 551.61 or newer (CUDA 12.4). Older drivers work only with a native build for your GPU, see step 4 |
 | OS | Windows 10/11 with WSL 2 and Ubuntu, or Ubuntu on bare metal |
 | OpenFOAM | OpenFOAM 13 (openfoam.org), installed in `/opt/openfoam13` |
 | Disk | about 6 GB for the toolchain and build, plus space for runs (a few GB each) |
 | Memory | 8 GB or more visible to WSL; building AmgX uses several GB per compile job |
 | Tools | `git`, `curl` (both in a standard Ubuntu install) |
+
+Maxwell and Pascal cards need CUDA 12.x (CUDA 13 dropped Maxwell), which the toolchain
+below uses, and a driver of the R550 branch or newer. CUDA support under WSL on these
+older cards is not confirmed; native Linux is the safer choice for them.
 
 Do **not** install a Linux NVIDIA driver or the CUDA toolkit inside WSL. WSL
 uses the Windows driver, and gpuFV brings its own CUDA 12.4 compiler (step 4).
@@ -62,6 +66,8 @@ for your GPU in every shell where you build:
 
 | GPU | `GPUFV_CUDA_ARCHS` |
 |---|---|
+| Quadro M-series, GTX 9xx (Maxwell; untested) | `52` |
+| GTX 10xx, Quadro P-series (Pascal; untested) | `61` (P100: `60`) |
 | RTX 20xx, Quadro RTX, T4 (Turing) | `75` |
 | RTX 30xx, A-series (Ampere) | `86` (A100: `80`) |
 | RTX 40xx, L4, Ada workstation cards | `89` (default) |
