@@ -1,0 +1,14 @@
+# Run IDs for Workstation10 (SN-9B1PRLV), one per line, in the order to run them.
+# Split agreed 14/12/2026 between SN-400531 and Workstation10 at the project owner's request.
+# Workstation10 runs these with its own chain (chain_stage1x.sh), after S1P/S1T/S1H. Each ID must be in only one PC's file.
+# Rebalancing: a PC that gets ahead may take the other's UNSTARTED IDs, only after agreeing by message
+# and updating both files. S1G may still change before early January (owner's default settings); S1E is first to drop.
+S1W-01
+S1W-02
+S1W-03
+S1W-04
+S1W-05
+S1W-06
+S1W-07
+S1K-01
+S1K-02

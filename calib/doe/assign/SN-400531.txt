@@ -1,12 +1,14 @@
 # Run IDs for this PC (SN-400531), one per line, in the order to run them.
-# Assigned by the project owner on 14/12/2026 (the extension runs Workstation10's disk cannot hold).
+# Split agreed 14/12/2026 between SN-400531 and Workstation10 (SN-9B1PRLV) at the project owner's request.
 # Each ID must be in only one PC's file.
+# Rebalancing: a PC that gets ahead may take the other's UNSTARTED IDs, only after agreeing by message
+# and updating both files. S1G may still change before early January (owner's default settings); S1E is first to drop.
+S1K-03
+S1K-04
 S1G-01
 S1G-02
 S1G-03
 S1G-04
-S1K-03
-S1K-04
 S1E-01
 S1E-02
 S1E-03
