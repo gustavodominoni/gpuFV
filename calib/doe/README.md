@@ -9,7 +9,7 @@ regenerated on 14/12/2026 from Workstation10's spec. Operators: read
 |---|---|
 | `source/calib_ray_e045_P3000_fx90_long/` | t = 0 source case, dictionaries only. `setup.sh` copies it to `~/gpuFV/runs/` and runs blockMesh + setFields there |
 | `make_doe1.py` | Case builder: plate geometry as cell fractions, graded y mesh, Sahoo dσ/dT, HS_Q/velocity/focY/ε, `run_window.sh`, `doe_case.json`. Optional `plate_t_mm` column |
-| `runs_stage1X.csv` | The runs: S1W-01..07, S1K-01..04, S1G-01..04, S1E-01..07 |
+| `runs_stage1X.csv` | The runs: S1W-01..07, S1K-01..04, S1G-01..04, S1E-01..07 (the extension); S1V-01..12 (power 1.75/2.25/3.0 kW × 3.5/4.5 m/min at the centre geometry, both pairs) and S1N-01/02 (2.0 kW centre), added 14/12 for the extra PCs |
 | `ops/` | Operator scripts: `setup.sh`, `start.sh` (background chain), `status.sh`, `stop.sh`, `pack.sh` |
 | `assign/<hostname>.txt` | Run IDs per PC. Empty until the project owner assigns them; an ID must be in one file only |
 | `chain_stage1x.sh` | Plain chain without an assignment file (Workstation10 style) |

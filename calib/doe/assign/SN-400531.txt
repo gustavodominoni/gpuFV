@@ -1,4 +1,16 @@
 # Run IDs for this PC (SN-400531), one per line, in the order to run them.
-# Empty until the project owner assigns runs. Each ID must be in only one PC's file.
-# Example (do not uncomment without the owner's decision):
-# S1G-01
+# Assigned by the project owner on 14/12/2026 (the extension runs Workstation10's disk cannot hold).
+# Each ID must be in only one PC's file.
+S1G-01
+S1G-02
+S1G-03
+S1G-04
+S1K-03
+S1K-04
+S1E-01
+S1E-02
+S1E-03
+S1E-04
+S1E-05
+S1E-06
+S1E-07

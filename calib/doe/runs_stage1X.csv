@@ -21,3 +21,17 @@ S1E-04,1000,0.075,0.14,0.01602,0,0,3,CR3/DP (metal B),,S1-05 at eps 0.45
 S1E-05,1000,0.05833333,0.18,0.01302,0.2,0,1.5,CR3/DP (metal B),,S1-06 at eps 0.45
 S1E-06,1000,0.075,0.14,0.01302,0,0.5,0,CR3/DP (metal B),,S1-07 at eps 0.45
 S1E-07,1000,0.075,0.14,0.01902,0.2,0,0,CR3/CR3,,S1-08 at eps 0.45; flat: source mesh
+S1V-01,1750,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 1.75 kW 3.5 m/min (DP)
+S1V-02,1750,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 1.75 kW 3.5 m/min (CR)
+S1V-03,1750,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 1.75 kW 4.5 m/min (DP)
+S1V-04,1750,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 1.75 kW 4.5 m/min (CR)
+S1V-05,2250,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 2.25 kW 3.5 m/min (DP)
+S1V-06,2250,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 2.25 kW 3.5 m/min (CR)
+S1V-07,2250,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 2.25 kW 4.5 m/min (DP)
+S1V-08,2250,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 2.25 kW 4.5 m/min (CR)
+S1V-09,3000,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 3.0 kW 3.5 m/min (DP)
+S1V-10,3000,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 3.0 kW 3.5 m/min (CR)
+S1V-11,3000,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 3.0 kW 4.5 m/min (DP)
+S1V-12,3000,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 3.0 kW 4.5 m/min (CR)
+S1N-01,2000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,2.0 kW centre: weld-area threshold crossing (DP)
+S1N-02,2000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,2.0 kW centre: weld-area threshold crossing (CR)
