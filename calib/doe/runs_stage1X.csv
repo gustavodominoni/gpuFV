@@ -1,0 +1,23 @@
+run_id,HS_Q_W,HS_velocity_m_s,end_time_s,focY_m,gap_mm,step_mm,plate_angle_deg,plates,plate_t_mm,mesh
+S1W-01,3500,0.05833333,0.18,0.01602,0.2,0.5,0,CR3/DP (metal B),,S1-13 plate-swapped twin (DP)
+S1W-02,3500,0.075,0.14,0.01902,0,0.5,1.5,CR3/DP (metal B),,S1-14 plate-swapped twin (DP)
+S1W-03,3500,0.05833333,0.18,0.01902,0.2,0,3,CR3/DP (metal B),,S1-15 plate-swapped twin (DP)
+S1W-04,3500,0.075,0.14,0.01302,0.1,0,3,CR3/DP (metal B),,S1-11 plate-swapped twin (DP)
+S1W-05,3500,0.06666667,0.15,0.01902,0,0,0,CR3/CR3,,S1-10 plate-swapped twin (CR); flat: source mesh
+S1W-06,3500,0.075,0.14,0.01302,0.2,0.25,0,CR3/CR3,,S1-12 plate-swapped twin (CR)
+S1W-07,3500,0.05833333,0.18,0.01302,0,0.5,3,CR3/CR3,,S1-16 plate-swapped twin (CR)
+S1K-01,2500,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,centre at 2.5 kW (DP)
+S1K-02,2500,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,centre at 2.5 kW (CR)
+S1K-03,3000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,centre at 3.0 kW (DP)
+S1K-04,3000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,centre at 3.0 kW (CR)
+S1G-01,2250,0.06666667,0.15,0.01602,0.3,0.25,1.5,CR3/DP (metal B),,gap 0.3 at the 2.25 kW centre (DP)
+S1G-02,2250,0.06666667,0.15,0.01602,0.3,0.25,1.5,CR3/CR3,,gap 0.3 at the 2.25 kW centre (CR)
+S1G-03,2250,0.06666667,0.15,0.01602,0.4,0.25,1.5,CR3/DP (metal B),,gap 0.4 at the 2.25 kW centre (DP)
+S1G-04,2250,0.06666667,0.15,0.01602,0.4,0.25,1.5,CR3/CR3,,gap 0.4 at the 2.25 kW centre (CR)
+S1E-01,1000,0.06666667,0.15,0.01302,0.2,0.5,3,CR3/CR3,,S1-02 at eps 0.45
+S1E-02,1000,0.05833333,0.18,0.01902,0.1,0.5,0,CR3/DP (metal B),,S1-03 at eps 0.45
+S1E-03,1000,0.05833333,0.18,0.01902,0,0.25,3,CR3/CR3,,S1-04 at eps 0.45
+S1E-04,1000,0.075,0.14,0.01602,0,0,3,CR3/DP (metal B),,S1-05 at eps 0.45
+S1E-05,1000,0.05833333,0.18,0.01302,0.2,0,1.5,CR3/DP (metal B),,S1-06 at eps 0.45
+S1E-06,1000,0.075,0.14,0.01302,0,0.5,0,CR3/DP (metal B),,S1-07 at eps 0.45
+S1E-07,1000,0.075,0.14,0.01902,0.2,0,0,CR3/CR3,,S1-08 at eps 0.45; flat: source mesh

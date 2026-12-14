@@ -1,0 +1,58 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  13
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      physicalProperties.metalB;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Metal B: beamWeldFoam's second metal (its volume fraction is alpha.metalB).
+// The presence of this file enables it. Written by the gpuFV UI with the
+// values of metal A (constant/physicalProperties.phase1): replace them with
+// the data of metal B.
+
+// Kinematic viscosity of the liquid [m^2/s]
+nu              8.6e-07;
+
+// Density [kg/m^3]
+rho             7000;
+
+// Liquid specific heat capacity [J/kg/K]
+cp              820;
+
+// Solid specific heat capacity [J/kg/K]
+cpsolid         665;
+
+// Liquid thermal conductivity [W/m/K]
+kappa           35.0;
+
+// Solid thermal conductivity [W/m/K]
+kappasolid      32.0;
+
+// Solidus temperature [K]
+Tsolidus        1680;
+
+// Liquidus temperature [K]
+Tliquidus       1771;
+
+// Latent heat of fusion [J/kg]
+LatentHeat      256400;
+
+// Thermal expansion coefficient [1/K]
+beta            1.3e-4;
+
+dsigmadT        -2.2e-4;
+
+// Optional vaporisation and surface properties of metal B: Tvap, Mm,
+// LatentHeatVap, sigma, dsigmadT. When absent, those of metal A in
+// constant/phaseProperties are used.
+
+// ************************************************************************* //

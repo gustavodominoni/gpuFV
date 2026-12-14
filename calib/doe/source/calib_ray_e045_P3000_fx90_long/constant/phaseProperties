@@ -1,0 +1,44 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  13
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      phaseProperties;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Metal: CR3 low-carbon steel, 2026-10-23 (Downloads/SPINN/gpuFV_materials_CR3_DP.md).
+// Previous values: .gpufv-ui/before-cr3-*/
+
+phases          (phase1 phase2);
+
+// Surface tension [N/m]  [lit] Sahoo Fe-S model at CR3's 0.013 wt% S, average over the pool range
+sigma           1.65;
+
+
+// beamWeldFoam interface and vapourisation properties
+
+// Temperature coefficient of surface tension [N/m/K]  [lit] Sahoo Fe-S, 0.013 wt% S,
+// slope from the liquidus to 3100 K (positive below about 2000 K, negative above)
+dsigmadT        -2.4e-4;
+
+// Atmospheric pressure [Pa]
+p0              100000.0;
+
+// Vapourisation temperature [K]  [lit] boiling point of Fe at 1 atm
+Tvap            3134.0;
+
+// Molar mass [kg/mol]  [lit] Fe
+Mm              0.05585;
+
+// Latent heat of vapourisation [J/kg]  [lit] Fe, 340 kJ/mol
+LatentHeatVap   6.09e6;
+
+// ************************************************************************* //

@@ -1,0 +1,56 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  13
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      physicalProperties.phase1;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Metal: CR3 low-carbon steel (cr3_mid, Downloads/SPINN/CR3.xmt, JMatPro), 2026-10-23.
+// [file] = from CR3.xmt; [lit] = literature (Downloads/SPINN/gpuFV_materials_CR3_DP.md).
+// Previous values: .gpufv-ui/before-cr3-*/
+
+viscosityModel  constant;
+
+// Kinematic viscosity of the liquid [m2/s]  [lit] mu 6.0e-3 Pa s / rho 7000
+nu              8.6e-07;
+
+// Density of the liquid [kg/m3]  [lit] (solid [file]: 7857 at 25 C, about 7300 at the solidus)
+rho             7000;
+
+
+// beamWeldFoam thermal properties
+
+// Liquid specific heat capacity [J/kg/K]  [lit]
+cp              820;
+
+// Solid specific heat capacity [J/kg/K]  [file] same heat from 25 C to the solidus as the tables
+cpsolid         670;
+
+// Liquid thermal conductivity [W/m/K]  [lit]
+kappa           35.0;
+
+// Solid thermal conductivity [W/m/K]  [file] 31.5 averaged from 885 C to the solidus, 35.2 at the solidus
+kappasolid      33.0;
+
+// Solidus temperature [K]  [file] 1500.17 C
+Tsolidus        1773.3;
+
+// Liquidus temperature [K]  [file] "melting point" 1531.75 C
+Tliquidus       1804.9;
+
+// Latent heat of fusion [J/kg]  [file]
+LatentHeat      256400;
+
+// Volumetric thermal expansion coefficient of the liquid [1/K]  [lit]
+beta            1.3e-4;
+
+// ************************************************************************* //

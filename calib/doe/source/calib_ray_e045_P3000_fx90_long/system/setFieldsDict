@@ -1,0 +1,49 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  3.0.1                                 |
+|   \\  /    A nd           | Web:      www.OpenFOAM.org                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      setFieldsDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+defaultFieldValues
+(
+    volScalarFieldValue alpha.phase1 0
+    volScalarFieldValue alpha.metalB 0
+);
+
+regions
+(
+    // plate A (x < -0.025 mm) and plate B (x > 0.025 mm), 1 mm thick (y 1..2 mm)
+    boxToCell
+    {
+        box (-1 0.001 -1) (-2.5e-5 0.002 1);
+        fieldValues
+        (
+            volScalarFieldValue alpha.phase1 1.0
+        );
+    }
+
+    // Metal B (added in the gpuFV UI)
+    boxToCell
+    {
+        box (2.5e-5 0.001 -1) (0.0025 0.0022 1);
+        fieldValues
+        (
+            volScalarFieldValue alpha.phase1 1
+            volScalarFieldValue alpha.metalB 1
+        );
+    }
+);
+
+
+// ************************************************************************* //

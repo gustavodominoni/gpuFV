@@ -1,0 +1,8 @@
+# Per-PC state written by the operator scripts
+*_chain.log
+*_chain.pid
+*_current
+STOP_CHAIN
+NO_STAGE1X
+packs/
+__pycache__/
