@@ -1,6 +1,10 @@
 # Run IDs for this PC (SN-400531), one per line, in the order to run them.
 # Split agreed 14/12/2026 between SN-400531 and Workstation10 (SN-9B1PRLV) at the project owner's request.
-# 15/12/2026: owner approved about 100 runs; S1V/S1N/S1F added here (two-PC plan). S1E (filler) moved to the end.
+# 15/12/2026: owner approved about 100 runs; S1V/S1N/S1F added here (two-PC plan).
+# 15/12/2026: owner approved sulphur runs S1U; S1U-05..08 (3.0 kW, refs S1K-03/04) here.
+# 15/12/2026: owner asked to run the most important blocks first: power curve K, 2.0 kW threshold N,
+#   power x speed window V, focus F, sulphur U, then gap G (may still change before early January, so
+#   late is better), filler E last.
 # Each ID must be in only one PC's file.
 # Rebalancing: a PC that gets ahead may take the other's UNSTARTED IDs, only after agreeing by message
 # and updating both files. S1G may still change before early January (owner's default settings); S1E is first to drop.
@@ -8,10 +12,6 @@ S1K-03
 S1K-04
 S1N-01
 S1N-02
-S1G-01
-S1G-02
-S1G-03
-S1G-04
 S1V-01
 S1V-02
 S1V-03
@@ -28,6 +28,14 @@ S1F-01
 S1F-02
 S1F-03
 S1F-04
+S1U-05
+S1U-06
+S1U-07
+S1U-08
+S1G-01
+S1G-02
+S1G-03
+S1G-04
 S1E-01
 S1E-02
 S1E-03

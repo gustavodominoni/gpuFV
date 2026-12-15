@@ -11,6 +11,8 @@ Plate geometry (mm, y grows down the beam, laser-side top surface at y = 1):
     the +x plate the mirror of the -x plate; root opening = g + (tL + tR) sin th;
   - alpha.phase1 / alpha.metalB written as CELL FRACTIONS (24 x 24 sub-samples per cell in x-y, z-invariant).
   - plate_t_mm (CSV, optional): both plates that thick (default CR3 1.0, DP 1.2).
+  - sulphur_A_wt / sulphur_B_wt (CSV, optional): Sahoo activity of CR3 / DP in wt% (default 0.015 both; blank
+    gives the same phaseProperties / physicalProperties.metalB text as before these columns existed).
 Mesh: flat runs (s = 0 and th = 0, no plate_t_mm) keep the source fx90 mesh (90 x 46 x 450). The others get uniform
 0.05 mm y cells over the plates' full y extent, graded beyond; the domain goes to y 3.5 mm when the plate bottom is
 below y 2.45 mm (plate_t_mm runs: max(3, ceil((ymax + 0.8)/0.25) 0.25)). x (22.5 um at the joint) and z are unchanged.
@@ -237,15 +239,20 @@ def build(S, R, H, row, eps):
         os.remove(f'{C}/0/alpha.metalB'); os.remove(f'{C}/constant/physicalProperties.metalB')
     os.path.exists(f'{C}/system/setFieldsDict') and os.remove(f'{C}/system/setFieldsDict')   # never re-run setFields
 
-    # --- physics
+    # --- physics (sulphur: optional CSV columns sulphur_A_wt / sulphur_B_wt, blank = 0.015, the stage-1 default)
+    sA = float((row.get('sulphur_A_wt') or '').strip() or 0.015)
+    sB = float((row.get('sulphur_B_wt') or '').strip() or 0.015)
     with open(f'{C}/constant/phaseProperties', 'a') as f:
-        f.write('\n// gpuFV DoE stage 1 (make_doe1.py): Sahoo et al. 1988 Fe-S dsigmadT; CR3 sulphur 0.015 wt%\n'
+        f.write(f'\n// gpuFV DoE stage 1 (make_doe1.py): Sahoo et al. 1988 Fe-S dsigmadT; CR3 sulphur {sA:g} wt%\n'
                 'dsigmadTModel   sahoo;\nsahooCoeffs\n{\n    A        4.3e-4;\n    GammaS   1.3e-5;\n'
-                '    k1       3.18e-3;\n    dH       -1.662e5;\n    activity 0.015;\n}\n')
+                f'    k1       3.18e-3;\n    dH       -1.662e5;\n    activity {sA:g};\n}}\n')
     if dp:
+        note = ('same as CR3 (user 11-27: DP value unknown)' if sA == sB == 0.015 else
+                'set per run (sulphur_B_wt)')
         with open(f'{C}/constant/physicalProperties.metalB', 'a') as f:
-            f.write('\n// gpuFV DoE stage 1 (make_doe1.py): DP sulphur 0.015 wt%, same as CR3 (user 11-27: DP value unknown).\n'
-                    '// Model and the other Sahoo entries default to metal A\'s.\nsahooCoeffs\n{\n    activity 0.015;\n}\n')
+            f.write(f'\n// gpuFV DoE stage 1 (make_doe1.py): DP sulphur {sB:g} wt%, {note}.\n'
+                    '// Model and the other Sahoo entries default to metal A\'s.\nsahooCoeffs\n{\n'
+                    f'    activity {sB:g};\n}}\n')
     fv = f'{C}/system/fvSolution'
     sub1(fv, r'^(\s*HS_Q\s+)[^;]*;', rf'\g<1>{P};')
     sub1(fv, r'^(\s*HS_velocity\s+)[^;]*;', rf'\g<1>{V};')
@@ -275,7 +282,7 @@ exit $rc
     th_r = math.radians(th)
     info = dict(run_id=ID, case=N, source=S, power_W=P, HS_velocity=float(V), endTime=float(TE), focY=FOC,
                 fresnelEpsilon=0.45 if eps is None else eps, gap_mm=g, step_mm=s, plate_angle_deg=th, plates=PL,
-                plate_t_mm=dict(left=tL, right=tR),
+                plate_t_mm=dict(left=tL, right=tR), sulphur_wt=dict(CR3=sA, DP=sB if dp else None),
                 root_opening_mm=round(g + (tL + tR) * math.sin(th_r), 4), mesh=dict(nx=nx, ny=ny, nz=nz,
                 cells=nx * ny * nz, **{k: ms[k] for k in ('ylo', 'yhi', 'ytop', 'grading')}),
                 metal_volume_mm3_per_mm=round(float(np.sum(a1 * np.outer(np.diff(yf), np.diff(xf)).ravel())), 5),

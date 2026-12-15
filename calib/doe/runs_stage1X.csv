@@ -1,62 +1,70 @@
-run_id,HS_Q_W,HS_velocity_m_s,end_time_s,focY_m,gap_mm,step_mm,plate_angle_deg,plates,plate_t_mm,mesh
-S1W-01,3500,0.05833333,0.18,0.01602,0.2,0.5,0,CR3/DP (metal B),,S1-13 plate-swapped twin (DP)
-S1W-03,3500,0.05833333,0.18,0.01902,0.2,0,3,CR3/DP (metal B),,S1-15 plate-swapped twin (DP)
-S1W-07,3500,0.05833333,0.18,0.01302,0,0.5,3,CR3/CR3,,S1-16 plate-swapped twin (CR)
-S1K-01,2500,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,centre at 2.5 kW (DP)
-S1K-02,2500,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,centre at 2.5 kW (CR)
-S1K-03,3000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,centre at 3.0 kW (DP)
-S1K-04,3000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,centre at 3.0 kW (CR)
-S1G-01,2250,0.06666667,0.15,0.01602,0.3,0.25,1.5,CR3/DP (metal B),,gap 0.3 at the 2.25 kW centre (DP)
-S1G-02,2250,0.06666667,0.15,0.01602,0.3,0.25,1.5,CR3/CR3,,gap 0.3 at the 2.25 kW centre (CR)
-S1G-03,2250,0.06666667,0.15,0.01602,0.4,0.25,1.5,CR3/DP (metal B),,gap 0.4 at the 2.25 kW centre (DP)
-S1G-04,2250,0.06666667,0.15,0.01602,0.4,0.25,1.5,CR3/CR3,,gap 0.4 at the 2.25 kW centre (CR)
-S1E-01,1000,0.06666667,0.15,0.01302,0.2,0.5,3,CR3/CR3,,S1-02 at eps 0.45
-S1E-02,1000,0.05833333,0.18,0.01902,0.1,0.5,0,CR3/DP (metal B),,S1-03 at eps 0.45
-S1E-03,1000,0.05833333,0.18,0.01902,0,0.25,3,CR3/CR3,,S1-04 at eps 0.45
-S1E-04,1000,0.075,0.14,0.01602,0,0,3,CR3/DP (metal B),,S1-05 at eps 0.45
-S1E-05,1000,0.05833333,0.18,0.01302,0.2,0,1.5,CR3/DP (metal B),,S1-06 at eps 0.45
-S1E-06,1000,0.075,0.14,0.01302,0,0.5,0,CR3/DP (metal B),,S1-07 at eps 0.45
-S1E-07,1000,0.075,0.14,0.01902,0.2,0,0,CR3/CR3,,S1-08 at eps 0.45; flat: source mesh
-S1V-01,1750,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 1.75 kW 3.5 m/min (DP)
-S1V-02,1750,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 1.75 kW 3.5 m/min (CR)
-S1V-03,1750,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 1.75 kW 4.5 m/min (DP)
-S1V-04,1750,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 1.75 kW 4.5 m/min (CR)
-S1V-05,2250,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 2.25 kW 3.5 m/min (DP)
-S1V-06,2250,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 2.25 kW 3.5 m/min (CR)
-S1V-07,2250,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 2.25 kW 4.5 m/min (DP)
-S1V-08,2250,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 2.25 kW 4.5 m/min (CR)
-S1V-09,3000,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 3.0 kW 3.5 m/min (DP)
-S1V-10,3000,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 3.0 kW 3.5 m/min (CR)
-S1V-11,3000,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 3.0 kW 4.5 m/min (DP)
-S1V-12,3000,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 3.0 kW 4.5 m/min (CR)
-S1N-01,2000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,2.0 kW centre: full joint fusion threshold (DP)
-S1N-02,2000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,2.0 kW centre: full joint fusion threshold (CR)
-S1F-01,2250,0.06666667,0.15,0.01302,0.1,0.25,1.5,CR3/DP (metal B),,focus -3 mm at the 2.25 kW centre (DP)
-S1F-02,2250,0.06666667,0.15,0.01302,0.1,0.25,1.5,CR3/CR3,,focus -3 mm at the 2.25 kW centre (CR)
-S1F-03,2250,0.06666667,0.15,0.01902,0.1,0.25,1.5,CR3/DP (metal B),,focus +3 mm at the 2.25 kW centre (DP)
-S1F-04,2250,0.06666667,0.15,0.01902,0.1,0.25,1.5,CR3/CR3,,focus +3 mm at the 2.25 kW centre (CR)
-S1A-01,2250,0.06666667,0.15,0.01602,0.1,0.25,0,CR3/DP (metal B),,plate angle 0 deg at the 2.25 kW centre (DP)
-S1A-02,2250,0.06666667,0.15,0.01602,0.1,0.25,0,CR3/CR3,,plate angle 0 deg at the 2.25 kW centre (CR)
-S1A-03,2250,0.06666667,0.15,0.01602,0.1,0.25,3,CR3/DP (metal B),,plate angle 3 deg at the 2.25 kW centre (DP)
-S1A-04,2250,0.06666667,0.15,0.01602,0.1,0.25,3,CR3/CR3,,plate angle 3 deg at the 2.25 kW centre (CR)
-S1S-01,2250,0.06666667,0.15,0.01602,0.1,0,1.5,CR3/DP (metal B),,plate step 0 mm at the 2.25 kW centre (DP)
-S1S-02,2250,0.06666667,0.15,0.01602,0.1,0,1.5,CR3/CR3,,plate step 0 mm at the 2.25 kW centre (CR)
-S1S-03,2250,0.06666667,0.15,0.01602,0.1,0.5,1.5,CR3/DP (metal B),,plate step 0.5 mm at the 2.25 kW centre (DP)
-S1S-04,2250,0.06666667,0.15,0.01602,0.1,0.5,1.5,CR3/CR3,,plate step 0.5 mm at the 2.25 kW centre (CR)
-S1L-01,1550,0.0625,0.16,0.01352,0,0.45,2,CR3/CR3,,space-filling LHS seed 20261215 (CR)
-S1L-02,1700,0.07083333,0.15,0.01702,0.05,0.1,2,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP)
-S1L-03,1750,0.07083333,0.15,0.01552,0.25,0.45,0,CR3/CR3,,space-filling LHS seed 20261215 (CR)
-S1L-04,1950,0.07083333,0.15,0.01402,0.15,0.3,3,CR3/CR3,,space-filling LHS seed 20261215 (CR)
-S1L-05,2050,0.07083333,0.15,0.01902,0.3,0.2,1,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP)
-S1L-06,2200,0.05833333,0.18,0.01402,0.2,0.05,2.5,CR3/CR3,,space-filling LHS seed 20261215 (CR)
-S1L-07,2250,0.075,0.14,0.01502,0.15,0.4,1.5,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP)
-S1L-08,2400,0.06666667,0.15,0.01752,0.1,0,0,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP)
-S1L-09,2500,0.06666667,0.15,0.01602,0.2,0.2,0.5,CR3/CR3,,space-filling LHS seed 20261215 (CR)
-S1L-10,2650,0.05833333,0.18,0.01502,0,0.3,1.5,CR3/CR3,,space-filling LHS seed 20261215 (CR)
-S1L-11,2800,0.0625,0.16,0.01552,0.25,0.4,1,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP)
-S1L-12,2800,0.0625,0.16,0.01852,0.15,0.45,2.5,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP)
-S1L-13,3000,0.06666667,0.15,0.01302,0.1,0.05,2,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP)
-S1L-14,3100,0.06666667,0.15,0.01702,0.05,0.35,1,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP)
-S1L-15,3200,0.07083333,0.15,0.01752,0.1,0.25,2.5,CR3/CR3,,space-filling LHS seed 20261215 (CR)
-S1L-16,3300,0.075,0.14,0.01602,0.2,0.15,0.5,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP)
-S1L-17,3500,0.0625,0.16,0.01802,0.25,0.2,1.5,CR3/CR3,,space-filling LHS seed 20261215 (CR)
+run_id,HS_Q_W,HS_velocity_m_s,end_time_s,focY_m,gap_mm,step_mm,plate_angle_deg,plates,plate_t_mm,mesh,sulphur_A_wt,sulphur_B_wt
+S1W-01,3500,0.05833333,0.18,0.01602,0.2,0.5,0,CR3/DP (metal B),,S1-13 plate-swapped twin (DP),,
+S1W-03,3500,0.05833333,0.18,0.01902,0.2,0,3,CR3/DP (metal B),,S1-15 plate-swapped twin (DP),,
+S1W-07,3500,0.05833333,0.18,0.01302,0,0.5,3,CR3/CR3,,S1-16 plate-swapped twin (CR),,
+S1K-01,2500,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,centre at 2.5 kW (DP),,
+S1K-02,2500,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,centre at 2.5 kW (CR),,
+S1K-03,3000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,centre at 3.0 kW (DP),,
+S1K-04,3000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,centre at 3.0 kW (CR),,
+S1G-01,2250,0.06666667,0.15,0.01602,0.3,0.25,1.5,CR3/DP (metal B),,gap 0.3 at the 2.25 kW centre (DP),,
+S1G-02,2250,0.06666667,0.15,0.01602,0.3,0.25,1.5,CR3/CR3,,gap 0.3 at the 2.25 kW centre (CR),,
+S1G-03,2250,0.06666667,0.15,0.01602,0.4,0.25,1.5,CR3/DP (metal B),,gap 0.4 at the 2.25 kW centre (DP),,
+S1G-04,2250,0.06666667,0.15,0.01602,0.4,0.25,1.5,CR3/CR3,,gap 0.4 at the 2.25 kW centre (CR),,
+S1E-01,1000,0.06666667,0.15,0.01302,0.2,0.5,3,CR3/CR3,,S1-02 at eps 0.45,,
+S1E-02,1000,0.05833333,0.18,0.01902,0.1,0.5,0,CR3/DP (metal B),,S1-03 at eps 0.45,,
+S1E-03,1000,0.05833333,0.18,0.01902,0,0.25,3,CR3/CR3,,S1-04 at eps 0.45,,
+S1E-04,1000,0.075,0.14,0.01602,0,0,3,CR3/DP (metal B),,S1-05 at eps 0.45,,
+S1E-05,1000,0.05833333,0.18,0.01302,0.2,0,1.5,CR3/DP (metal B),,S1-06 at eps 0.45,,
+S1E-06,1000,0.075,0.14,0.01302,0,0.5,0,CR3/DP (metal B),,S1-07 at eps 0.45,,
+S1E-07,1000,0.075,0.14,0.01902,0.2,0,0,CR3/CR3,,S1-08 at eps 0.45; flat: source mesh,,
+S1V-01,1750,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 1.75 kW 3.5 m/min (DP),,
+S1V-02,1750,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 1.75 kW 3.5 m/min (CR),,
+S1V-03,1750,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 1.75 kW 4.5 m/min (DP),,
+S1V-04,1750,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 1.75 kW 4.5 m/min (CR),,
+S1V-05,2250,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 2.25 kW 3.5 m/min (DP),,
+S1V-06,2250,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 2.25 kW 3.5 m/min (CR),,
+S1V-07,2250,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 2.25 kW 4.5 m/min (DP),,
+S1V-08,2250,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 2.25 kW 4.5 m/min (CR),,
+S1V-09,3000,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 3.0 kW 3.5 m/min (DP),,
+S1V-10,3000,0.05833333,0.18,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 3.0 kW 3.5 m/min (CR),,
+S1V-11,3000,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,power x speed window: 3.0 kW 4.5 m/min (DP),,
+S1V-12,3000,0.075,0.14,0.01602,0.1,0.25,1.5,CR3/CR3,,power x speed window: 3.0 kW 4.5 m/min (CR),,
+S1N-01,2000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,2.0 kW centre: full joint fusion threshold (DP),,
+S1N-02,2000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,2.0 kW centre: full joint fusion threshold (CR),,
+S1F-01,2250,0.06666667,0.15,0.01302,0.1,0.25,1.5,CR3/DP (metal B),,focus -3 mm at the 2.25 kW centre (DP),,
+S1F-02,2250,0.06666667,0.15,0.01302,0.1,0.25,1.5,CR3/CR3,,focus -3 mm at the 2.25 kW centre (CR),,
+S1F-03,2250,0.06666667,0.15,0.01902,0.1,0.25,1.5,CR3/DP (metal B),,focus +3 mm at the 2.25 kW centre (DP),,
+S1F-04,2250,0.06666667,0.15,0.01902,0.1,0.25,1.5,CR3/CR3,,focus +3 mm at the 2.25 kW centre (CR),,
+S1A-01,2250,0.06666667,0.15,0.01602,0.1,0.25,0,CR3/DP (metal B),,plate angle 0 deg at the 2.25 kW centre (DP),,
+S1A-02,2250,0.06666667,0.15,0.01602,0.1,0.25,0,CR3/CR3,,plate angle 0 deg at the 2.25 kW centre (CR),,
+S1A-03,2250,0.06666667,0.15,0.01602,0.1,0.25,3,CR3/DP (metal B),,plate angle 3 deg at the 2.25 kW centre (DP),,
+S1A-04,2250,0.06666667,0.15,0.01602,0.1,0.25,3,CR3/CR3,,plate angle 3 deg at the 2.25 kW centre (CR),,
+S1S-01,2250,0.06666667,0.15,0.01602,0.1,0,1.5,CR3/DP (metal B),,plate step 0 mm at the 2.25 kW centre (DP),,
+S1S-02,2250,0.06666667,0.15,0.01602,0.1,0,1.5,CR3/CR3,,plate step 0 mm at the 2.25 kW centre (CR),,
+S1S-03,2250,0.06666667,0.15,0.01602,0.1,0.5,1.5,CR3/DP (metal B),,plate step 0.5 mm at the 2.25 kW centre (DP),,
+S1S-04,2250,0.06666667,0.15,0.01602,0.1,0.5,1.5,CR3/CR3,,plate step 0.5 mm at the 2.25 kW centre (CR),,
+S1L-01,1550,0.0625,0.16,0.01352,0,0.45,2,CR3/CR3,,space-filling LHS seed 20261215 (CR),,
+S1L-02,1700,0.07083333,0.15,0.01702,0.05,0.1,2,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP),,
+S1L-03,1750,0.07083333,0.15,0.01552,0.25,0.45,0,CR3/CR3,,space-filling LHS seed 20261215 (CR),,
+S1L-04,1950,0.07083333,0.15,0.01402,0.15,0.3,3,CR3/CR3,,space-filling LHS seed 20261215 (CR),,
+S1L-05,2050,0.07083333,0.15,0.01902,0.3,0.2,1,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP),,
+S1L-06,2200,0.05833333,0.18,0.01402,0.2,0.05,2.5,CR3/CR3,,space-filling LHS seed 20261215 (CR),,
+S1L-07,2250,0.075,0.14,0.01502,0.15,0.4,1.5,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP),,
+S1L-08,2400,0.06666667,0.15,0.01752,0.1,0,0,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP),,
+S1L-09,2500,0.06666667,0.15,0.01602,0.2,0.2,0.5,CR3/CR3,,space-filling LHS seed 20261215 (CR),,
+S1L-10,2650,0.05833333,0.18,0.01502,0,0.3,1.5,CR3/CR3,,space-filling LHS seed 20261215 (CR),,
+S1L-11,2800,0.0625,0.16,0.01552,0.25,0.4,1,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP),,
+S1L-12,2800,0.0625,0.16,0.01852,0.15,0.45,2.5,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP),,
+S1L-13,3000,0.06666667,0.15,0.01302,0.1,0.05,2,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP),,
+S1L-14,3100,0.06666667,0.15,0.01702,0.05,0.35,1,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP),,
+S1L-15,3200,0.07083333,0.15,0.01752,0.1,0.25,2.5,CR3/CR3,,space-filling LHS seed 20261215 (CR),,
+S1L-16,3300,0.075,0.14,0.01602,0.2,0.15,0.5,CR3/DP (metal B),,space-filling LHS seed 20261215 (DP),,
+S1L-17,3500,0.0625,0.16,0.01802,0.25,0.2,1.5,CR3/CR3,,space-filling LHS seed 20261215 (CR),,
+S1U-01,2500,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,sulphur 0.003 wt% (both metals) at the 2.5 kW centre (DP); ref S1K-01 at 0.015,0.003,0.003
+S1U-02,2500,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,sulphur 0.03 wt% (both metals) at the 2.5 kW centre (DP); ref S1K-01 at 0.015,0.03,0.03
+S1U-03,2500,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,sulphur 0.003 wt% (both metals) at the 2.5 kW centre (CR); ref S1K-02 at 0.015,0.003,
+S1U-04,2500,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,sulphur 0.03 wt% (both metals) at the 2.5 kW centre (CR); ref S1K-02 at 0.015,0.03,
+S1U-05,3000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,sulphur 0.003 wt% (both metals) at the 3.0 kW centre (DP); ref S1K-03 at 0.015,0.003,0.003
+S1U-06,3000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/DP (metal B),,sulphur 0.03 wt% (both metals) at the 3.0 kW centre (DP); ref S1K-03 at 0.015,0.03,0.03
+S1U-07,3000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,sulphur 0.003 wt% (both metals) at the 3.0 kW centre (CR); ref S1K-04 at 0.015,0.003,
+S1U-08,3000,0.06666667,0.15,0.01602,0.1,0.25,1.5,CR3/CR3,,sulphur 0.03 wt% (both metals) at the 3.0 kW centre (CR); ref S1K-04 at 0.015,0.03,

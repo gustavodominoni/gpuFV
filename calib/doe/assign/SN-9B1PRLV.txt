@@ -1,12 +1,13 @@
 # Run IDs for Workstation10 (SN-9B1PRLV), one per line, in the order to run them.
 # Split agreed 14/12/2026 between SN-400531 and Workstation10 at the project owner's request.
 # 15/12/2026: owner kept 3 plate twins (S1W-02/04/05/06 dropped) and approved S1A/S1S/S1L (two-PC plan).
-# Workstation10 runs these with its own chain (chain_stage1x.sh), after S1P/S1T/S1H. Each ID must be in only one PC's file.
+# 15/12/2026: owner approved sulphur runs S1U; S1U-01..04 (2.5 kW, refs S1K-01/02) here.
+# 15/12/2026: owner asked to run the most important blocks first. Order after S1P-04 (running):
+#   power curve K, one-factor A and S, space-filling L, sulphur U, then thickness S1T, high power S1H
+#   (outside the 1-3.5 kW experimental range), plate twins W last. S1T/S1H are listed here so the whole
+#   order is in one place. Each ID must be in only one PC's file.
 # Rebalancing: a PC that gets ahead may take the other's UNSTARTED IDs, only after agreeing by message
 # and updating both files. S1G may still change before early January (owner's default settings); S1E is first to drop.
-S1W-01
-S1W-03
-S1W-07
 S1K-01
 S1K-02
 S1A-01
@@ -34,3 +35,20 @@ S1L-14
 S1L-15
 S1L-16
 S1L-17
+S1U-01
+S1U-02
+S1U-03
+S1U-04
+S1T-01
+S1T-02
+S1T-03
+S1T-04
+S1T-05
+S1T-06
+S1H-01
+S1H-02
+S1H-03
+S1H-04
+S1W-01
+S1W-03
+S1W-07
