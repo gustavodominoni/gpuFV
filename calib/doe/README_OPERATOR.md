@@ -7,6 +7,33 @@ every step is one command to copy and paste.
 All commands go in the **Ubuntu** window. Open it from the Windows Start menu
 (type "Ubuntu").
 
+## 0. The DoE panel (easiest)
+
+After the first `git` step in section 1, everything below can also be done
+from a small page in the browser:
+
+1. In Windows Explorer, open
+   `\\wsl.localhost\Ubuntu-26.04\home\<your Linux user>\gpuFV\calib\doe\ops`
+   and copy `DoE_panel.cmd` to the desktop (once).
+2. Double-click it. A black window opens, and the page opens in the browser at
+   http://localhost:8650/. **Keep the black window open while the runs go**
+   (minimised is fine). If every Ubuntu window is closed, Windows can stop
+   Ubuntu, and the runs with it.
+3. The page shows what to do next at the top. Its buttons run the same
+   commands as the sections below: Set up this PC, Start, Stop after this run,
+   Stop now, Check GPU, Show log, Pack.
+4. **Choosing this PC's runs:** under "All runs", tick the runs this PC should
+   do, put them in order under "This PC's queue" (▲ ▼), and press "Save
+   queue". The runs go in that order. A list saved while a run is going is
+   used from the next run on; the current run is not interrupted.
+   - Each run must be on one PC only. A run that is already on another PC's
+     list needs a "take over" confirmation. Only take one over if the project
+     owner agreed, and tell them, so the other PC drops it too.
+   - The list is saved on this PC only (`assign/<hostname>.txt`). Tell the
+     project owner what you chose, so the other PCs see it.
+
+Workstation10 (SN-9B1PRLV) does not use the panel: it runs its own chain.
+
 ## 1. First-time setup (once per PC)
 
 1. Get the latest scripts:
@@ -25,7 +52,8 @@ All commands go in the **Ubuntu** window. Open it from the Windows Start menu
    hostname
    ```
    This PC's run list is the file `~/gpuFV/calib/doe/assign/<that name>.txt`.
-   The project owner decides which runs go in it, one ID per line. Each ID must
+   The runs in it come from the project owner, one ID per line, in run order;
+   the DoE panel (section 0) can also choose them. Each ID must
    be on only one PC. The scripts refuse an ID that isn't on this PC's list, or
    that is on another PC's list too.
 
@@ -35,8 +63,9 @@ All commands go in the **Ubuntu** window. Open it from the Windows Start menu
 bash ~/gpuFV/calib/doe/ops/start.sh
 ```
 
-This prints the PC's IDs and `STARTED`. Then you can close the window: the runs
-keep going in the background. Runs that have already finished are skipped, and
+This prints the PC's IDs and `STARTED`. The runs go on in the background, but
+keep one Ubuntu window (or the DoE panel window) open, minimised: if every
+Ubuntu window is closed, Windows can stop Ubuntu, and the runs with it. Runs that have already finished are skipped, and
 an interrupted run carries on from where it stopped. If the runs are already
 going, start.sh says `ALREADY RUNNING` and does nothing.
 

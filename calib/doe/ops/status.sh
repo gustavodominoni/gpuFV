@@ -55,7 +55,7 @@ for i in $ids; do
     esac
 done
 echo "Free disk: $(free_gb) GB (chain stops below $MIN_FREE_GB GB)"
-if command -v nvidia-smi >/dev/null 2>&1; then
+if [ -z "${DOE_NO_GPU:-}" ] && command -v nvidia-smi >/dev/null 2>&1; then   # the panel's auto-refresh sets DOE_NO_GPU=1
     echo "GPU: $(timeout 20 nvidia-smi --query-gpu=name,memory.used,utilization.gpu --format=csv,noheader 2>/dev/null || echo 'no answer from nvidia-smi')"
 fi
 echo "Last log lines:"; tail -3 "$LOG" 2>/dev/null | sed 's/^/  /'

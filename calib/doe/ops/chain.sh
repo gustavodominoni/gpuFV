@@ -6,7 +6,17 @@ source "$(dirname "$(readlink -f "$0")")/common.sh"
 echo $$ > "$PIDF"
 trap 'rm -f "$PIDF" "$CURF"' EXIT
 log "chain start on $HOST, IDs: $(assigned_ids | tr '\n' ' ')"
-for ID in $(assigned_ids); do
+# The list is read again before every run, so a list saved while a run is going (DoE panel,
+# git pull) is used from the next run on. Each ID is tried at most once per chain.
+tried=" "
+while :; do
+    ID=""
+    for i in $(assigned_ids); do
+        case "$tried" in *" $i "*) continue ;; esac
+        ID="$i"; break
+    done
+    [ -n "$ID" ] || break
+    tried="$tried$ID "
     if [ -f "$STOPF" ]; then
         log "STOP_CHAIN found: chain stopped before $ID (start.sh clears it)"; exit 0
     fi
