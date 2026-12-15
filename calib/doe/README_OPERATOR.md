@@ -10,29 +10,84 @@ All commands go in the **Ubuntu** window. Open it from the Windows Start menu
 ## 0. The DoE panel (easiest)
 
 After the first `git` step in section 1, everything below can also be done
-from a small page in the browser:
+from a small page in the browser. Its buttons run the same commands as the
+sections below. Workstation10 (SN-9B1PRLV) does not use the panel: it runs its
+own chain.
+
+### Opening the panel
 
 1. In Windows Explorer, open
    `\\wsl.localhost\Ubuntu-26.04\home\<your Linux user>\gpuFV\calib\doe\ops`
    and copy `DoE_panel.cmd` to the desktop (once).
 2. Double-click it. A black window opens, and the page opens in the browser at
-   http://localhost:8650/. **Keep the black window open while the runs go**
-   (minimised is fine). If every Ubuntu window is closed, Windows can stop
-   Ubuntu, and the runs with it.
-3. The page shows what to do next at the top. Its buttons run the same
-   commands as the sections below: Set up this PC, Start, Stop after this run,
-   Stop now, Check GPU, Show log, Pack.
-4. **Choosing this PC's runs:** under "All runs", tick the runs this PC should
-   do, put them in order under "This PC's queue" (▲ ▼), and press "Save
-   queue". The runs go in that order. A list saved while a run is going is
-   used from the next run on; the current run is not interrupted.
-   - Each run must be on one PC only. A run that is already on another PC's
-     list needs a "take over" confirmation. Only take one over if the project
-     owner agreed, and tell them, so the other PC drops it too.
-   - The list is saved on this PC only (`assign/<hostname>.txt`). Tell the
-     project owner what you chose, so the other PCs see it.
+   http://localhost:8650/.
+3. **Keep the black window open while the runs go** (minimised is fine). If
+   every Ubuntu window is closed, Windows can stop Ubuntu, and the runs with
+   it. Closing only the browser tab is fine; double-click the file again to
+   get the page back.
 
-Workstation10 (SN-9B1PRLV) does not use the panel: it runs its own chain.
+The coloured boxes at the top of the page always say what to do next. Buttons
+that would be wrong at that moment are greyed out.
+
+### Step 1: first start on a new PC
+
+![First start: the panel asks for setup and for runs](img/panel_1_first_start.png)
+
+Press **Set up this PC** and wait until the output at the bottom of the page
+ends with `SETUP OK` (about 5 minutes). If a line says `FAIL`, it says what to
+do; send that line to the project owner if it isn't clear.
+
+### Step 2: choose this PC's runs
+
+![Choosing runs: ticked runs go into this PC's queue](img/panel_2_choose_runs.png)
+
+1. Under **All runs**, tick the runs this PC should do. The filter box helps,
+   for example `S1V` or `2.5 kW`. The **PC** column shows which PC already has
+   each run.
+2. Under **This PC's queue**, put them in order with ▲ ▼. The runs go from the
+   top down.
+3. Press **Save queue**. Until then the page says "Not saved yet", and **Undo
+   changes** goes back to the saved list.
+
+Rules:
+- Each run must be on one PC only. Ticking a run that is on another PC's list
+  asks you to confirm a take-over. Only do that if the project owner agreed,
+  and tell them, so the other PC drops it too.
+- The list is saved on this PC only (`assign/<hostname>.txt`). Tell the
+  project owner what you chose, so the other PCs see it.
+- A list saved while a run is going is used from the next run on. The current
+  run is never interrupted and can't be removed.
+
+### Step 3: start and check
+
+![Running normally: progress of the current run and the queue](img/panel_3_running.png)
+
+Press **Start**. The top box should then say "Running normally", and
+**Current run** shows how far the run has got, the time left and when the
+solver last wrote to its log. The page updates by itself every 30 seconds; a
+look once a day is enough.
+
+When a run is finished, press **Pack** on its row and copy the files from
+**Open packs folder** to the agreed place (section 7). **Pack all steps**
+packs every saved time step (13 to 19 GB); only do that if asked.
+
+To stop: **Stop after this run** (the normal way) or **Stop now** (for example
+before a Windows update; the run saves its state first). **Start** continues
+from where it stopped.
+
+### When something is wrong
+
+![A failed run and a possible stall, with what to do](img/panel_4_problem.png)
+
+Red boxes at the top say what happened and what to do, for example:
+- **Possible stall** (no log write for 30 min or more): press **Stop now**,
+  wait 5 minutes, then **Start**. If it stalls again at the same point, stop it
+  and tell the project owner.
+- **A run failed**: the runs have already gone on to the next one. Tell the
+  project owner the run ID, and press **Show log** to see the last lines.
+  Don't delete anything.
+- **Low disk**: pack the finished runs and copy them off. Ask the project
+  owner before deleting anything.
 
 ## 1. First-time setup (once per PC)
 
