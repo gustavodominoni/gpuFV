@@ -512,14 +512,14 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function post(p,b){const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json','X-Token':TOKEN},body:JSON.stringify(b)});return r.json()}
 function runOf(id){return S.runs.find(r=>r.id===id)}
-function hereTxt(r){if(!r)return'';if(/FAILED|build-failed/.test(r.last))return'<span class="st-failed">failed</span>';
+function hereTxt(r){if(!r)return'';if(S.current&&S.current.id===r.id)return'<span class="st-partial">running</span> <span class="mute small">t '+esc(S.current.t)+' s</span>';if(/FAILED|build-failed/.test(r.last))return'<span class="st-failed">failed</span>';
  if(r.here==='finished')return'<span class="st-finished">finished</span>'+(r.packed?' <span class="mute small">packed</span>':'');
  if(r.here==='partial')return'<span class="st-partial">started</span> <span class="mute small">t '+esc(r.t)+'</span>';return'<span class="mute">not started</span>'}
 function sets(r){return r?esc([r.power,r.speed,r.pair].filter(Boolean).join(', ')):''}
 function dirty(){return JSON.stringify(Q)!==JSON.stringify(S.queue)}
 function renderQ(){const cur=S.current&&S.current.id;
  $('qB').innerHTML=Q.map((id,k)=>{const r=runOf(id);const fin=r&&r.here==='finished';
-  return`<tr><td class="n">${k+1}</td><td class="n"><b>${esc(id)}</b>${id===cur?' <span class="chip ok small">running</span>':''}</td><td>${sets(r)}</td><td>${hereTxt(r)}</td><td class="n">`+
+  return`<tr><td class="n">${k+1}</td><td class="n"><b>${esc(id)}</b></td><td>${sets(r)}</td><td>${hereTxt(r)}</td><td class="n">`+
   `<button class="s" data-up="${k}" ${k?'':'disabled'} aria-label="Move ${esc(id)} up">▲</button> <button class="s" data-dn="${k}" ${k<Q.length-1?'':'disabled'} aria-label="Move ${esc(id)} down">▼</button> `+
   `<button class="s" data-rm="${esc(id)}" ${id===cur?'disabled':''}>Remove</button>`+
   (r&&r.here!=='new'?` <button class="s" data-pk="${esc(id)}">Pack</button> <button class="s" data-pa="${esc(id)}">Pack all steps</button>`:'')+`</td></tr>`}).join('')||'<tr><td colspan="5" class="mute">No runs chosen yet.</td></tr>';
