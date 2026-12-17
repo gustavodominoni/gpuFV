@@ -34,3 +34,4 @@ S1E-04
 S1E-05
 S1E-06
 S1E-07
+# 16/12/2026: S1V-07..12 and S1F-01..04 moved to MULTICYBER-PC-02 (owner's word).
