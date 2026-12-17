@@ -12,14 +12,4 @@ S1F-01
 S1F-02
 S1F-03
 S1F-04
-# 17/12/2026: taken over from SN-9B1PRLV, agreed in person with the project owner.
-S1L-01
-S1L-02
-S1L-03
-S1L-04
-S1L-05
-S1L-06
-S1U-01
-S1U-02
-S1U-03
-S1U-04
+# 17/12/2026: S1L-01..06 and S1U-01..04 (briefly listed here) moved to MULTICYBER-PC-04.

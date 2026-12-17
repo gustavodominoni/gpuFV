@@ -42,4 +42,4 @@ S1H-04
 S1W-01
 S1W-03
 S1W-07
-# 17/12/2026: S1L-01..06 and S1U-01..04 moved to MULTICYBER-PC-02, agreed in person with the project owner.
+# 17/12/2026: S1L-01..06 and S1U-01..04 moved to MULTICYBER-PC-04, agreed in person with the project owner.
