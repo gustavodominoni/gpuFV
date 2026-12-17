@@ -19,16 +19,6 @@ S1S-02
 S1S-03
 S1S-04
 S1L-07
-S1L-08
-S1L-09
-S1L-10
-S1L-11
-S1L-12
-S1L-13
-S1L-14
-S1L-15
-S1L-16
-S1L-17
 S1T-01
 S1T-02
 S1T-03
@@ -43,3 +33,4 @@ S1W-01
 S1W-03
 S1W-07
 # 17/12/2026: S1L-01..06 and S1U-01..04 moved to MULTICYBER-PC-04, agreed in person with the project owner.
+# 17/12/2026: S1L-08..17 moved to DESKTOP-0EU4QHO (S1L-17 already running there).
