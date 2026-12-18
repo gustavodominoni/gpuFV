@@ -34,11 +34,5 @@ S1W-03
 S1W-07
 # 17/12/2026: S1L-01..06 and S1U-01..04 moved to MULTICYBER-PC-04, agreed in person with the project owner.
 # 17/12/2026: S1L-08..17 moved to DESKTOP-0EU4QHO (S1L-17 already running there).
-# 17/12/2026: S1E-01..07 taken over from SN-400531 (unstarted there), agreed with the project owner. Lowest priority: first to drop.
-S1E-01
-S1E-02
-S1E-03
-S1E-04
-S1E-05
-S1E-06
-S1E-07
+# 17/12/2026: S1E-01..07 taken over from SN-400531 (unstarted there), agreed with the project owner.
+# 18/12/2026: S1E-01..07 moved to CYBER-VDI-SIM1 (S1E-01 already running there). Do not start them here.

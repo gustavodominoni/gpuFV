@@ -1,0 +1,11 @@
+# Run IDs for this PC (CYBER-VDI-SIM1), one per line, in the order to run them.
+# 18/12/2026: PC registered (AWS, NVIDIA A10G 23 GB).
+# 18/12/2026: S1E-01..07 moved here from SN-9B1PRLV (Workstation10). S1E-01 first: already running here.
+# Each ID must be in only one PC's file.
+S1E-01
+S1E-02
+S1E-03
+S1E-04
+S1E-05
+S1E-06
+S1E-07
