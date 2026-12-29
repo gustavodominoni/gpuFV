@@ -1,6 +1,7 @@
 # Run IDs for this PC (DESKTOP-0EU4QHO), one per line, in the order to run them.
 # 16/12/2026: PC registered (RTX 3060 12 GB, arch 86).
 # 17/12/2026: S1L-08..17 moved here from SN-9B1PRLV (Workstation10). S1L-17 first: already running here.
+# 29/12/2026: S1U-06..08 taken over from SN-400531 (unstarted there), operator's word.
 # Each ID must be in only one PC's file.
 S1L-17
 S1L-08
@@ -12,3 +13,6 @@ S1L-13
 S1L-14
 S1L-15
 S1L-16
+S1U-06
+S1U-07
+S1U-08

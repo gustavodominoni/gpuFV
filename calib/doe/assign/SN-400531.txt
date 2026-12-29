@@ -20,12 +20,10 @@ S1V-04
 S1V-05
 S1V-06
 S1U-05
-S1U-06
-S1U-07
-S1U-08
 S1G-01
 S1G-02
 S1G-03
 S1G-04
 # 16/12/2026: S1V-07..12 and S1F-01..04 moved to MULTICYBER-PC-02 (owner's word).
 # 17/12/2026: S1E-01..07 (unstarted) moved to SN-9B1PRLV, which is faster; agreed with the project owner.
+# 29/12/2026: S1U-06..08 (unstarted) moved to DESKTOP-0EU4QHO (operator's word). Do not start them here.
